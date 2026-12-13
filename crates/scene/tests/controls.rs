@@ -178,3 +178,14 @@ fn inline_background_and_content_item_are_parts() {
     assert_eq!(eval.number(root, "implicitWidth"), Some(120.));
     assert!(eval.number(root, "implicitHeight").unwrap() > 40.);
 }
+
+/// A StackView's `initialItem: Page { ... }` is kept as written and read as a part.
+#[test]
+fn stack_view_initial_item_is_a_part() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nStackView {\n    width: 200\n    height: 100\n    initialItem: Rectangle {\n        color: \"pink\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let eval = scene::Evaluator::new(&doc, None);
+    let page = eval.bar_document(doc.root(), "initialItem").unwrap();
+    assert_eq!(page.item(page.root()).unwrap().type_name, "Rectangle");
+}

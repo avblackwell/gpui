@@ -806,12 +806,20 @@ impl SceneRenderer<'_> {
     }
 
     /// A control's `background: ...` across its whole box and its `contentItem: ...`
-    /// inside its paddings, when the file sets them to objects.
+    /// inside its paddings, when the file sets them to objects, and a StackView's
+    /// `initialItem: ...` across it.
     fn control_parts(&self, id: ItemId, size: Vec2) -> (Option<AnyElement>, Option<AnyElement>) {
         let doc = self.eval.document();
         let background = doc
             .slot(id, "background")
             .and_then(|_| self.part(id, "background", 0., 0., size.x, size.y));
+        // A StackView shows its first page across itself.
+        if doc.slot(id, "initialItem").is_some() {
+            return (
+                background,
+                self.part(id, "initialItem", 0., 0., size.x, size.y),
+            );
+        }
         if doc.slot(id, "contentItem").is_none() {
             let label = background.as_ref().and_then(|_| {
                 crate::controls_paint::is_control(&doc.item(id)?.type_name)
@@ -1395,5 +1403,36 @@ pub fn find_image(base_dir: Option<&Path>, source: &str) -> Option<PathBuf> {
         let relative = path.strip_prefix("/").unwrap_or(path);
         base_dir?.join(relative)
     };
-    path.is_file().then_some(path)
+    if path.is_file() {
+        return Some(path);
+    }
+    // As Qt does, a source without a suffix finds the file with an image format's suffix.
+    if path.extension().is_none() {
+        for suffix in ["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "svgz"] {
+            let found = path.with_extension(suffix);
+            if found.is_file() {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::find_image;
+
+    #[test]
+    fn sources_without_a_suffix_find_the_image() {
+        let dir = std::env::temp_dir().join(format!("find-image-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("images/logo.png"), b"png").unwrap();
+        assert_eq!(
+            find_image(Some(&dir), "images/logo"),
+            Some(dir.join("images/logo.png"))
+        );
+        assert_eq!(find_image(Some(&dir), "images/logo.jpg"), None);
+        assert_eq!(find_image(Some(&dir), "images/none"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
