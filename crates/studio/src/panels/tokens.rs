@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, Context, Entity, FontWeight, IntoElement, Render, Subscription, Window,
+    div, prelude::*, px, Context, Entity, ExternalPaths, FontWeight, IntoElement,
+    PathPromptOptions, Render, Subscription, Window,
 };
 
 use super::small_button;
@@ -32,6 +33,8 @@ pub struct TokensView {
     /// The token set and collection the fields were made for.
     fields_for: Option<(TokenSet, usize)>,
     _field_subscriptions: Vec<Subscription>,
+    /// What the last import did.
+    message: Option<String>,
 }
 
 impl TokensView {
@@ -48,7 +51,66 @@ impl TokensView {
             fields: HashMap::new(),
             fields_for: None,
             _field_subscriptions: Vec::new(),
+            message: None,
         }
+    }
+
+    /// Asks for token files exported from Figma and imports them.
+    fn pick_import(&mut self, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = prompt.await {
+                this.update(cx, |this, cx| this.import(&paths, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Imports Figma variables or DTCG token files: collections with the same name are
+    /// replaced, others added.
+    pub fn import(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let mut files = Vec::new();
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match std::fs::read_to_string(path) {
+                Ok(text) => files.push((name, text)),
+                Err(err) => {
+                    self.message = Some(format!("Could not read {name}: {err}"));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        match crate::token_import::read_files(&files) {
+            Ok(collections) => {
+                let names: Vec<String> = collections.iter().map(|c| c.name.clone()).collect();
+                let count: usize = collections.iter().map(|c| c.variables.len()).sum();
+                self.edit(cx, |set| set.merge(collections));
+                if let Some(first) = names.first() {
+                    let set = self.store.read(cx).set();
+                    self.collection = set
+                        .collections
+                        .iter()
+                        .position(|c| &c.name == first)
+                        .unwrap_or(self.collection);
+                }
+                self.message = Some(format!(
+                    "Imported {count} variable{} into {}.",
+                    if count == 1 { "" } else { "s" },
+                    names.join(", ")
+                ));
+            }
+            Err(err) => self.message = Some(format!("Could not import: {err}")),
+        }
+        cx.notify();
     }
 
     fn report(&self, message: String, cx: &mut Context<Self>) {
@@ -214,15 +276,31 @@ impl Render for TokensView {
                     })),
             );
         }
-        collections = collections.child(
-            small_button("token-add-collection", "+ Collection", true).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let mut added = 0;
-                    this.edit(cx, |set| added = set.add_collection());
-                    this.collection = added;
-                },
-            )),
-        );
+        collections = collections
+            .child(
+                small_button("token-add-collection", "+ Collection", true).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let mut added = 0;
+                        this.edit(cx, |set| added = set.add_collection());
+                        this.collection = added;
+                    },
+                )),
+            )
+            .child(
+                small_button("token-import", "Import from Figma…", true)
+                    .debug_selector(|| "token-import".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_import(cx))),
+            );
+        let root = root
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::header_bg()))
+            .on_drop(
+                cx.listener(|this, paths: &ExternalPaths, _, cx| this.import(paths.paths(), cx)),
+            )
+            .children(
+                self.message
+                    .clone()
+                    .map(|m| div().px_2().pt_1().text_color(theme::text_muted()).child(m)),
+            );
         let Some(c) = set.collections.get(self.collection).cloned() else {
             return root.child(collections).child(
                 div()

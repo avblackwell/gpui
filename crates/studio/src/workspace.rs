@@ -1546,6 +1546,65 @@ mod tests {
     }
 
     #[gpui::test]
+    fn figma_token_files_import_into_the_design_tokens_view(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content")).unwrap();
+        std::fs::write(
+            root.join("Demo.qmlproject"),
+            "import QmlProject\n\nProject {\n}\n",
+        )
+        .unwrap();
+        let file = root.join("content/Screen01.ui.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\nimport Generated.DesignSystem\n\nRectangle {\n    id: card\n    width: 400\n    height: 300\n    color: Theme.colors.color_bg\n}\n",
+        )
+        .unwrap();
+        let light = root.join("Theme.Light.tokens.json");
+        let dark = root.join("Theme.Dark.tokens.json");
+        std::fs::write(
+            &light,
+            r##"{"color": {"$type": "color", "bg": {"$value": "#336699"}}}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            &dark,
+            r##"{"color": {"$type": "color", "bg": {"$value": "#112233"}}}"##,
+        )
+        .unwrap();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |ws, _| ws.document.clone());
+        let store = cx.new(|cx| crate::design_tokens::TokenStore::new(document.clone(), cx));
+        let view = cx.new(|cx| TokensView::new(store.clone(), document.clone(), cx));
+        view.update(cx, |view, cx| {
+            view.import(&[light.clone(), dark.clone()], cx)
+        });
+        cx.run_until_parked();
+        let color = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, _| {
+                let scene = doc.scene();
+                scene::Evaluator::new(scene, None).color(scene.root(), "color")
+            })
+        };
+        assert_eq!(color(cx), Some(scene::Rgba::rgb(0x336699)));
+        store.read_with(cx, |store, _| {
+            let c = &store.set().collections[0];
+            assert_eq!(c.name, "Theme");
+            assert_eq!(c.modes, ["Light", "Dark"]);
+        });
+        // Saved with the project, and switching the mode switches the design.
+        assert!(crate::design_tokens::TokenSet::file(root).exists());
+        store.update(cx, |store, cx| {
+            store.edit(cx, |set| set.collections[0].active = 1)
+        });
+        cx.run_until_parked();
+        assert_eq!(color(cx), Some(scene::Rgba::rgb(0x112233)));
+    }
+
+    #[gpui::test]
     fn copy_paste_duplicate_select_all_and_nudge_by_keyboard(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("Main.qml");

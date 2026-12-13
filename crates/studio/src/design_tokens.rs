@@ -62,7 +62,7 @@ impl TokenKind {
         }
     }
 
-    fn default_value(self) -> &'static str {
+    pub fn default_value(self) -> &'static str {
         match self {
             TokenKind::Color => "#808080",
             TokenKind::Number => "0",
