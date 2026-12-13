@@ -130,7 +130,7 @@ pub(crate) struct QmlSource {
     /// Objects not in the editor's style (`Label { text: "Hi" }` on one line, or with
     /// members on the brace lines): their text and column, and what the editor would
     /// write for them. While it would still write the same, the line is kept.
-    pub compact: HashMap<ItemId, (String, usize, String)>,
+    pub compact: HashMap<ItemId, read::Kept>,
     /// The file's inline components, `component Name: Type { ... }`, as name and body.
     pub inline_components: Vec<(String, String)>,
     /// Each connection as read with its source text and column, written back as that text
@@ -172,7 +172,7 @@ pub(crate) struct ItemLayout {
     /// Members written together (`x: 1; y: 2`, `font { bold: true }`): their text, column
     /// and what the editor would write for them. While it would still write the same, the
     /// text is kept.
-    pub runs: Vec<(String, usize, Option<String>)>,
+    pub runs: Vec<read::Kept>,
     /// A view's inline `model: ListModel { ... }`, kept as text and shown on the canvas.
     pub inline_model: Option<Vec<ListElement>>,
 }

@@ -49,10 +49,10 @@ struct Draft<'a> {
     connections: Vec<(Connection, String, usize)>,
     /// The object's whole text and column, when it is not in the editor's style: on one
     /// line (`Label { text: "Hi" }`), or with members on its first or last line.
-    compact: Option<(&'a str, usize)>,
+    compact: Option<Kept>,
     /// Members written together, as `x: 1; y: 2` or `font { bold: true }`: their text and
     /// column. Their entries are between [`Entry::RunStart`] and [`Entry::RunEnd`].
-    runs: Vec<(String, usize)>,
+    runs: Vec<Kept>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -196,7 +196,11 @@ pub(super) fn read_reserving(
     let mut offsets = HashMap::new();
     collect_offsets(&root, text, &mut offsets);
     let mut compact = Vec::new();
-    collect_compact(&root, 0, &mut compact);
+    collect_compact(&root, &mut compact);
+    let root_text = &text[file.header.len()..text.len() - file.footer.len()];
+    if !in_editor_style(root_text, file.root.type_name, text) {
+        compact.push((root.id, Kept::new(root_text, 0, text)));
+    }
     let id_of = |name: &str| ids.get(name).copied();
 
     // Build through ops, which validate names, types and value kinds. Parents come before
@@ -497,23 +501,24 @@ pub(super) fn read_reserving(
         }
         doc.qml = Arc::new(qml);
     }
-    // Members written together, to write back the same way while unchanged. Before the
-    // one-line objects, whose text holds them.
-    let runs = super::write::run_texts(&doc);
-    if !runs.is_empty() {
+    // Members and objects as written, to write back the same way while the editor would
+    // still write the same for them.
+    {
+        let mut qml = (*doc.qml).clone();
+        qml.compact = compact.into_iter().collect();
+        doc.qml = Arc::new(qml);
+        let (runs, items) = super::write::capture(&doc);
         let mut qml = (*doc.qml).clone();
         for ((id, run), text) in runs {
-            if let Some(slot) = qml.items.get_mut(&id).and_then(|l| l.runs.get_mut(run)) {
-                slot.2 = Some(text);
+            if let Some(kept) = qml.items.get_mut(&id).and_then(|l| l.runs.get_mut(run)) {
+                kept.canonical = Some(text);
             }
         }
-        doc.qml = Arc::new(qml);
-    }
-    // Objects written on one line, to write back the same way while unchanged.
-    if !compact.is_empty() {
-        let texts = super::write::item_texts(&doc, compact);
-        let mut qml = (*doc.qml).clone();
-        qml.compact = texts;
+        for (id, text) in items {
+            if let Some(kept) = qml.compact.get_mut(&id) {
+                kept.canonical = Some(text);
+            }
+        }
         doc.qml = Arc::new(qml);
     }
     Ok(Loaded {
@@ -524,28 +529,66 @@ pub(super) fn read_reserving(
 }
 
 /// Where each item's type name starts in `text`.
-/// Whether an object's text has its opening brace ending its first line and its closing
-/// brace alone on its last, as the editor writes it.
-fn in_editor_style(text: &str) -> bool {
+/// Whether an object is written as the editor writes it: `Type {` alone on its first line
+/// and its closing brace alone on its last, as far in as the object starts.
+fn in_editor_style(text: &str, type_name: &str, source: &str) -> bool {
     let (Some((first, _)), Some((_, last))) = (text.split_once('\n'), text.rsplit_once('\n'))
     else {
         return false;
     };
-    first.trim_end().ends_with('{') && last.trim() == "}"
+    let indent = line_prefix(text, source);
+    first.trim_end() == format!("{type_name} {{")
+        && indent.is_some_and(|indent| last == format!("{indent}}}"))
 }
 
-/// Objects not in the editor's style, with their text, column and how deeply they are
-/// nested.
-fn collect_compact(
-    draft: &Draft<'_>,
-    depth: usize,
-    out: &mut Vec<(ItemId, String, usize, usize)>,
-) {
-    if let Some((text, column)) = draft.compact {
-        out.push((draft.id, text.to_string(), column, depth));
+/// The whitespace before `part` on its line in `source`, or `None` if other text is there.
+fn line_prefix<'a>(part: &str, source: &'a str) -> Option<&'a str> {
+    let at = part.as_ptr() as usize - source.as_ptr() as usize;
+    let start = source[..at].rfind('\n').map_or(0, |n| n + 1);
+    let prefix = &source[start..at];
+    prefix.chars().all(|c| c == ' ' || c == '\t').then_some(prefix)
+}
+
+/// Text written back as it was read while the editor would still write the same for it:
+/// see [`ItemLayout::runs`] and [`QmlSource::compact`].
+#[derive(Clone, Debug)]
+pub(crate) struct Kept {
+    /// The text, from the start of its line when only whitespace is before it there.
+    pub raw: String,
+    /// Whether `raw` starts at the start of its line.
+    pub whole_lines: bool,
+    /// The column the text starts at, to re-indent it when it does not start a line.
+    pub column: usize,
+    /// What the editor writes for it, as worked out after reading.
+    pub canonical: Option<String>,
+}
+
+impl Kept {
+    fn new(text: &str, column: usize, source: &str) -> Self {
+        match line_prefix(text, source) {
+            Some(prefix) => Self {
+                raw: format!("{prefix}{text}"),
+                whole_lines: true,
+                column,
+                canonical: None,
+            },
+            None => Self {
+                raw: text.to_string(),
+                whole_lines: false,
+                column,
+                canonical: None,
+            },
+        }
+    }
+}
+
+/// Objects not in the editor's style.
+fn collect_compact(draft: &Draft<'_>, out: &mut Vec<(ItemId, Kept)>) {
+    if let Some(kept) = &draft.compact {
+        out.push((draft.id, kept.clone()));
     }
     for child in &draft.children {
-        collect_compact(child, depth + 1, out);
+        collect_compact(child, out);
     }
 }
 
@@ -777,11 +820,7 @@ fn layout(
         elements_read: draft.elements.clone(),
         delegate: draft.delegate.clone(),
         slots: draft.slots.clone(),
-        runs: draft
-            .runs
-            .iter()
-            .map(|(raw, column)| (raw.clone(), *column, None))
-            .collect(),
+        runs: draft.runs.clone(),
         inline_model: draft.inline_model.clone(),
     }
 }
@@ -838,15 +877,9 @@ fn draft<'a>(
         implicit: false,
     };
     // Where each node's entries start, to find the entries of members written together.
-    let mut spans: Vec<(Option<&'a Member<'a>>, usize)> = Vec::new();
+    let mut spans: Vec<(&'a Node<'a>, usize)> = Vec::new();
     for node in &object.nodes {
-        spans.push((
-            match node {
-                Node::Member(member) => Some(member),
-                _ => None,
-            },
-            draft.entries.len(),
-        ));
+        spans.push((node, draft.entries.len()));
         let member = match node {
             Node::Blank => {
                 draft.entries.push(DraftEntry::Done(Entry::Blank));
@@ -925,8 +958,8 @@ fn draft<'a>(
             }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
                 let mut child_draft = self::draft(child, types, false, source);
-                if !in_editor_style(member.text) {
-                    child_draft.compact = Some((member.text, member.column));
+                if !in_editor_style(member.text, child.type_name, source) {
+                    child_draft.compact = Some(Kept::new(member.text, member.column, source));
                 }
                 draft.children.push(child_draft);
                 draft.entries.push(DraftEntry::Done(Entry::Child));
@@ -1116,43 +1149,67 @@ fn draft<'a>(
     draft
 }
 
-/// Finds members written together on one line (`x: 1; y: 2`) and group blocks
-/// (`font { bold: true }`), records their text and puts markers around their entries, so
-/// they are written back as they were while the editor would write them unchanged.
-fn mark_runs<'a>(
-    draft: &mut Draft<'a>,
-    spans: &[(Option<&'a Member<'a>>, usize)],
-    source: &'a str,
-) {
+/// Marks what is written back as it was while unchanged: members written together on
+/// one line (`x: 1; y: 2`), group blocks (`font { bold: true }`), every other member
+/// (so `id : x`, `width: 10;` and trailing comments stay) except plain child objects, and
+/// comments. Records their text and puts markers around their entries.
+fn mark_runs<'a>(draft: &mut Draft<'a>, spans: &[(&'a Node<'a>, usize)], source: &'a str) {
     let offset = |part: &str| part.as_ptr() as usize - source.as_ptr() as usize;
     let end = |member: &Member<'_>| offset(member.text) + member.text.len();
-    // (first span, last span) of each run.
-    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let member = |span: usize| match spans.get(span).map(|s| s.0) {
+        Some(Node::Member(member)) => Some(member),
+        _ => None,
+    };
+    let total = draft.entries.len();
+    let entry_end = |span: usize| spans.get(span + 1).map_or(total, |s| s.1);
+    // (first span, last span, text) of each run.
+    let mut runs: Vec<(usize, usize, Kept)> = Vec::new();
     let mut ix = 0;
     while ix < spans.len() {
-        let Some(first) = spans[ix].0 else {
-            ix += 1;
-            continue;
+        let (node, start) = spans[ix];
+        let first = match node {
+            Node::Comment { text, column } => {
+                runs.push((ix, ix, Kept::new(text, *column, source)));
+                ix += 1;
+                continue;
+            }
+            Node::Blank => {
+                ix += 1;
+                continue;
+            }
+            Node::Member(member) => member,
         };
         let mut last = ix;
-        while let Some(Some(next)) = spans.get(last + 1).map(|s| s.0) {
-            let prev = spans[last].0.expect("members only");
+        while let Some(next) = member(last + 1) {
+            let prev = member(last).expect("members only");
             if source[end(prev)..offset(next.text)].contains('\n') {
                 break;
             }
             last += 1;
         }
-        let group = matches!(first.kind, MemberKind::Group { .. });
-        if last > ix || group {
-            runs.push((ix, last));
+        // A child object alone is kept by its own members.
+        let plain_child = last == ix
+            && first.trailing.is_empty()
+            && matches!(draft.entries[start..entry_end(ix)], [DraftEntry::Done(Entry::Child)]);
+        if !plain_child {
+            let b = member(last).expect("members only");
+            let mut stop = end(b) + b.trailing.len();
+            // A `;` after the last member, as in `visible: true;`.
+            if b.trailing.is_empty() {
+                let rest = &source[stop..];
+                let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+                if rest[gap..].starts_with(';') {
+                    stop += gap + 1;
+                }
+            }
+            let text = &source[offset(first.text)..stop];
+            runs.push((ix, last, Kept::new(text, first.column, source)));
         }
         ix = last + 1;
     }
-    let total = draft.entries.len();
-    let entry_end = |span: usize| spans.get(span + 1).map_or(total, |s| s.1);
     // From the back, so earlier indices stay put.
-    for (run, &(first, last)) in runs.iter().enumerate().rev() {
-        let (start, stop) = (spans[first].1, entry_end(last));
+    for (run, (first, last, _)) in runs.iter().enumerate().rev() {
+        let (start, stop) = (spans[*first].1, entry_end(*last));
         if start == stop {
             continue;
         }
@@ -1163,15 +1220,7 @@ fn mark_runs<'a>(
             .entries
             .insert(start, DraftEntry::Done(Entry::RunStart));
     }
-    draft.runs = runs
-        .iter()
-        .map(|&(first, last)| {
-            let a = spans[first].0.expect("members only");
-            let b = spans[last].0.expect("members only");
-            let stop = end(b) + b.trailing.len();
-            (source[offset(a.text)..stop].to_string(), a.column)
-        })
-        .collect();
+    draft.runs = runs.into_iter().map(|(_, _, kept)| kept).collect();
 }
 
 /// A `Path` of `PathLine`, `PathQuad` and `PathCubic` with number literals. `None` for

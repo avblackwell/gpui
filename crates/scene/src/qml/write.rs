@@ -22,8 +22,7 @@ pub(super) fn write(doc: &SceneDocument) -> String {
             .items()
             .map(|item| (item.id, item.name.clone()))
             .collect(),
-        compact: HashMap::new(),
-        captured: None,
+        capture: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     let header = with_added_imports(header, doc.added_imports());
@@ -63,8 +62,7 @@ pub(super) fn write_item(doc: &SceneDocument, id: ItemId) -> String {
             .items()
             .map(|item| (item.id, item.name.clone()))
             .collect(),
-        compact: HashMap::new(),
-        captured: None,
+        capture: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     writer
@@ -86,8 +84,7 @@ pub(super) fn write_items(doc: &SceneDocument, ids: &[ItemId]) -> String {
             .items()
             .map(|item| (item.id, item.name.clone()))
             .collect(),
-        compact: HashMap::new(),
-        captured: None,
+        capture: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     writer
@@ -215,11 +212,9 @@ struct Writer<'d> {
     out: String,
     referenced: HashSet<ItemId>,
     names: HashMap<ItemId, String>,
-    /// One-line objects being settled by [`item_texts`], beside the document's.
-    compact: HashMap<ItemId, (String, usize, String)>,
-    /// When set, what is written for each run of members written together, by item and
-    /// run: see [`run_texts`].
-    captured: Option<HashMap<(ItemId, usize), String>>,
+    /// When set, what is written for each kept run and object is recorded: see
+    /// [`capture`].
+    capture: Option<Captured>,
 }
 
 impl<'d> Writer<'d> {
@@ -256,17 +251,34 @@ impl<'d> Writer<'d> {
     fn item(&mut self, id: ItemId, depth: usize) {
         let start = self.out.len();
         self.item_expanded(id, depth);
-        let compact = self.doc.qml.compact.get(&id).or_else(|| self.compact.get(&id));
-        if let Some((raw, column, canonical)) = compact {
-            if self.out[start..] == *canonical {
-                let (raw, column) = (raw.clone(), *column);
-                self.out.truncate(start);
-                // As `text_block` does, without the first indent and the last newline.
-                self.text_block(depth, &raw, column);
-                self.out.pop();
-                let first = start + depth * INDENT.len();
-                self.out.replace_range(start..first, "");
+        let written = self.out[start..].to_string();
+        let kept = match &mut self.capture {
+            Some(capture) => {
+                if !self.doc.qml.compact.contains_key(&id) {
+                    return;
+                }
+                capture.items.insert(id, written);
+                self.doc.qml.compact.get(&id)
             }
+            None => self
+                .doc
+                .qml
+                .compact
+                .get(&id)
+                .filter(|kept| kept.canonical.as_deref() == Some(written.as_str())),
+        };
+        let Some(kept) = kept else { return };
+        let line_start = self.out[..start].rfind('\n').map_or(0, |n| n + 1);
+        if kept.whole_lines && self.out[line_start..start].trim().is_empty() {
+            self.out.truncate(line_start);
+            self.out.push_str(&kept.raw);
+        } else {
+            // As `text_block` does, without the first indent and the last newline.
+            self.out.truncate(start);
+            self.text_block(depth, &kept.raw, kept.column);
+            self.out.pop();
+            let first = start + depth * INDENT.len();
+            self.out.replace_range(start..first, "");
         }
     }
 
@@ -340,20 +352,24 @@ impl<'d> Writer<'d> {
     /// `start` is what the editor wrote for them when the file was read, their text is
     /// written instead.
     fn end_run(&mut self, id: ItemId, run: usize, start: usize, depth: usize) {
-        let written = &self.out[start..];
-        if let Some(captured) = &mut self.captured {
-            captured.insert((id, run), written.to_string());
-            return;
-        }
         let doc = self.doc;
-        let Some((raw, column, Some(canonical))) =
-            doc.qml.items.get(&id).and_then(|l| l.runs.get(run))
-        else {
+        let Some(kept) = doc.qml.items.get(&id).and_then(|l| l.runs.get(run)) else {
             return;
         };
-        if written == canonical {
-            self.out.truncate(start);
-            self.text_block(depth, raw, *column);
+        let written = &self.out[start..];
+        match &mut self.capture {
+            Some(capture) => {
+                capture.runs.insert((id, run), written.to_string());
+            }
+            None if kept.canonical.as_deref() == Some(written) => {}
+            None => return,
+        }
+        self.out.truncate(start);
+        if kept.whole_lines {
+            self.out.push_str(&kept.raw);
+            self.out.push('\n');
+        } else {
+            self.text_block(depth, &kept.raw, kept.column);
         }
     }
 
@@ -1191,30 +1207,20 @@ impl<'d> Writer<'d> {
 
 /// The text the editor writes for the root's state `id`, at `depth`: what a state read
 /// from the file is compared with to tell whether it can be written back as it was.
-/// What the editor writes for each run of members written together, by item and run.
-pub(super) fn run_texts(doc: &SceneDocument) -> HashMap<(ItemId, usize), String> {
-    let mut writer = Writer {
-        doc,
-        out: String::new(),
-        referenced: referenced_items(doc),
-        names: doc
-            .items()
-            .map(|item| (item.id, item.name.clone()))
-            .collect(),
-        compact: HashMap::new(),
-        captured: Some(HashMap::new()),
-    };
-    writer.item(doc.root(), 0);
-    writer.captured.unwrap_or_default()
+/// What [`capture`] records.
+#[derive(Default)]
+struct Captured {
+    runs: HashMap<(ItemId, usize), String>,
+    items: HashMap<ItemId, String>,
 }
 
-/// What the editor writes for each `(item, text, depth)` read on one line, as
-/// [`Writer::item`] would expand it, by item. Inner ones first, so an outer one is
-/// compared with its inner ones kept on their lines.
-pub(super) fn item_texts(
+/// What the editor writes for each kept run (by item and run) and each kept object, as
+/// it writes the document. Inner ones are put back as they were read before an outer one
+/// is recorded, as they are when saving.
+#[allow(clippy::type_complexity)]
+pub(super) fn capture(
     doc: &SceneDocument,
-    items: Vec<(ItemId, String, usize, usize)>,
-) -> HashMap<ItemId, (String, usize, String)> {
+) -> (HashMap<(ItemId, usize), String>, HashMap<ItemId, String>) {
     let mut writer = Writer {
         doc,
         out: String::new(),
@@ -1223,21 +1229,11 @@ pub(super) fn item_texts(
             .items()
             .map(|item| (item.id, item.name.clone()))
             .collect(),
-        compact: HashMap::new(),
-        captured: None,
+        capture: Some(Captured::default()),
     };
-    let mut items = items;
-    items.sort_by_key(|(_, _, _, depth)| std::cmp::Reverse(*depth));
-    for (id, raw, column, depth) in items {
-        if doc.item(id).is_none() {
-            continue;
-        }
-        writer.out.clear();
-        writer.item_expanded(id, depth);
-        let canonical = std::mem::take(&mut writer.out);
-        writer.compact.insert(id, (raw, column, canonical));
-    }
-    writer.compact
+    writer.item(doc.root(), 0);
+    let captured = writer.capture.unwrap_or_default();
+    (captured.runs, captured.items)
 }
 
 pub(super) fn state_text(doc: &SceneDocument, id: crate::StateId, depth: usize) -> Option<String> {
@@ -1250,8 +1246,7 @@ pub(super) fn state_text(doc: &SceneDocument, id: crate::StateId, depth: usize) 
             .items()
             .map(|item| (item.id, item.name.clone()))
             .collect(),
-        compact: HashMap::new(),
-        captured: None,
+        capture: None,
     };
     let order = Writer::tree_order(doc);
     writer.state(state, depth, &order);
