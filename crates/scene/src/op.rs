@@ -1,0 +1,565 @@
+//! Primitive reversible operations: the only way a [`SceneDocument`] changes.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt;
+
+use crate::document::{is_valid_name, Item, SceneDocument, State};
+use crate::{ItemId, PropName, PropValue, StateId};
+
+/// A detached item together with its descendants and the state overrides that refer to
+/// them, so a removed subtree can be put back exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subtree {
+    /// The subtree's root first, then its descendants. Parent and child links inside the
+    /// subtree must be consistent; the root's `parent` is set on insert.
+    pub items: Vec<Item>,
+    pub overrides: Vec<(StateId, ItemId, PropName, PropValue)>,
+}
+
+impl Subtree {
+    /// A single new item with no children.
+    pub fn single(mut item: Item) -> Self {
+        item.children.clear();
+        Self {
+            items: vec![item],
+            overrides: Vec::new(),
+        }
+    }
+
+    pub fn root(&self) -> Option<&Item> {
+        self.items.first()
+    }
+}
+
+/// A primitive edit. Applying one returns its inverse.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    InsertItem {
+        subtree: Subtree,
+        parent: ItemId,
+        index: usize,
+    },
+    /// Removes the item and its whole subtree. The inverse captures all of it.
+    RemoveItem {
+        id: ItemId,
+    },
+    /// `index` is the position among `new_parent`'s children after the item is taken out
+    /// of its old parent.
+    MoveItem {
+        id: ItemId,
+        new_parent: ItemId,
+        index: usize,
+    },
+    /// Sets or, with `value: None`, unsets a base value (`state: None`) or a state override.
+    SetProp {
+        id: ItemId,
+        state: Option<StateId>,
+        prop: PropName,
+        value: Option<PropValue>,
+    },
+    RenameItem {
+        id: ItemId,
+        name: String,
+    },
+    AddState {
+        state: State,
+        index: usize,
+    },
+    RemoveState {
+        id: StateId,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpError {
+    MissingItem(ItemId),
+    MissingState(StateId),
+    /// The root item cannot be removed or moved.
+    RootItem,
+    /// A move would put an item inside itself.
+    Cycle,
+    DuplicateId,
+    DuplicateName(String),
+    InvalidName(String),
+    IndexOutOfRange {
+        index: usize,
+        len: usize,
+    },
+    UnknownType(String),
+    UnknownProp {
+        type_name: String,
+        prop: String,
+    },
+    WrongKind {
+        prop: String,
+    },
+    InvalidSubtree,
+}
+
+impl fmt::Display for OpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpError::MissingItem(id) => write!(f, "no item {id:?}"),
+            OpError::MissingState(id) => write!(f, "no state {id:?}"),
+            OpError::RootItem => write!(f, "the root item cannot be removed or moved"),
+            OpError::Cycle => write!(f, "an item cannot be moved inside itself"),
+            OpError::DuplicateId => write!(f, "an id is already in use"),
+            OpError::DuplicateName(name) => write!(f, "the name \"{name}\" is already in use"),
+            OpError::InvalidName(name) => write!(
+                f,
+                "\"{name}\" is not a valid id: start with a lowercase letter or underscore, \
+                 then use letters, digits or underscores"
+            ),
+            OpError::IndexOutOfRange { index, len } => {
+                write!(f, "index {index} is out of range for {len} children")
+            }
+            OpError::UnknownType(name) => write!(f, "unknown type {name}"),
+            OpError::UnknownProp { type_name, prop } => {
+                write!(f, "{type_name} has no property {prop}")
+            }
+            OpError::WrongKind { prop } => write!(f, "wrong kind of value for {prop}"),
+            OpError::InvalidSubtree => write!(f, "inconsistent subtree"),
+        }
+    }
+}
+
+impl std::error::Error for OpError {}
+
+/// What a batch of ops changed, for change notification.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    /// Items that were inserted, removed, moved, renamed or had a property set, plus
+    /// parents whose child lists changed.
+    pub touched: BTreeSet<ItemId>,
+    /// The tree shape changed: rows in the navigator need rebuilding.
+    pub structure_changed: bool,
+    /// States were added or removed.
+    pub states_changed: bool,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        self.touched.is_empty() && !self.structure_changed && !self.states_changed
+    }
+
+    pub fn extend(&mut self, other: Changes) {
+        self.touched.extend(other.touched);
+        self.structure_changed |= other.structure_changed;
+        self.states_changed |= other.states_changed;
+    }
+
+    /// Records what `op` touches. Call it for both an op and its inverse, so a removal
+    /// also counts the subtree its inverse captured.
+    pub(crate) fn record(&mut self, op: &Op) {
+        match op {
+            Op::InsertItem {
+                subtree, parent, ..
+            } => {
+                self.touched.insert(*parent);
+                self.touched
+                    .extend(subtree.items.iter().map(|item| item.id));
+                self.structure_changed = true;
+            }
+            Op::RemoveItem { id } => {
+                self.touched.insert(*id);
+                self.structure_changed = true;
+            }
+            Op::MoveItem { id, new_parent, .. } => {
+                self.touched.insert(*id);
+                self.touched.insert(*new_parent);
+                self.structure_changed = true;
+            }
+            Op::SetProp { id, .. } | Op::RenameItem { id, .. } => {
+                self.touched.insert(*id);
+            }
+            Op::AddState { state, .. } => {
+                self.touched
+                    .extend(state.overrides.keys().map(|(id, _)| *id));
+                self.states_changed = true;
+            }
+            Op::RemoveState { .. } => self.states_changed = true,
+        }
+    }
+}
+
+/// The result of applying a batch of ops: what to replay for redo and undo.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Applied {
+    pub ops: Vec<Op>,
+    /// Inverses in application order. Undo applies them in reverse.
+    pub inverses: Vec<Op>,
+    pub changes: Changes,
+}
+
+impl Applied {
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Undoes the batch.
+    pub fn revert(self, doc: &mut SceneDocument) -> Changes {
+        let reverted = doc
+            .apply_all(self.inverses.into_iter().rev())
+            .expect("inverse ops always apply to the document they came from");
+        reverted.changes
+    }
+}
+
+/// An open, all-or-nothing batch of ops. See [`SceneDocument::transaction`].
+pub struct Transaction<'a> {
+    doc: &'a mut SceneDocument,
+    applied: Applied,
+}
+
+impl Transaction<'_> {
+    /// Applies `op` now, so later ops and reads see its effect.
+    pub fn apply(&mut self, op: Op) -> Result<(), OpError> {
+        let inverse = self.doc.apply(op.clone())?;
+        self.applied.changes.record(&op);
+        self.applied.changes.record(&inverse);
+        self.applied.ops.push(op);
+        self.applied.inverses.push(inverse);
+        Ok(())
+    }
+
+    /// The document with the ops applied so far.
+    pub fn doc(&self) -> &SceneDocument {
+        self.doc
+    }
+}
+
+impl SceneDocument {
+    /// Applies one op and returns its inverse. The op is fully validated first, so on
+    /// error the document is unchanged.
+    pub fn apply(&mut self, op: Op) -> Result<Op, OpError> {
+        self.validate(&op)?;
+        Ok(self.apply_unchecked(op))
+    }
+
+    /// Applies ops in order, all or nothing: if one fails, the ones before it are undone
+    /// and the error is returned.
+    pub fn apply_all(&mut self, ops: impl IntoIterator<Item = Op>) -> Result<Applied, OpError> {
+        self.transaction(|tx| ops.into_iter().try_for_each(|op| tx.apply(op)))
+            .map(|((), applied)| applied)
+    }
+
+    /// Runs `f` as one all-or-nothing transaction. `f` applies ops through the
+    /// [`Transaction`] and can read the document between them. If `f` returns an error,
+    /// every op it applied is undone.
+    pub fn transaction<R>(
+        &mut self,
+        f: impl FnOnce(&mut Transaction) -> Result<R, OpError>,
+    ) -> Result<(R, Applied), OpError> {
+        let mut tx = Transaction {
+            doc: self,
+            applied: Applied::default(),
+        };
+        match f(&mut tx) {
+            Ok(result) => Ok((result, tx.applied)),
+            Err(err) => {
+                let Transaction { doc, applied } = tx;
+                applied.revert(doc);
+                Err(err)
+            }
+        }
+    }
+
+    fn check_item(&self, id: ItemId) -> Result<&Item, OpError> {
+        self.item(id).ok_or(OpError::MissingItem(id))
+    }
+
+    fn check_prop(
+        &self,
+        item: &Item,
+        prop: &str,
+        value: Option<&PropValue>,
+    ) -> Result<(), OpError> {
+        let info = self
+            .types
+            .get(&item.type_name)
+            .ok_or_else(|| OpError::UnknownType(item.type_name.clone()))?;
+        let spec = info.prop(prop).ok_or_else(|| OpError::UnknownProp {
+            type_name: item.type_name.clone(),
+            prop: prop.to_string(),
+        })?;
+        match value {
+            Some(value) if !spec.kind.accepts(value) => Err(OpError::WrongKind {
+                prop: prop.to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    fn check_name_free(&self, name: &str, except: Option<ItemId>) -> Result<(), OpError> {
+        if !is_valid_name(name) {
+            return Err(OpError::InvalidName(name.to_string()));
+        }
+        match self.find_by_name(name) {
+            Some(existing) if Some(existing.id) != except => {
+                Err(OpError::DuplicateName(name.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn validate(&self, op: &Op) -> Result<(), OpError> {
+        match op {
+            Op::InsertItem {
+                subtree,
+                parent,
+                index,
+            } => {
+                let len = self.check_item(*parent)?.children.len();
+                if *index > len {
+                    return Err(OpError::IndexOutOfRange { index: *index, len });
+                }
+                let root = subtree.root().ok_or(OpError::InvalidSubtree)?;
+                let ids: HashSet<ItemId> = subtree.items.iter().map(|item| item.id).collect();
+                if ids.len() != subtree.items.len() {
+                    return Err(OpError::DuplicateId);
+                }
+                let mut names = HashSet::new();
+                for item in &subtree.items {
+                    if self.contains(item.id) {
+                        return Err(OpError::DuplicateId);
+                    }
+                    if self.types.get(&item.type_name).is_none() {
+                        return Err(OpError::UnknownType(item.type_name.clone()));
+                    }
+                    self.check_name_free(&item.name, None)?;
+                    if !names.insert(item.name.as_str()) {
+                        return Err(OpError::DuplicateName(item.name.clone()));
+                    }
+                    if item.id != root.id {
+                        // Every descendant hangs off an item in the subtree, which lists it.
+                        let parent = item.parent.ok_or(OpError::InvalidSubtree)?;
+                        let listed = subtree
+                            .items
+                            .iter()
+                            .find(|p| p.id == parent)
+                            .is_some_and(|p| p.children.contains(&item.id));
+                        if !listed {
+                            return Err(OpError::InvalidSubtree);
+                        }
+                    }
+                    for child in &item.children {
+                        let child_item = subtree.items.iter().find(|c| c.id == *child);
+                        if child_item.is_none_or(|c| c.parent != Some(item.id) || c.id == root.id) {
+                            return Err(OpError::InvalidSubtree);
+                        }
+                    }
+                    for (prop, value) in &item.props {
+                        self.check_prop(item, prop, Some(value))?;
+                    }
+                }
+                let mut override_keys = HashSet::new();
+                for (state, id, prop, value) in &subtree.overrides {
+                    self.state(*state).ok_or(OpError::MissingState(*state))?;
+                    let item = subtree
+                        .items
+                        .iter()
+                        .find(|item| item.id == *id)
+                        .ok_or(OpError::InvalidSubtree)?;
+                    self.check_prop(item, prop, Some(value))?;
+                    if !override_keys.insert((*state, *id, prop.as_str())) {
+                        return Err(OpError::InvalidSubtree);
+                    }
+                }
+                Ok(())
+            }
+            Op::RemoveItem { id } => {
+                self.check_item(*id)?;
+                if *id == self.root {
+                    return Err(OpError::RootItem);
+                }
+                Ok(())
+            }
+            Op::MoveItem {
+                id,
+                new_parent,
+                index,
+            } => {
+                let item = self.check_item(*id)?;
+                let parent = self.check_item(*new_parent)?;
+                if *id == self.root {
+                    return Err(OpError::RootItem);
+                }
+                if self.is_ancestor_or_self(*id, *new_parent) {
+                    return Err(OpError::Cycle);
+                }
+                let len = parent.children.len() - usize::from(item.parent == Some(*new_parent));
+                if *index > len {
+                    return Err(OpError::IndexOutOfRange { index: *index, len });
+                }
+                Ok(())
+            }
+            Op::SetProp {
+                id,
+                state,
+                prop,
+                value,
+            } => {
+                let item = self.check_item(*id)?;
+                if let Some(state) = state {
+                    self.state(*state).ok_or(OpError::MissingState(*state))?;
+                }
+                self.check_prop(item, prop, value.as_ref())
+            }
+            Op::RenameItem { id, name } => {
+                self.check_item(*id)?;
+                self.check_name_free(name, Some(*id))
+            }
+            Op::AddState { state, index } => {
+                if *index > self.states.len() {
+                    return Err(OpError::IndexOutOfRange {
+                        index: *index,
+                        len: self.states.len(),
+                    });
+                }
+                if self.state(state.id).is_some() {
+                    return Err(OpError::DuplicateId);
+                }
+                if state.name.trim().is_empty() {
+                    return Err(OpError::InvalidName(state.name.clone()));
+                }
+                if self.states.iter().any(|s| s.name == state.name) {
+                    return Err(OpError::DuplicateName(state.name.clone()));
+                }
+                for ((id, prop), value) in &state.overrides {
+                    let item = self.check_item(*id)?;
+                    self.check_prop(item, prop, Some(value))?;
+                }
+                Ok(())
+            }
+            Op::RemoveState { id } => {
+                self.state(*id).ok_or(OpError::MissingState(*id))?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Applies a validated op. Panics on ops that `validate` would reject.
+    fn apply_unchecked(&mut self, op: Op) -> Op {
+        match op {
+            Op::InsertItem {
+                subtree,
+                parent,
+                index,
+            } => {
+                let root_id = subtree.items[0].id;
+                for mut item in subtree.items {
+                    if item.id == root_id {
+                        item.parent = Some(parent);
+                    }
+                    self.items.insert(item.id, item);
+                }
+                self.items
+                    .get_mut(&parent)
+                    .unwrap()
+                    .children
+                    .insert(index, root_id);
+                for (state, id, prop, value) in subtree.overrides {
+                    let ix = self.state_index(state).unwrap();
+                    self.states[ix].overrides.insert((id, prop), value);
+                }
+                Op::RemoveItem { id: root_id }
+            }
+            Op::RemoveItem { id } => {
+                let ids = self.subtree_ids(id);
+                let removed: HashSet<ItemId> = ids.iter().copied().collect();
+                let mut overrides = Vec::new();
+                for state in &mut self.states {
+                    state.overrides.retain(|(item, prop), value| {
+                        if removed.contains(item) {
+                            overrides.push((state.id, *item, prop.clone(), value.clone()));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
+                let parent = self.items[&id].parent.unwrap();
+                let index = self.index_in_parent(id).unwrap();
+                self.items.get_mut(&parent).unwrap().children.remove(index);
+                let items = ids
+                    .iter()
+                    .map(|id| self.items.remove(id).unwrap())
+                    .collect();
+                Op::InsertItem {
+                    subtree: Subtree { items, overrides },
+                    parent,
+                    index,
+                }
+            }
+            Op::MoveItem {
+                id,
+                new_parent,
+                index,
+            } => {
+                let old_parent = self.items[&id].parent.unwrap();
+                let old_index = self.index_in_parent(id).unwrap();
+                self.items
+                    .get_mut(&old_parent)
+                    .unwrap()
+                    .children
+                    .remove(old_index);
+                self.items
+                    .get_mut(&new_parent)
+                    .unwrap()
+                    .children
+                    .insert(index, id);
+                self.items.get_mut(&id).unwrap().parent = Some(new_parent);
+                Op::MoveItem {
+                    id,
+                    new_parent: old_parent,
+                    index: old_index,
+                }
+            }
+            Op::SetProp {
+                id,
+                state,
+                prop,
+                value,
+            } => {
+                let old = match state {
+                    None => {
+                        let props = &mut self.items.get_mut(&id).unwrap().props;
+                        match value {
+                            Some(value) => props.insert(prop.clone(), value),
+                            None => props.remove(&prop),
+                        }
+                    }
+                    Some(state) => {
+                        let ix = self.state_index(state).unwrap();
+                        let overrides = &mut self.states[ix].overrides;
+                        let key = (id, prop.clone());
+                        match value {
+                            Some(value) => overrides.insert(key, value),
+                            None => overrides.remove(&key),
+                        }
+                    }
+                };
+                Op::SetProp {
+                    id,
+                    state,
+                    prop,
+                    value: old,
+                }
+            }
+            Op::RenameItem { id, name } => {
+                let old = std::mem::replace(&mut self.items.get_mut(&id).unwrap().name, name);
+                Op::RenameItem { id, name: old }
+            }
+            Op::AddState { state, index } => {
+                let id = state.id;
+                self.states.insert(index, state);
+                Op::RemoveState { id }
+            }
+            Op::RemoveState { id } => {
+                let index = self.state_index(id).unwrap();
+                let state = self.states.remove(index);
+                Op::AddState { state, index }
+            }
+        }
+    }
+}

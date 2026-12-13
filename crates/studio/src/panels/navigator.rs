@@ -1,82 +1,151 @@
-//! Navigator: the tree of items in the current QML document.
+//! Navigator: the tree of items in the document.
 
-use gpui::{Context, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    div, prelude::*, px, uniform_list, Context, Entity, FocusHandle, IntoElement, MouseButton,
+    Render, Subscription, Window,
+};
+use scene::ItemId;
 
-use super::panel_header;
+use super::{panel_header, small_button};
+use crate::commands;
+use crate::document::{DocEvent, Document};
+use crate::selection::Selection;
 use crate::theme;
 
-struct Node {
-    name: SharedString,
-    kind: SharedString,
-    depth: usize,
-}
-
 pub struct Navigator {
-    nodes: Vec<Node>,
-    selected: usize,
+    document: Entity<Document>,
+    selection: Entity<Selection>,
+    /// The tree flattened to `(item, depth)` rows, rebuilt only when the structure changes.
+    rows: Vec<(ItemId, usize)>,
+    focus_handle: FocusHandle,
+    _subscription: Subscription,
 }
 
 impl Navigator {
-    pub fn new() -> Self {
-        let node = |depth, name: &str, kind: &str| Node {
-            name: name.to_string().into(),
-            kind: kind.to_string().into(),
-            depth,
-        };
+    pub fn new(
+        document: Entity<Document>,
+        selection: Entity<Selection>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.subscribe(&document, |this, document, event: &DocEvent, cx| {
+            let DocEvent::Changed {
+                structure_changed, ..
+            } = event;
+            if *structure_changed {
+                this.rows = document.read(cx).scene().flatten();
+            }
+        });
+        let rows = document.read(cx).scene().flatten();
         Self {
-            nodes: vec![
-                node(0, "Screen01", "Rectangle"),
-                node(1, "background", "Image"),
-                node(1, "header", "Row"),
-                node(2, "logo", "Image"),
-                node(2, "title", "Text"),
-                node(1, "content", "Column"),
-                node(2, "nameField", "TextField"),
-                node(2, "submitButton", "Button"),
-                node(1, "footer", "Text"),
-            ],
-            selected: 7,
+            document,
+            selection,
+            rows,
+            focus_handle: cx.focus_handle(),
+            _subscription: subscription,
         }
+    }
+
+    fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<impl IntoElement> {
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let selection = self.selection.read(cx);
+        self.rows[range.clone()]
+            .iter()
+            .zip(range)
+            .filter_map(|(&(id, depth), ix)| {
+                let item = scene.item(id)?;
+                let selected = selection.contains(id);
+                let visible = doc
+                    .resolve(id, "visible")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                Some(
+                    div()
+                        .id(("navigator-row", ix))
+                        .flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .h(theme::ROW_HEIGHT)
+                        .pl(px(8. + 14. * depth as f32))
+                        .pr_2()
+                        .text_xs()
+                        .when(selected, |row| row.bg(theme::selection()))
+                        .when(!selected, |row| row.hover(|row| row.bg(theme::header_bg())))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                window.focus(&this.focus_handle, cx);
+                                let toggle = event.modifiers.shift || event.modifiers.secondary(cx);
+                                this.selection.update(cx, |selection, cx| {
+                                    if toggle {
+                                        selection.toggle(id, cx)
+                                    } else {
+                                        selection.select(id, cx)
+                                    }
+                                });
+                            }),
+                        )
+                        .child(div().size(px(8.)).rounded_sm().bg(theme::accent()))
+                        .child(
+                            div()
+                                .text_color(if visible {
+                                    theme::text()
+                                } else {
+                                    theme::text_muted()
+                                })
+                                .child(item.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme::text_muted())
+                                .child(item.type_name.clone()),
+                        ),
+                )
+            })
+            .collect()
     }
 }
 
 impl Render for Navigator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.nodes.iter().enumerate().map(|(ix, node)| {
-            let selected = ix == self.selected;
+        let has_selection = self.selection.read(cx).primary().is_some();
+        let header = panel_header("Navigator").justify_between().child(
             div()
-                .id(("navigator-row", ix))
                 .flex()
-                .items_center()
-                .gap_2()
-                .h(theme::ROW_HEIGHT)
-                .pl(px(8. + 14. * node.depth as f32))
-                .pr_2()
-                .text_xs()
-                .when(selected, |row| row.bg(theme::selection()))
-                .hover(|row| row.bg(theme::header_bg()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = ix;
-                    cx.notify();
-                }))
-                .child(div().size(px(8.)).rounded_sm().bg(theme::accent()))
-                .child(div().text_color(theme::text()).child(node.name.clone()))
-                .child(div().text_color(theme::text_muted()).child(node.kind.clone()))
-        });
+                .gap_1()
+                .child(
+                    small_button("navigator-up", "↑", has_selection).on_click(cx.listener(
+                        |this, _, _, cx| commands::reorder_selection(&this.document, -1, cx),
+                    )),
+                )
+                .child(
+                    small_button("navigator-down", "↓", has_selection).on_click(cx.listener(
+                        |this, _, _, cx| commands::reorder_selection(&this.document, 1, cx),
+                    )),
+                ),
+        );
 
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(theme::panel_bg())
-            .child(panel_header("Navigator"))
+            .track_focus(&self.focus_handle)
+            .child(header)
             .child(
-                div()
-                    .id("navigator-tree")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .py_1()
-                    .children(rows),
+                uniform_list(
+                    "navigator-tree",
+                    self.rows.len(),
+                    cx.processor(Self::render_rows),
+                )
+                .flex_1()
+                .py_1(),
             )
     }
 }

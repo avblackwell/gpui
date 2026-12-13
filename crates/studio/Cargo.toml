@@ -9,3 +9,8 @@ description = "A Qt Design Studio-style editor built on GPUI"
 gpui.workspace = true
 gpui_platform.workspace = true
 env_logger.workspace = true
+scene = { path = "../scene" }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
