@@ -182,6 +182,12 @@ The window shows a sample scene from the shared document model:
   a Flickable's Content X or Y scrolls its content on the canvas. Values with their own
   qualifier, such as `Qt.PointingHandCursor` or `Qt.LeftButton | Qt.RightButton`, read
   and save as written.
+- **2D effects**: Add 2D Effect in Properties puts a Qt Quick `MultiEffect` (Blur, Drop
+  Shadow, Glow, Color Overlay, Brightness and Contrast, or Mask) next to the item with
+  `source` and `anchors.fill` set to it, hides the item and imports `QtQuick.Effects`, in
+  one undo step. The effect's properties are all editable; the canvas shows its shadow or
+  glow, colorization and brightness, and blur and masks show in Live Preview. Remove
+  Effect shows the item again. Items placed by a layout must be wrapped first.
 - **Context help** (F1, Help › Context Help): opens the Qt documentation for the
   property under the pointer in Properties (its entry on the type's page, or on Item's
   page for x, width, anchors and the like), the type name at the cursor in Code, or the

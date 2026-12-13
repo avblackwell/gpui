@@ -84,6 +84,8 @@ enum Menu {
     Tokens(&'static str),
     /// The items an object reference property can name.
     ItemRef(&'static str),
+    /// The 2D effects that can be added to the item.
+    Effect2D,
 }
 
 pub struct Properties {
@@ -1761,6 +1763,16 @@ impl Properties {
                     )));
                 }
             }
+            Menu::Effect2D => {
+                for (ix, (name, _)) in scene::multi_effect::presets().into_iter().enumerate() {
+                    menu = menu.child(item(ix, name.to_string(), true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            crate::commands::add_2d_effect(&this.document, id, name, cx);
+                        },
+                    )));
+                }
+            }
             Menu::ItemRef(prop) => {
                 let current = match doc.resolve(id, prop) {
                     Some(PropValue::ItemRef(target)) => Some(target),
@@ -2509,6 +2521,48 @@ impl Render for Properties {
                 })
                 .collect();
             sections.push(section("Output", rows).into_any_element());
+        }
+        if single && info.name == scene::multi_effect::MULTI_EFFECT {
+            let id = ids[0];
+            let row = div()
+                .flex()
+                .items_center()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+                .child(
+                    small_button("effect2d-remove", "Remove Effect", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            crate::commands::remove_2d_effect(&this.document, id, cx)
+                        },
+                    )),
+                )
+                .child(
+                    div()
+                        .pl_2()
+                        .text_color(theme::text_muted())
+                        .child("Blur and masks show in Live Preview only."),
+                );
+            sections.insert(
+                0,
+                section("2D Effect", vec![row.into_any_element()]).into_any_element(),
+            );
+        } else if single && info.visual {
+            let row = div()
+                .flex()
+                .items_center()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+                .child(
+                    small_button("effect2d-add", "Add 2D Effect  ▾", true).on_click(cx.listener(
+                        |this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu = Some((event.position(), Menu::Effect2D));
+                            cx.notify();
+                        },
+                    )),
+                );
+            sections.push(section("2D Effects", vec![row.into_any_element()]).into_any_element());
         }
         if single && info.visual {
             self.ensure_effect_fields(window, cx);

@@ -324,6 +324,12 @@ impl TypeRegistry {
                 spec("Button", "enabled", "Enabled", K::Bool, V::Bool(true)),
             ],
         ));
+        registry.register(ty_in(
+            crate::multi_effect::EFFECTS_MODULE,
+            false,
+            crate::multi_effect::MULTI_EFFECT,
+            crate::multi_effect::own_props(),
+        ));
         register_more(&mut registry, ty_in);
         registry.register(TypeInfo {
             name: crate::list_model::LIST_MODEL,
