@@ -135,3 +135,53 @@ GridLayout {
     assert_eq!(at("b"), (0., 10.));
     assert_eq!(at("c"), (10., 0.));
 }
+
+/// A Flow places its children side by side and wraps them at its width, and so do a
+/// Repeater's delegates inside it.
+#[test]
+fn flows_wrap_at_their_width() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    width: 400
+    height: 300
+    Flow {
+        id: flow
+        width: 100
+        spacing: 10
+        Rectangle { id: a; width: 40; height: 20 }
+        Rectangle { id: b; width: 40; height: 30 }
+        Rectangle { id: c; width: 40; height: 20 }
+    }
+    Flow {
+        id: tags
+        x: 200
+        width: 100
+        spacing: 5
+        Repeater {
+            id: repeater
+            model: 3
+            Rectangle { width: 60; height: 10 }
+        }
+    }
+}
+"#,
+    );
+    let eval = Evaluator::new(&doc, None);
+    let at = |name: &str| {
+        let g = eval.geometry(doc.find_by_name(name).unwrap().id);
+        (g.origin.x, g.origin.y)
+    };
+    assert_eq!(at("a"), (0., 0.));
+    assert_eq!(at("b"), (50., 0.));
+    assert_eq!(at("c"), (0., 40.));
+    let flow = eval.geometry(doc.find_by_name("flow").unwrap().id);
+    assert_eq!(flow.size, Vec2 { x: 100., y: 60. });
+    let cells: Vec<(f64, f64)> = eval
+        .repeater_cells(doc.find_by_name("repeater").unwrap().id)
+        .iter()
+        .map(|c| (c.origin.x, c.origin.y))
+        .collect();
+    assert_eq!(cells, [(0., 0.), (0., 15.), (0., 30.)]);
+}

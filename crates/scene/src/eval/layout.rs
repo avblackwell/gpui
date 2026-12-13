@@ -45,6 +45,8 @@ enum Arranger {
     TabBar,
     /// A StackLayout or SwipeView: every child fills it, and only the current one shows.
     Stack,
+    /// A Flow: children side by side, wrapping onto a new row at its width.
+    Flow,
 }
 
 impl Arranger {
@@ -58,6 +60,7 @@ impl Arranger {
             "GridLayout" => Self::GridLayout,
             "TabBar" => Self::TabBar,
             "StackLayout" | "SwipeView" => Self::Stack,
+            "Flow" => Self::Flow,
             _ => return None,
         })
     }
@@ -270,6 +273,42 @@ impl Evaluator<'_> {
                             x: (i % columns) as f64 * (cw + spacing),
                             y: (i / columns) as f64 * (ch + spacing),
                         },
+                        size: b.size,
+                    })
+                    .collect()
+            }
+            // In a Flow, its delegates wrap at the Flow's width.
+            Some(Arranger::Flow) => {
+                let parent = parent.expect("a Flow is the parent");
+                let horizontal = !self
+                    .raw(parent, "flow")
+                    .to_text()
+                    .ends_with("TopToBottom");
+                let sides = if horizontal {
+                    ["left", "right"]
+                } else {
+                    ["top", "bottom"]
+                };
+                let padding: f64 = sides
+                    .iter()
+                    .map(|side| {
+                        self.num(parent, &format!("{side}Padding"))
+                            .or_else(|| self.num(parent, "padding"))
+                            .unwrap_or(0.)
+                    })
+                    .sum();
+                let limit = self.guarded(
+                    (parent, "flow-limit", ""),
+                    || f64::INFINITY,
+                    || self.axis(parent, horizontal).1,
+                ) - padding;
+                let sizes: Vec<Vec2> = boxes.iter().map(|b| b.size).collect();
+                let (origins, _) = flow_positions(&sizes, limit, spacing, horizontal);
+                boxes
+                    .into_iter()
+                    .zip(origins)
+                    .map(|(b, origin)| Rect {
+                        origin,
                         size: b.size,
                     })
                     .collect()
@@ -1002,9 +1041,10 @@ impl Evaluator<'_> {
             (id, "arrange", ""),
             || Rc::new(HashMap::new()),
             || {
+                // A Flow is a positioner, but wraps at its own width.
                 let available = self
                     .arranger(id)
-                    .is_some_and(Arranger::is_layout)
+                    .is_some_and(|a| a.is_layout() || a == Arranger::Flow)
                     .then(|| self.geometry(id).size);
                 Rc::new(self.arrange_contents(id, available).0)
             },
@@ -1091,6 +1131,65 @@ impl Evaluator<'_> {
                     );
                 }
                 natural
+            }
+            Arranger::Flow => {
+                let horizontal = !self.raw(id, "flow").to_text().ends_with("TopToBottom");
+                let (lead, cross_lead) = if horizontal {
+                    (padding("left"), padding("top"))
+                } else {
+                    (padding("top"), padding("left"))
+                };
+                let (trail, cross_trail) = if horizontal {
+                    (padding("right"), padding("bottom"))
+                } else {
+                    (padding("bottom"), padding("right"))
+                };
+                let declared = |prop: &str| {
+                    self.is_declared(id, prop)
+                        .then(|| self.num(id, prop))
+                        .flatten()
+                };
+                let limit = match (available, horizontal) {
+                    (Some(a), true) => a.x,
+                    (Some(a), false) => a.y,
+                    (None, true) => declared("width").unwrap_or(f64::INFINITY),
+                    (None, false) => declared("height").unwrap_or(f64::INFINITY),
+                } - lead
+                    - trail;
+                let sizes: Vec<Vec2> = children.iter().map(|c| self.size(*c)).collect();
+                let (origins, extent) =
+                    flow_positions(&sizes, limit, spacing("spacing", 0.), horizontal);
+                for (child, origin) in children.iter().zip(origins) {
+                    let (main, cross) = if horizontal {
+                        (origin.x, origin.y)
+                    } else {
+                        (origin.y, origin.x)
+                    };
+                    let (x, y) = if horizontal {
+                        (lead + main, cross_lead + cross)
+                    } else {
+                        (cross_lead + cross, lead + main)
+                    };
+                    placements.insert(
+                        *child,
+                        Placement {
+                            x: Some(x),
+                            y: Some(y),
+                            ..Default::default()
+                        },
+                    );
+                }
+                if horizontal {
+                    Vec2 {
+                        x: extent.x + lead + trail,
+                        y: extent.y + cross_lead + cross_trail,
+                    }
+                } else {
+                    Vec2 {
+                        x: extent.x + cross_lead + cross_trail,
+                        y: extent.y + lead + trail,
+                    }
+                }
             }
             Arranger::Row | Arranger::Column => {
                 let horizontal = arranger == Arranger::Row;
@@ -1367,4 +1466,44 @@ impl Evaluator<'_> {
         };
         (placements, content)
     }
+}
+
+/// Where a Flow puts items of `sizes`: along a row (or column) until the next would pass
+/// `limit`, then on a new one. Returns each origin and the size they take together.
+fn flow_positions(sizes: &[Vec2], limit: f64, gap: f64, horizontal: bool) -> (Vec<Vec2>, Vec2) {
+    let mut origins = Vec::with_capacity(sizes.len());
+    let (mut main, mut cross, mut line, mut extent_main) = (0f64, 0f64, 0f64, 0f64);
+    for size in sizes {
+        let (len, thick) = if horizontal {
+            (size.x, size.y)
+        } else {
+            (size.y, size.x)
+        };
+        if main > 0. && main + len > limit {
+            main = 0.;
+            cross += line + gap;
+            line = 0.;
+        }
+        origins.push(if horizontal {
+            Vec2 { x: main, y: cross }
+        } else {
+            Vec2 { x: cross, y: main }
+        });
+        extent_main = extent_main.max(main + len);
+        main += len + gap;
+        line = line.max(thick);
+    }
+    let extent_cross = if sizes.is_empty() { 0. } else { cross + line };
+    let extent = if horizontal {
+        Vec2 {
+            x: extent_main,
+            y: extent_cross,
+        }
+    } else {
+        Vec2 {
+            x: extent_cross,
+            y: extent_main,
+        }
+    };
+    (origins, extent)
 }
