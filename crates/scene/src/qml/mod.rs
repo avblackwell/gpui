@@ -15,6 +15,7 @@
 //! Item ids are derived from QML ids ([`ItemId::from_qml_id`]), so the same file always
 //! loads with the same ids.
 
+mod connections;
 mod read;
 mod syntax;
 mod timeline;
@@ -26,8 +27,8 @@ use std::sync::Arc;
 
 use crate::eval::Gradient;
 use crate::{
-    Expr, ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Timeline, TimelineId,
-    Transition, TransitionId, TypeRegistry,
+    Connection, ConnectionId, CustomProperty, Expr, ItemId, OpError, PropName, PropValue,
+    SceneDocument, StateId, Timeline, TimelineId, Transition, TransitionId, TypeRegistry,
 };
 
 /// The extension scene files are saved with, without the leading dot. Qt Design Studio's
@@ -107,6 +108,9 @@ pub(crate) struct QmlSource {
     /// Each timeline as read with its source text and column. A timeline still equal to
     /// what was read is written back as that text.
     pub timelines: HashMap<TimelineId, (Timeline, String, usize)>,
+    /// Each connection as read with its source text and column, written back as that text
+    /// while it is unchanged.
+    pub connections: HashMap<ConnectionId, (Connection, String, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,13 +163,37 @@ pub(crate) enum Entry {
     Transitions,
     /// The place of one of the root's `Timeline` objects.
     Timeline(TimelineId),
+    /// A `property` declaration as read, with its text and column.
+    Custom {
+        name: String,
+        read: CustomProperty,
+        text: String,
+        column: usize,
+    },
+    /// The place of a `Connections` object.
+    Connection(ConnectionId),
 }
 
 impl SceneDocument {
     /// The binding of a property the model does not know, as read from the file, such as
     /// `anchors.fill` or a custom `property`. Read-only: edits never change it.
     pub fn file_binding(&self, id: ItemId, name: &str) -> Option<&Expr> {
+        if let Some(property) = self.custom_property(id, name) {
+            return property.value.as_ref();
+        }
         self.qml.items.get(&id)?.extras.get(name)
+    }
+
+    /// Every binding of a property the model does not know, such as `anchors.fill`, with
+    /// its source text.
+    pub fn file_bindings(&self, id: ItemId) -> Vec<(String, String)> {
+        self.qml.items.get(&id).map_or_else(Vec::new, |layout| {
+            layout
+                .extras
+                .iter()
+                .map(|(name, expr)| (name.clone(), expr.source.clone()))
+                .collect()
+        })
     }
 
     /// Whether the file set any property starting with `prefix`, such as `anchors.`.

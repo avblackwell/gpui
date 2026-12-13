@@ -18,6 +18,10 @@ pub struct StateId(Uuid);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimelineId(Uuid);
 
+/// Stable identity of a signal connection.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnectionId(Uuid);
+
 /// Stable identity of a transition.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TransitionId(Uuid);
@@ -64,6 +68,18 @@ impl_id!(ItemId, "Item");
 impl_id!(StateId, "State");
 impl_id!(TransitionId, "Transition");
 impl_id!(TimelineId, "Timeline");
+impl_id!(ConnectionId, "Connection");
+
+impl ConnectionId {
+    /// The id of the `index`th `Connections` object in the item named `owner`, so a file
+    /// always loads with the same ids.
+    pub fn from_qml(owner: &str, index: usize) -> Self {
+        Self(Uuid::new_v5(
+            &QML_NAMESPACE,
+            format!("connection:{owner}:{index}").as_bytes(),
+        ))
+    }
+}
 
 impl ItemId {
     /// The id of the item whose QML id is `name`: the same name always gives the same id.

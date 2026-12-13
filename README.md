@@ -62,6 +62,17 @@ The window shows a sample scene from the shared document model:
   add a point, Delete point and Smooth point. Save a curve by name to reuse it (saved in
   `~/.config/design-studio/easing-curves.txt`), paste or copy it as text (`Easing.OutBack`
   or a `bezierCurve` list), and ▶ Preview it at a chosen duration before you apply it.
+- **Connections** (next tab): what the design does, in three tabs. **Connections** lists every
+  signal connection (`Connections` objects) as target, signal and action; + Connection adds
+  one on the selected item. Select one to pick its target and signal and build its action:
+  Call Function, Assign, Change State, Set Property or Print Message, optionally under a
+  condition (AND/OR of EQUAL, NOT EQUAL, GREATER, LESS comparisons) with an else. Handlers
+  with more than that are edited as code (⏎ marks a new line). **Bindings** lists the
+  selected item's bound properties: type an expression or pick "From item" to bind to
+  another item's property; ✕ removes the binding. Bindings the editor keeps as text, such
+  as anchors, are listed read-only. **Properties** adds, renames, retypes and sets the
+  selected item's custom properties (`property real speed: 1.5`). Bound values update live
+  on the canvas.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -149,6 +160,7 @@ crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
+  logic.rs         custom properties, connections, and the actions and conditions of handlers
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
@@ -165,6 +177,7 @@ crates/studio/src/
   selection.rs     the shared Selection entity
   commands.rs      add, delete and reorder items; add the item an asset makes
   assets.rs        scanning the project's assets, image sizes, font names, importing files
+  logic_commands.rs  edit connections, bindings and custom properties
   snap.rs          snapping lines, resizing from markers and rotation angles for the canvas
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
@@ -175,7 +188,8 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
-  panels/          navigator, assets, canvas, properties, states, transitions, timeline, curves
+  panels/          navigator, assets, canvas, properties, states, transitions, timeline, curves,
+                   connections
 ```
 
 ## Tests

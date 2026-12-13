@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use super::connections as cn;
 use super::syntax::{self, Member, MemberKind, Node, Object, Value};
 use super::timeline::{self as tl, StateChanges};
 use super::{
@@ -11,9 +12,9 @@ use super::{
 use crate::document::is_valid_name;
 use crate::eval::{Gradient, GradientStop};
 use crate::{
-    Animation, AnimationKind, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue,
-    SceneDocument, State, StateId, StateMatch, Subtree, Timeline, TimelineId, Transition,
-    TransitionId, TypeRegistry,
+    Animation, AnimationKind, Connection, ConnectionId, ConnectionTarget, CustomProperty, Easing,
+    Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument, State, StateId,
+    StateMatch, Subtree, Timeline, TimelineId, Transition, TransitionId, TypeRegistry,
 };
 
 /// An item as read, before names and ids are settled.
@@ -33,6 +34,10 @@ struct Draft<'a> {
     transitions: Option<&'a Member<'a>>,
     /// The root's `Timeline` objects, with the id each will have.
     timelines: Vec<(&'a Object<'a>, &'a Member<'a>, TimelineId)>,
+    /// `property` declarations.
+    custom: Vec<CustomProperty>,
+    /// `Connections` objects with their text and column, targets not yet resolved.
+    connections: Vec<(Connection, String, usize)>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -83,6 +88,8 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     }
     let mut root_item = Item::new(root.type_name, root_name);
     root_item.id = root.id;
+    root_item.custom = root.custom.clone();
+    let mut pending = vec![(root.id, std::mem::take(&mut root.connections))];
     let mut doc = SceneDocument::with_types(types.clone(), root_item);
     for (prop, value) in values(&root, &doc, &id_of) {
         doc.apply(Op::SetProp {
@@ -96,7 +103,29 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     source.items.insert(root.id, layout(&root, &doc, &id_of));
     let children = std::mem::take(&mut root.children);
     for child in children {
-        insert(child, root.id, &mut doc, &mut source, &id_of)?;
+        insert(child, root.id, &mut doc, &mut source, &id_of, &mut pending)?;
+    }
+    // Connections last, once every item they may target exists.
+    for (owner, connections) in pending {
+        if connections.is_empty() {
+            continue;
+        }
+        let mut resolved = Vec::new();
+        for (mut connection, text, column) in connections {
+            if let ConnectionTarget::Expr(name) = &connection.target {
+                if let Some(id) = id_of(name) {
+                    connection.target = ConnectionTarget::Item(id);
+                }
+            }
+            source
+                .connections
+                .insert(connection.id, (connection.clone(), text, column));
+            resolved.push(connection);
+        }
+        doc.apply(Op::SetConnections {
+            id: owner,
+            connections: resolved,
+        })?;
     }
 
     // Names of timelines (`true`) and their animations (`false`), for state changes.
@@ -307,15 +336,20 @@ fn line_of(text: &str, part: &str) -> usize {
     text[..offset].matches('\n').count() + 1
 }
 
+type Pending = Vec<(ItemId, Vec<(Connection, String, usize)>)>;
+
 fn insert(
     mut draft: Draft<'_>,
     parent: ItemId,
     doc: &mut SceneDocument,
     source: &mut QmlSource,
     id_of: &impl Fn(&str) -> Option<ItemId>,
+    pending: &mut Pending,
 ) -> Result<(), LoadError> {
     let mut item = Item::new(draft.type_name, draft.name.clone().expect("assigned"));
     item.id = draft.id;
+    item.custom = draft.custom.clone();
+    pending.push((draft.id, std::mem::take(&mut draft.connections)));
     // Value kinds come from the type, which the insert below validates.
     if let Some(info) = doc.types.get(draft.type_name) {
         for (prop, raw) in &draft.props {
@@ -333,7 +367,7 @@ fn insert(
     })?;
     source.items.insert(draft.id, layout(&draft, doc, id_of));
     for child in std::mem::take(&mut draft.children) {
-        insert(child, draft.id, doc, source, id_of)?;
+        insert(child, draft.id, doc, source, id_of, pending)?;
     }
     Ok(())
 }
@@ -427,6 +461,8 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         default_state: None,
         transitions: None,
         timelines: Vec::new(),
+        custom: Vec::new(),
+        connections: Vec::new(),
         id: ItemId::new(),
         implicit: false,
     };
@@ -452,6 +488,17 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 draft.timelines.push((child, member, id));
                 draft.entries.push(DraftEntry::Done(Entry::Timeline(id)));
                 draft.entries.extend(trailing_entry(member));
+            }
+            MemberKind::Object(child) if cn::is_connections(child.type_name) => {
+                let text = format!("{}{}", member.text, member.trailing);
+                let id = ConnectionId::from_qml(&text, draft.connections.len());
+                match cn::read_connection(child, id) {
+                    Some(connection) => {
+                        draft.connections.push((connection, text, member.column));
+                        draft.entries.push(DraftEntry::Done(Entry::Connection(id)));
+                    }
+                    None => draft.entries.push(text_entry(member)),
+                }
             }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
                 draft.children.push(self::draft(child, types, false));
@@ -538,40 +585,25 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 draft.gradient = read_gradient(object);
                 draft.entries.push(text_entry(member));
             }
-            MemberKind::Other => {
-                if let Some((name, raw)) = property_declaration(member.text) {
-                    draft.extras.push((name, dedent(raw, member.column)));
+            MemberKind::Other => match CustomProperty::parse(member.text) {
+                Some(mut property) => {
+                    if let Some(value) = &mut property.value {
+                        value.source = dedent(&value.source, member.column);
+                    }
+                    draft.custom.push(property.clone());
+                    draft.entries.push(DraftEntry::Done(Entry::Custom {
+                        name: property.name.clone(),
+                        read: property,
+                        text: format!("{}{}", member.text, member.trailing),
+                        column: member.column,
+                    }));
                 }
-                draft.entries.push(text_entry(member));
-            }
+                None => draft.entries.push(text_entry(member)),
+            },
             _ => draft.entries.push(text_entry(member)),
         }
     }
     draft
-}
-
-/// The name and initial value of `property int count: 3` and the like, if it has one.
-fn property_declaration(text: &str) -> Option<(PropName, &str)> {
-    let mut rest = text.trim_start();
-    loop {
-        let word_end = rest.find(|c: char| c.is_whitespace())?;
-        let word = &rest[..word_end];
-        rest = rest[word_end..].trim_start();
-        match word {
-            "readonly" | "required" | "default" => continue,
-            "property" => break,
-            _ => return None,
-        }
-    }
-    // The type, which may be generic such as `list<Item>`, then the name.
-    let type_end = rest.find(|c: char| c.is_whitespace())?;
-    rest = rest[type_end..].trim_start();
-    let name_end = rest
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    let name = &rest[..name_end];
-    let value = rest[name_end..].trim_start().strip_prefix(':')?;
-    (!name.is_empty()).then(|| (name.to_string(), value.trim()))
 }
 
 /// `Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "red" } }`.
@@ -654,6 +686,13 @@ fn collect_names(draft: &Draft<'_>, taken: &mut HashSet<String>) -> Result<(), L
     for (object, _, _) in &draft.timelines {
         let (name, animations) = tl::declared_names(object);
         taken.extend(name.into_iter().chain(animations).map(str::to_string));
+    }
+    for (connection, _, _) in &draft.connections {
+        if let Some(name) = &connection.name {
+            if !taken.insert(name.clone()) {
+                return Err(OpError::DuplicateName(name.clone()).into());
+            }
+        }
     }
     draft
         .children

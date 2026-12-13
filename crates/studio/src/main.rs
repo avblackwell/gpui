@@ -7,6 +7,7 @@ mod document;
 mod easing_editor;
 mod files;
 mod graph;
+mod logic_commands;
 mod panels;
 mod render;
 mod selection;

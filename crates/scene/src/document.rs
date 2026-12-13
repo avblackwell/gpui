@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::qml::QmlSource;
 use crate::{
-    value::Expr, ItemId, PropName, PropValue, StateId, Timeline, TimelineId, Transition,
-    TransitionId, TypeInfo, TypeName, TypeRegistry,
+    value::Expr, Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline,
+    TimelineId, Transition, TransitionId, TypeInfo, TypeName, TypeRegistry,
 };
 
 /// One item in the scene, such as a Rectangle or a Text.
@@ -20,6 +20,10 @@ pub struct Item {
     /// Base values only. An absent property falls back to the type default. Sorted so
     /// files diff cleanly and equality does not depend on edit order.
     pub props: BTreeMap<PropName, PropValue>,
+    /// `property` declarations, in file order. See [`crate::CustomProperty`].
+    pub custom: Vec<CustomProperty>,
+    /// The `Connections` objects inside this item, in file order.
+    pub connections: Vec<Connection>,
 }
 
 impl Item {
@@ -32,6 +36,8 @@ impl Item {
             parent: None,
             children: Vec::new(),
             props: BTreeMap::new(),
+            custom: Vec::new(),
+            connections: Vec::new(),
         }
     }
 
@@ -253,6 +259,25 @@ impl SceneDocument {
                 .iter()
                 .any(|t| t.name.as_deref() == Some(name))
             || self.timelines.iter().any(|t| t.names().any(|n| n == name))
+            || self.items().any(|item| {
+                item.connections
+                    .iter()
+                    .any(|c| c.name.as_deref() == Some(name))
+            })
+    }
+
+    /// The custom property `name` declared on `id`, if any.
+    pub fn custom_property(&self, id: ItemId, name: &str) -> Option<&CustomProperty> {
+        self.item(id)?.custom.iter().find(|p| p.name == name)
+    }
+
+    /// Every connection with the item that owns it, in tree order.
+    pub fn connections(&self) -> Vec<(ItemId, &Connection)> {
+        self.flatten()
+            .into_iter()
+            .filter_map(|(id, _)| self.item(id))
+            .flat_map(|item| item.connections.iter().map(move |c| (item.id, c)))
+            .collect()
     }
 
     pub fn timelines(&self) -> &[Timeline] {
