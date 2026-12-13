@@ -306,6 +306,12 @@ pub trait TextMeasure {
     fn image_size(&self, _source: &str) -> Option<Vec2> {
         None
     }
+
+    /// What `function` from the JavaScript file `file` (as the file's
+    /// `import "file.js" as Name` names it) returns for `args`, if it can be run.
+    fn call_script(&self, _file: &str, _function: &str, _args: &[Value]) -> Option<Value> {
+        None
+    }
 }
 
 /// Assumes every character is 0.55 em wide and wraps at character boundaries.
@@ -834,6 +840,7 @@ impl<'a> Evaluator<'a> {
             || self.doc.custom_property(self.doc.root(), name).is_some()
             || self.doc.global(name).is_some()
             || self.doc.has_global_prefix(name)
+            || self.doc.script_imports().iter().any(|(_, q)| q == name)
     }
 
     /// Whether `name` is something `item.name` can read.
@@ -1040,6 +1047,18 @@ impl<'a> Evaluator<'a> {
                             "Math" => return math(method, &args_v()),
                             "Qt" => return qt(method, &args_v()),
                             _ => {}
+                        }
+                        // A function from an imported script: `import "logic.js" as Logic`.
+                        if let Some((file, _)) = self
+                            .doc
+                            .script_imports()
+                            .into_iter()
+                            .find(|(_, qualifier)| qualifier == ns)
+                        {
+                            return self
+                                .measure
+                                .call_script(&file, method, &args_v())
+                                .unwrap_or(Value::Undefined);
                         }
                     }
                 }

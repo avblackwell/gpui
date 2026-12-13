@@ -494,3 +494,33 @@ fn window_bars_hold_the_content_between_them() {
     assert_eq!((body.origin.y, body.size.y), (0., 176.));
     assert_eq!(doc.to_qml(), page);
 }
+
+/// `Logic.label(3)` with `import "logic.js" as Logic` asks the canvas's script host.
+#[test]
+fn imported_script_functions_are_called() {
+    struct Host;
+    impl scene::eval::TextMeasure for Host {
+        fn measure(&self, text: &str, font: &scene::eval::Font, wrap: Option<f64>) -> Vec2 {
+            scene::eval::ApproximateMeasure.measure(text, font, wrap)
+        }
+        fn call_script(
+            &self,
+            file: &str,
+            function: &str,
+            args: &[scene::Value],
+        ) -> Option<scene::Value> {
+            (file == "logic.js" && function == "label")
+                .then(|| scene::Value::String(format!("Item {}", args[0].to_text())))
+        }
+    }
+    let text = "import QtQuick\nimport \"logic.js\" as Logic\n\nItem {\n    Text {\n        id: label\n        text: Logic.label(3)\n    }\n}\n";
+    let doc = load(text);
+    assert_eq!(
+        doc.script_imports(),
+        [("logic.js".to_string(), "Logic".to_string())]
+    );
+    let id = doc.find_by_name("label").unwrap().id;
+    let eval = scene::Evaluator::with_measure(&doc, None, &Host);
+    assert_eq!(eval.text(id, "text").as_deref(), Some("Item 3"));
+    assert_eq!(doc.to_qml(), text);
+}

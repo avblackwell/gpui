@@ -264,7 +264,7 @@ fn script_child(child: &Object<'_>, out: &mut ScriptObject) {
 }
 
 /// `import "file.js" as Name` lines in a file's header.
-fn script_imports(header: &str) -> Vec<(String, String)> {
+pub(crate) fn script_imports(header: &str) -> Vec<(String, String)> {
     header
         .lines()
         .filter_map(|line| {

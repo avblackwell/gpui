@@ -40,6 +40,7 @@ mod recent;
 mod render;
 mod rotated_paint;
 mod run;
+mod scripts;
 mod selection;
 mod settings;
 mod shape_paint;

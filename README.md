@@ -369,8 +369,10 @@ runs:
 - **Bindings** are evaluated for a small JavaScript subset: literals, `qsTr()` and friends,
   `"%1".arg()`, ids and property references (`parent.width`, `root.busy`, custom `property`
   declarations), arithmetic, comparisons, `&&` `||` `?:`, color names, `Qt.rgba()`,
-  `Qt.lighter()`/`darker()` and `Math.*`. Anything else evaluates to the type's default, and
-  binding loops are cut.
+  `Qt.lighter()`/`darker()` and `Math.*`. Functions from the file's imported scripts
+  (`Logic.label(3)` with `import "logic.js" as Logic`) run in a JavaScript engine and show
+  what they return; each script is run again when it changes. Anything else evaluates to
+  the type's default, and binding loops are cut.
 - **Geometry** follows anchors (`fill`, `centerIn`, edges, centers, margins and offsets),
   positioners (`Row`, `Column`, `Grid`) and layouts (`RowLayout`, `ColumnLayout`, `GridLayout`
   with `Layout.fillWidth`, preferred, minimum and maximum sizes, and alignment). Text and
