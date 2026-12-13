@@ -217,14 +217,12 @@ pub fn save_cache(path: &Path, items: &[NewsItem]) {
 
 /// Fetches the feed. Blocking: run it off the main thread.
 pub fn fetch() -> Result<Vec<NewsItem>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
-        .build()
-        .into();
-    let text = agent
-        .get(FEED_URL)
-        .call()
-        .map_err(|e| e.to_string())?
+    let agent = crate::assistant::http_agent(Duration::from_secs(15));
+    let mut response = agent.get(FEED_URL).call().map_err(|e| e.to_string())?;
+    if response.status().as_u16() >= 400 {
+        return Err(format!("the feed answered {}", response.status()));
+    }
+    let text = response
         .body_mut()
         .read_to_string()
         .map_err(|e| e.to_string())?;

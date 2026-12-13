@@ -29,10 +29,11 @@ pub enum ViewId {
     Output,
     Performance,
     Debugger,
+    Assistant,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 20] = [
+    pub const ALL: [ViewId; 21] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -53,6 +54,7 @@ impl ViewId {
         ViewId::Output,
         ViewId::Performance,
         ViewId::Debugger,
+        ViewId::Assistant,
     ];
 
     pub fn title(self) -> &'static str {
@@ -77,6 +79,7 @@ impl ViewId {
             ViewId::Output => "Output",
             ViewId::Performance => "Performance",
             ViewId::Debugger => "Debugger",
+            ViewId::Assistant => "AI Assistant",
         }
     }
 
@@ -90,7 +93,7 @@ impl ViewId {
             | ViewId::FileSystem
             | ViewId::OpenDocuments => Area::Left,
             ViewId::Canvas | ViewId::Code => Area::Center,
-            ViewId::Properties => Area::Right,
+            ViewId::Properties | ViewId::Assistant => Area::Right,
             _ => Area::Bottom,
         }
     }
@@ -450,7 +453,7 @@ pub fn preset(name: &str) -> Option<Layout> {
                 g(&[Components, Assets, FileSystem]),
             ],
             vec![g(&[Canvas, Code])],
-            vec![g(&[Properties])],
+            vec![g(&[Properties, Assistant])],
             vec![g(&[
                 States,
                 Transitions,
@@ -585,6 +588,7 @@ mod tests {
         assert_eq!(views(&l, Area::Bottom)[1][0], Connections);
 
         // Float, close and reopen.
+        l.close(Assistant);
         l.move_view(
             Properties,
             Target::Float {

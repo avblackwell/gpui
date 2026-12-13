@@ -84,13 +84,19 @@ pub struct TextField {
     undo_stack: Vec<(SharedString, Range<usize>)>,
     redo_stack: Vec<(SharedString, Range<usize>)>,
     last_edit: Option<Instant>,
+    /// Whether leaving the field commits, as well as Enter.
+    commit_on_blur: bool,
     _blur: gpui::Subscription,
 }
 
 impl TextField {
     pub fn new(text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
-        let blur = cx.on_blur(&focus_handle, window, |this, _, cx| this.commit(cx));
+        let blur = cx.on_blur(&focus_handle, window, |this, _, cx| {
+            if this.commit_on_blur {
+                this.commit(cx)
+            }
+        });
         let text = text.into();
         Self {
             focus_handle,
@@ -106,6 +112,7 @@ impl TextField {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             last_edit: None,
+            commit_on_blur: true,
             _blur: blur,
         }
     }
@@ -113,6 +120,11 @@ impl TextField {
     /// Text shown, dimmed, while the field is empty.
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
         self.placeholder = text.into();
+    }
+
+    /// Makes only Enter commit, for fields such as a prompt that act on commit.
+    pub fn set_commit_on_blur(&mut self, commit: bool) {
+        self.commit_on_blur = commit;
     }
 
     pub fn text(&self) -> &str {
