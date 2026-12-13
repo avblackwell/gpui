@@ -11,7 +11,7 @@ use crate::{
 };
 
 pub(crate) const INDENT: &str = "    ";
-pub(super) const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
+pub(crate) const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
 
 pub(super) fn write(doc: &SceneDocument) -> String {
     let mut writer = Writer {
