@@ -64,8 +64,8 @@ The window shows a sample scene from the shared document model:
 - **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
   select, drag to move, Escape cancels a drag. The selected item shows markers: drag one to
   resize (Alt resizes from the center, Shift keeps the aspect ratio), or drag just outside
-  a corner to rotate (Shift snaps to 5°, Alt to 45°; GPUI can't rotate the drawing, so a
-  rotated item shows its rotated frame). With **Snap** on, moves and resizes snap to the
+  a corner to rotate (Shift snaps to 5°, Alt to 45°). Rotated items, and everything in
+  them, are drawn turned, as Qt draws them. With **Snap** on, moves and resizes snap to the
   parent's edges, center and 10 px padding and to the siblings' edges, centers and 10 px
   spacing, and show the lines they snap to; hold Ctrl/Cmd to drag without snapping.
   **Bounds** outlines every item. **Size** previews the root at another width and height
@@ -228,7 +228,7 @@ The window shows a sample scene from the shared document model:
   Shadow, Glow, Color Overlay, Brightness and Contrast, or Mask) next to the item with
   `source` and `anchors.fill` set to it, hides the item and imports `QtQuick.Effects`, in
   one undo step. The effect's properties are all editable; the canvas shows its shadow or
-  glow, colorization and brightness, and blur and masks show in Live Preview. Remove
+  glow, colorization and brightness, blur and mask. Remove
   Effect shows the item again. Items placed by a layout must be wrapped first.
 - **State groups**: the bar above the States view switches between the root's own
   states (Default) and each `StateGroup`, an independent set of states with its own
@@ -274,8 +274,7 @@ The window shows a sample scene from the shared document model:
 - **Effects** (Properties): Add Effects gives an item Qt Design Studio's design effects (beta,
   `QtQuick.Studio.DesignEffects`, imported when needed): a layer blur, a background blur
   with the item behind it, and stacked drop and inner shadows with blur, spread, offset,
-  color, show and hide, and Show behind. Shadows are drawn on the canvas; blurs show in
-  Live Preview. They are written as a `DesignEffect` object inside the item, and one you
+  color, show and hide, and Show behind. Shadows and both blurs are drawn on the canvas. They are written as a `DesignEffect` object inside the item, and one you
   have not changed is written back as it was.
 - **Annotations**: Add Annotation in Properties (or Edit Annotation in the Navigator's menu)
   gives an item a name and review comments, each with a title, author and text (⏎ marks a
