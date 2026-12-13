@@ -233,6 +233,12 @@ fn read_components(types: &mut TypeRegistry, mut pending: Vec<(String, String)>,
                 return true;
             }
             match SceneDocument::from_qml_with_types(text, shared.clone()) {
+                // A component that is a popup, such as `UrlPopup.qml` with a `Popup`
+                // root, is hidden until opened like any popup: kept as code where used.
+                Ok(loaded) if is_popup_root(&loaded.document) => {
+                    types.mark_non_visual(name);
+                    false
+                }
                 Ok(mut loaded) => {
                     loaded.document.set_globals(globals.clone());
                     types.register(component_type(name, &loaded.document));
@@ -259,6 +265,12 @@ fn read_components(types: &mut TypeRegistry, mut pending: Vec<(String, String)>,
             ordered = false;
         }
     }
+}
+
+/// Whether `doc`'s root is a popup, such as a `Dialog`.
+pub(crate) fn is_popup_root(doc: &SceneDocument) -> bool {
+    doc.item(doc.root())
+        .is_some_and(|root| crate::controls::is_popup(&root.type_name))
 }
 
 /// Whether QML `text` makes an object of type `name`: `Name {`, or `Name` followed by its

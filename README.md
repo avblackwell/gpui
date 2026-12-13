@@ -369,8 +369,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   inside its paddings) and size templates that read `implicitBackgroundWidth` and the like.
   A StackView's `initialItem: Page { ... }` is drawn across the StackView.
   A file whose root is a `Dialog`, `Popup`, `Menu`, `Drawer` or `ToolTip` opens and is drawn
-  as an open popup; a popup inside another object is kept as written text, since it only
-  shows when opened. `import "content"` makes that folder's files usable as components.
+  as an open popup; a popup inside another object, or an instance of a component whose
+  root is a popup (`UrlPopup { }`), is kept as written text, since it only shows when
+  opened. `import "content"` makes that folder's files usable as components.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.
@@ -401,8 +402,9 @@ runs:
   positioners without a size take their content's size, and a declared `implicitWidth`
   or `implicitHeight` wins over a control's own. A `LayoutItemProxy` in a shown layout
   places its `target` there, for responsive layouts. A component instance that passes
-  its component's properties (`isPortraitMode: true`) is sized by running the component
-  with them.
+  its component's properties (`isPortraitMode: true`), or only its width or height, is
+  sized by running the component with them, so a list `width: column.width` gets the
+  height its rows give it at that width.
 - The active state's overrides are used, so switching states shows that state.
 
 Anchors, `Layout.*` and gradients are read from the file and drawn, but cannot be edited in the
