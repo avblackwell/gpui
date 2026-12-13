@@ -368,18 +368,27 @@ fn removed_and_new_content() {
 }
 
 #[test]
-fn other_formatting_is_normalized_once() {
-    // Members written together and an object on one line stay as written while
-    // unchanged; the root's opening line takes the editor's style.
+fn other_formatting_is_kept_until_edited() {
+    // While unchanged, everything stays as written. An edit rewrites only the object it
+    // is in, and inside it only the line it touches.
     let text = "import QtQuick\nRectangle { id: r; width: 10\n  Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n";
-    let doc = load(text);
+    let mut doc = load(text);
     let label = doc.find_by_name("text1").unwrap();
     assert_eq!(label.props["font.pixelSize"], PropValue::Int(12));
     assert_eq!(label.props["font.bold"], PropValue::Bool(true));
+    assert_eq!(doc.to_qml(), text);
+    let r = doc.find_by_name("r").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: r,
+        state: None,
+        prop: "width".into(),
+        value: Some(PropValue::Number(20.)),
+    })
+    .unwrap();
     let saved = doc.to_qml();
     assert_eq!(
         saved,
-        "import QtQuick\nRectangle {\n    id: r; width: 10\n    Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n"
+        "import QtQuick\nRectangle {\n    id: r\n    width: 20\n  Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n"
     );
     assert_eq!(load(&saved).to_qml(), saved);
 }
@@ -597,4 +606,25 @@ fn members_written_together_save_as_written() {
     assert!(saved.contains("        x: 10; y: 20\n        font {\n            bold: true\n"), "{saved}");
     assert!(saved.contains("    Image { x: 200; y: 10; source: \"a.png\"\n        opacity: 0.5 }\n"), "{saved}");
     assert_eq!(content(&load(&saved)), content(&doc));
+}
+
+/// Real files' quirks save unchanged: semicolons, `id : x`, `source:"x"`, comments at
+/// column 0, comments after a closing brace, `Type{` and odd indentation.
+#[test]
+fn hand_written_quirks_save_unchanged() {
+    let text = "import QtQuick\n\nItem{\n    id : root\n    visible: true;\n//! [snippet]\n    Image {\n        source:\"a.png\" // the logo\n    } // Image\n   Rectangle {\n      width: 10\n   }\n    signal picked();\n}\n";
+    let mut doc = load(text);
+    assert_eq!(doc.to_qml(), text);
+    // An edit inside one object leaves the rest alone.
+    let rect = doc.items().find(|i| i.type_name == "Rectangle").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: rect,
+        state: None,
+        prop: "width".into(),
+        value: Some(PropValue::Number(12.)),
+    })
+    .unwrap();
+    let saved = doc.to_qml();
+    assert!(saved.contains("    visible: true;\n//! [snippet]\n    Image {\n        source:\"a.png\" // the logo\n    } // Image\n"), "{saved}");
+    assert!(saved.contains("width: 12"), "{saved}");
 }

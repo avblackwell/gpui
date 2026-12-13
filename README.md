@@ -338,12 +338,13 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   exactly as it was read, and so is a state. The same goes for timelines; saving a new timeline adds
   `import QtQuick.Timeline 1.0` if the file lacks it.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
-  their original text, so an edit changes only the lines it touches. Files are written with
-  4-space indents and one member per line; a file already in that style saves unchanged.
-  Hand-written formatting is kept until you edit what it holds: members written together
-  (`width: 160; height: 90`), group blocks (`font { bold: true }`), objects on one line
-  (`TabButton { text: "One" }`) or with members on their brace lines, and a lone
-  `states: State { ... }`. Only what you edit takes the editor's style.
+  their original text, so an edit changes only the lines it touches. Edited and new
+  members are written with 4-space indents, one member per line. Everything you have not
+  edited is written back exactly as it was read: members written together
+  (`width: 160; height: 90`), group blocks (`font { bold: true }`), trailing `;`,
+  `id : x`, comments wherever they sit, objects on one line or with members on their
+  brace lines, odd indentation and a lone `states: State { ... }`. An unedited file saves
+  byte for byte.
 - The window title and status bar show the file name, with `*` / "(modified)" when there are
   unsaved changes. Undoing back to the saved content makes it clean again; selecting items or
   switching the edited state never does.
