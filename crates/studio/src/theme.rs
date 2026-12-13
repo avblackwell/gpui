@@ -1,6 +1,6 @@
 //! Colors and sizes shared by every panel. Loosely follows Qt Design Studio's dark theme.
 
-use gpui::{Hsla, Pixels, px, rgb};
+use gpui::{px, rgb, Hsla, Pixels};
 
 pub fn app_bg() -> Hsla {
     rgb(0x1f1f1f).into()
@@ -42,6 +42,14 @@ pub fn bar_selected() -> Hsla {
 }
 pub fn default_marker() -> Hsla {
     rgb(0xf2c14e).into()
+}
+/// The playhead and record mode.
+pub fn recording() -> Hsla {
+    rgb(0xe04848).into()
+}
+/// Properties a timeline animates.
+pub fn animated() -> Hsla {
+    rgb(0xf2a65a).into()
 }
 pub fn field_bg() -> Hsla {
     rgb(0x1a1a1a).into()

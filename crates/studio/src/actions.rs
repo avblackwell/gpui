@@ -52,4 +52,5 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("backspace", DeleteSelection, Some("Workspace")),
     ]);
     crate::text_field::bind_keys(cx);
+    crate::panels::timeline::bind_keys(cx);
 }

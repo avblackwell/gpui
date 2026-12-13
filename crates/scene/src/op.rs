@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::document::{is_valid_name, Item, SceneDocument, State};
 use crate::value::Expr;
-use crate::{ItemId, PropName, PropValue, StateId, Transition, TransitionId};
+use crate::{ItemId, PropName, PropValue, StateId, Timeline, TimelineId, Transition, TransitionId};
 
 /// A detached item together with its descendants and the state overrides that refer to
 /// them, so a removed subtree can be put back exactly.
@@ -100,6 +100,17 @@ pub enum Op {
     SetTransition {
         transition: Transition,
     },
+    AddTimeline {
+        timeline: Timeline,
+        index: usize,
+    },
+    RemoveTimeline {
+        id: TimelineId,
+    },
+    /// Replaces the timeline with the same id: its settings, animations and keyframes.
+    SetTimeline {
+        timeline: Timeline,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +118,7 @@ pub enum OpError {
     MissingItem(ItemId),
     MissingState(StateId),
     MissingTransition(TransitionId),
+    MissingTimeline(TimelineId),
     /// A state cannot be removed while something refers to it.
     StateInUse(String),
     /// A state cannot extend itself, directly or through others.
@@ -139,6 +151,7 @@ impl fmt::Display for OpError {
             OpError::MissingItem(id) => write!(f, "no item {id:?}"),
             OpError::MissingState(id) => write!(f, "no state {id:?}"),
             OpError::MissingTransition(id) => write!(f, "no transition {id:?}"),
+            OpError::MissingTimeline(id) => write!(f, "no timeline {id:?}"),
             OpError::StateInUse(name) => write!(
                 f,
                 "the state \"{name}\" is the default state, extended by another state or \
@@ -181,6 +194,8 @@ pub struct Changes {
     pub states_changed: bool,
     /// Transitions were added, removed or edited.
     pub transitions_changed: bool,
+    /// Timelines were added, removed or edited.
+    pub timelines_changed: bool,
 }
 
 impl Changes {
@@ -189,6 +204,7 @@ impl Changes {
             && !self.structure_changed
             && !self.states_changed
             && !self.transitions_changed
+            && !self.timelines_changed
     }
 
     pub fn extend(&mut self, other: Changes) {
@@ -196,6 +212,7 @@ impl Changes {
         self.structure_changed |= other.structure_changed;
         self.states_changed |= other.states_changed;
         self.transitions_changed |= other.transitions_changed;
+        self.timelines_changed |= other.timelines_changed;
     }
 
     /// Records what `op` touches. Call it for both an op and its inverse, so a removal
@@ -234,6 +251,12 @@ impl Changes {
             Op::AddTransition { .. } | Op::RemoveTransition { .. } | Op::SetTransition { .. } => {
                 self.transitions_changed = true
             }
+            Op::AddTimeline { timeline, .. } | Op::SetTimeline { timeline } => {
+                // Animated values on the canvas change with the keyframes.
+                self.touched.extend(timeline.targets());
+                self.timelines_changed = true
+            }
+            Op::RemoveTimeline { .. } => self.timelines_changed = true,
         }
     }
 }
@@ -354,6 +377,7 @@ impl SceneDocument {
             .transitions
             .iter()
             .any(|t| t.name.as_deref() == Some(name))
+            || self.timelines.iter().any(|t| t.names().any(|n| n == name))
         {
             return Err(OpError::DuplicateName(name.to_string()));
         }
@@ -400,7 +424,8 @@ impl SceneDocument {
                 || self
                     .transitions
                     .iter()
-                    .any(|t| t.name.as_deref() == Some(name) && Some(t.id) != except);
+                    .any(|t| t.name.as_deref() == Some(name) && Some(t.id) != except)
+                || self.timelines.iter().any(|t| t.names().any(|n| n == name));
             if taken {
                 return Err(OpError::DuplicateName(name.clone()));
             }
@@ -410,6 +435,37 @@ impl SceneDocument {
             .named_states()
             .chain(transition.to.named_states())
         {
+            self.state(state).ok_or(OpError::MissingState(state))?;
+        }
+        Ok(())
+    }
+
+    fn check_timeline(&self, timeline: &Timeline) -> Result<(), OpError> {
+        let mut seen = std::collections::HashSet::new();
+        for name in timeline.names() {
+            if !is_valid_name(name) {
+                return Err(OpError::InvalidName(name.to_string()));
+            }
+            let taken = !seen.insert(name)
+                || self.find_by_name(name).is_some()
+                || self
+                    .transitions
+                    .iter()
+                    .any(|t| t.name.as_deref() == Some(name))
+                || self
+                    .timelines
+                    .iter()
+                    .any(|t| t.id != timeline.id && t.names().any(|n| n == name));
+            if taken {
+                return Err(OpError::DuplicateName(name.to_string()));
+            }
+        }
+        let states = timeline
+            .animations
+            .iter()
+            .filter_map(|a| a.finished_state)
+            .chain(timeline.states.iter().map(|(state, _)| *state));
+        for state in states {
             self.state(state).ok_or(OpError::MissingState(state))?;
         }
         Ok(())
@@ -546,7 +602,8 @@ impl SceneDocument {
                 let state = self.state(*id).ok_or(OpError::MissingState(*id))?;
                 let in_use = self.default_state == Some(*id)
                     || self.extended_by(*id).next().is_some()
-                    || self.transitions.iter().any(|t| t.refers_to_state(*id));
+                    || self.transitions.iter().any(|t| t.refers_to_state(*id))
+                    || self.timelines.iter().any(|t| t.refers_to_state(*id));
                 if in_use {
                     return Err(OpError::StateInUse(state.name.clone()));
                 }
@@ -596,6 +653,27 @@ impl SceneDocument {
                 self.transition(transition.id)
                     .ok_or(OpError::MissingTransition(transition.id))?;
                 self.check_transition(transition, Some(transition.id))
+            }
+            Op::AddTimeline { timeline, index } => {
+                if *index > self.timelines.len() {
+                    return Err(OpError::IndexOutOfRange {
+                        index: *index,
+                        len: self.timelines.len(),
+                    });
+                }
+                if self.timeline(timeline.id).is_some() {
+                    return Err(OpError::DuplicateId);
+                }
+                self.check_timeline(timeline)
+            }
+            Op::RemoveTimeline { id } => {
+                self.timeline(*id).ok_or(OpError::MissingTimeline(*id))?;
+                Ok(())
+            }
+            Op::SetTimeline { timeline } => {
+                self.timeline(timeline.id)
+                    .ok_or(OpError::MissingTimeline(timeline.id))?;
+                self.check_timeline(timeline)
             }
         }
     }
@@ -760,6 +838,22 @@ impl SceneDocument {
                 let index = self.transition_index(transition.id).unwrap();
                 Op::SetTransition {
                     transition: std::mem::replace(&mut self.transitions[index], transition),
+                }
+            }
+            Op::AddTimeline { timeline, index } => {
+                let id = timeline.id;
+                self.timelines.insert(index, timeline);
+                Op::RemoveTimeline { id }
+            }
+            Op::RemoveTimeline { id } => {
+                let index = self.timeline_index(id).unwrap();
+                let timeline = self.timelines.remove(index);
+                Op::AddTimeline { timeline, index }
+            }
+            Op::SetTimeline { timeline } => {
+                let index = self.timeline_index(timeline.id).unwrap();
+                Op::SetTimeline {
+                    timeline: std::mem::replace(&mut self.timelines[index], timeline),
                 }
             }
         }

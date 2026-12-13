@@ -10,7 +10,7 @@ use std::time::Instant;
 use gpui::{Context, Entity, EventEmitter};
 use scene::{
     Applied, Changes, Gesture, History, ItemId, Op, OpError, Position, PropValue, SceneDocument,
-    StateId, Transaction,
+    StateId, TimelineId, Transaction,
 };
 
 use crate::selection::Selection;
@@ -43,6 +43,12 @@ pub struct Document {
     last_error: Option<String>,
     /// The file the document was opened from or last saved to. `None` until first saved.
     path: Option<PathBuf>,
+    /// The timeline shown in the Timeline view and applied on the canvas, and the frame
+    /// at its playhead. Editor state, not saved.
+    timeline: Option<TimelineId>,
+    frame: f64,
+    /// Record mode: property edits in base write keyframes at the playhead.
+    recording: bool,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -57,7 +63,20 @@ impl Document {
             active_state: None,
             last_error: None,
             path: None,
+            timeline: None,
+            frame: 0.,
+            recording: false,
         }
+        .with_first_timeline()
+    }
+
+    /// Shows the first timeline, at its start.
+    fn with_first_timeline(mut self) -> Self {
+        let first = self.scene.timelines().first();
+        self.timeline = first.map(|t| t.id);
+        self.frame = first.map_or(0., |t| t.start_frame);
+        self.recording = false;
+        self
     }
 
     /// The file the document was opened from or last saved to.
@@ -94,6 +113,10 @@ impl Document {
         self.scene = scene;
         self.history = History::new();
         self.active_state = None;
+        let first = self.scene.timelines().first();
+        self.timeline = first.map(|t| t.id);
+        self.frame = first.map_or(0., |t| t.start_frame);
+        self.recording = false;
         self.last_error = None;
         self.path = path;
         self.selection
@@ -104,6 +127,7 @@ impl Document {
                 structure_changed: true,
                 states_changed: true,
                 transitions_changed: true,
+                timelines_changed: true,
             },
             cx,
         );
@@ -155,9 +179,147 @@ impl Document {
         );
     }
 
-    /// The value shown for `prop` in the current editing context.
+    /// The value shown for `prop` in the current editing context: the timeline's value at
+    /// the playhead when the shown timeline animates it, else the state's or base value.
     pub fn resolve(&self, id: ItemId, prop: &str) -> Option<PropValue> {
-        self.scene.resolve(id, prop, self.active_state)
+        self.animated(id, prop)
+            .or_else(|| self.scene.resolve(id, prop, self.active_state))
+    }
+
+    /// The shown timeline's value for `prop` at the playhead, if it animates it.
+    pub fn animated(&self, id: ItemId, prop: &str) -> Option<PropValue> {
+        let timeline = self.applied_timeline()?;
+        self.scene.animated_value(timeline, self.frame, id, prop)
+    }
+
+    /// Whether the shown timeline animates `prop`, enabled or not.
+    pub fn is_animated(&self, id: ItemId, prop: &str) -> bool {
+        self.timeline
+            .and_then(|t| self.scene.timeline(t))
+            .is_some_and(|t| t.group(id, prop).is_some())
+    }
+
+    /// The timeline whose values show on the canvas: the shown one, if enabled. In a
+    /// state, only when the state binds it to a frame; the frame is then the state's.
+    fn applied_timeline(&self) -> Option<TimelineId> {
+        let timeline = self.scene.timeline(self.timeline?)?;
+        timeline.enabled.then_some(timeline.id)
+    }
+
+    // The Timeline view's state.
+
+    /// The timeline shown in the Timeline view.
+    pub fn timeline(&self) -> Option<TimelineId> {
+        self.timeline
+            .filter(|id| self.scene.timeline(*id).is_some())
+    }
+
+    pub fn set_timeline(&mut self, timeline: Option<TimelineId>, cx: &mut Context<Self>) {
+        if self.timeline == timeline {
+            return;
+        }
+        self.cancel_gesture(cx);
+        self.timeline = timeline;
+        if let Some(t) = timeline.and_then(|t| self.scene.timeline(t)) {
+            self.frame = self
+                .frame
+                .clamp(t.start_frame, t.end_frame.max(t.start_frame));
+        }
+        self.emit_all_touched(cx);
+    }
+
+    /// The frame at the playhead.
+    pub fn frame(&self) -> f64 {
+        self.frame
+    }
+
+    /// Moves the playhead. Values on the canvas and in Properties follow.
+    pub fn set_frame(&mut self, frame: f64, cx: &mut Context<Self>) {
+        let frame = match self.timeline.and_then(|t| self.scene.timeline(t)) {
+            Some(t) => frame.clamp(t.start_frame, t.end_frame.max(t.start_frame)),
+            None => frame.max(0.),
+        };
+        if frame == self.frame {
+            return;
+        }
+        self.frame = frame;
+        let touched = self
+            .timeline
+            .and_then(|t| self.scene.timeline(t))
+            .map(|t| t.targets().collect())
+            .unwrap_or_default();
+        self.emit_changed(
+            Changes {
+                touched,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    pub fn set_recording(&mut self, recording: bool, cx: &mut Context<Self>) {
+        self.recording = recording && self.timeline().is_some();
+        cx.notify();
+    }
+
+    /// Whether an edit of `prop` should write a keyframe at the playhead rather than a
+    /// value: in base, on an enabled timeline, while recording or when the property is
+    /// already animated (its plain value would not show anyway).
+    fn keyframes_edit(&self, id: ItemId, prop: &str) -> Option<TimelineId> {
+        if self.active_state.is_some() {
+            return None;
+        }
+        let timeline = self.applied_timeline()?;
+        (self.recording || self.is_animated(id, prop)).then_some(timeline)
+    }
+
+    /// `ops` with property edits that [`Document::keyframes_edit`] covers turned into one
+    /// edit of the timeline.
+    fn route_keyframes(&self, ops: Vec<Op>) -> Vec<Op> {
+        let mut timeline = None;
+        let mut out = Vec::with_capacity(ops.len());
+        for op in ops {
+            match &op {
+                Op::SetProp {
+                    id,
+                    state: None,
+                    prop,
+                    value,
+                } if self.keyframes_edit(*id, prop).is_some() => {
+                    let tid = self.keyframes_edit(*id, prop).expect("checked");
+                    let timeline = timeline.get_or_insert_with(|| {
+                        self.scene
+                            .timeline(tid)
+                            .expect("applied timeline exists")
+                            .clone()
+                    });
+                    match value {
+                        Some(value) => timeline.set_keyframe(*id, prop, self.frame, value.clone()),
+                        None => {
+                            timeline.remove_keyframe(*id, prop, self.frame);
+                        }
+                    }
+                }
+                _ => out.push(op),
+            }
+        }
+        out.extend(timeline.map(|timeline| Op::SetTimeline { timeline }));
+        out
+    }
+
+    fn emit_all_touched(&mut self, cx: &mut Context<Self>) {
+        let touched = self.scene.items().map(|item| item.id).collect();
+        self.emit_changed(
+            Changes {
+                touched,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     /// The state a value shown in the current editing context is inherited from, when the
@@ -236,17 +398,21 @@ impl Document {
         cx: &mut Context<Self>,
     ) -> Result<(), OpError> {
         let state = self.active_state;
-        let label = match &value {
-            Some(_) => format!("Set {prop}"),
-            None => format!("Reset {prop}"),
+        let keyframe = self.keyframes_edit(id, prop).is_some();
+        let label = match (&value, keyframe) {
+            (Some(_), true) => format!("Set {prop} keyframe"),
+            (None, true) => format!("Delete {prop} keyframe"),
+            (Some(_), false) => format!("Set {prop}"),
+            (None, false) => format!("Reset {prop}"),
         };
+        let ops = self.route_keyframes(vec![Op::SetProp {
+            id,
+            state,
+            prop: prop.to_string(),
+            value,
+        }]);
         self.transact_inner(label, None, true, cx, |tx| {
-            tx.apply(Op::SetProp {
-                id,
-                state,
-                prop: prop.to_string(),
-                value,
-            })
+            ops.into_iter().try_for_each(|op| tx.apply(op))
         })
     }
 
@@ -293,9 +459,11 @@ impl Document {
     /// Replaces the gesture's previous preview with `ops`. Applies them live and notifies,
     /// but records nothing.
     pub fn preview(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Result<(), OpError> {
-        let Some(gesture) = self.gesture.as_mut() else {
+        if self.gesture.is_none() {
             return Ok(());
-        };
+        }
+        let ops = self.route_keyframes(ops);
+        let gesture = self.gesture.as_mut().expect("checked above");
         match gesture.preview(&mut self.scene, ops) {
             Ok(changes) => {
                 self.emit_changed(changes, cx);
@@ -365,6 +533,13 @@ impl Document {
                 .is_some_and(|state| self.scene.state(state).is_none())
         {
             self.active_state = None;
+        }
+        if changes.timelines_changed && self.timeline().is_none() {
+            let first = self.scene.timelines().first();
+            self.timeline = first.map(|t| t.id);
+            if self.timeline.is_none() {
+                self.recording = false;
+            }
         }
         if changes.structure_changed {
             let scene = &self.scene;

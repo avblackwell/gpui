@@ -58,6 +58,7 @@ impl Workspace {
         let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
         let transitions = cx.new(|cx| TransitionsView::new(document.clone(), cx));
+        let timeline = cx.new(|cx| Timeline::new(document.clone(), cx));
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -69,6 +70,7 @@ impl Workspace {
             let properties = properties.clone();
             let states = states.clone();
             let transitions = transitions.clone();
+            let timeline = timeline.clone();
             move |window, cx| {
                 if closing.get() {
                     return true;
@@ -76,6 +78,7 @@ impl Workspace {
                 properties.update(cx, |properties, cx| properties.commit_drafts(cx));
                 states.update(cx, |states, cx| states.commit_drafts(cx));
                 transitions.update(cx, |transitions, cx| transitions.commit_drafts(cx));
+                timeline.update(cx, |timeline, cx| timeline.commit_drafts(cx));
                 if !document.read(cx).is_dirty() {
                     return true;
                 }
@@ -98,7 +101,7 @@ impl Workspace {
             navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
-            timeline: cx.new(|_| Timeline::new()),
+            timeline,
             states,
             transitions,
             bottom_tab: BottomTab::States,
@@ -131,6 +134,8 @@ impl Workspace {
             .update(cx, |states, cx| states.commit_drafts(cx));
         self.transitions
             .update(cx, |transitions, cx| transitions.commit_drafts(cx));
+        self.timeline
+            .update(cx, |timeline, cx| timeline.commit_drafts(cx));
         self.file_busy.set(true);
         let task = flow(self.document.clone(), window, cx);
         let busy = self.file_busy.clone();
@@ -302,6 +307,10 @@ impl Workspace {
                 }))
         };
         let states_label = format!("States ({})", doc.scene().states().len() + 1);
+        let timeline_label = match doc.scene().timelines().len() {
+            0 => "Timeline".to_string(),
+            n => format!("Timeline ({n})"),
+        };
         let transitions_label = format!("Transitions ({})", doc.scene().transitions().len());
         let editing = match doc.active_state().and_then(|s| doc.scene().state(s)) {
             Some(state) => format!("Editing state \"{}\"", state.name),
@@ -324,12 +333,7 @@ impl Workspace {
                 BottomTab::Transitions,
                 cx,
             ))
-            .child(tab(
-                "tab-timeline",
-                "Timeline".into(),
-                BottomTab::Timeline,
-                cx,
-            ))
+            .child(tab("tab-timeline", timeline_label, BottomTab::Timeline, cx))
             .child(div().flex_1())
             .child(
                 div()
