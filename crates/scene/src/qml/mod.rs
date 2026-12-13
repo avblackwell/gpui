@@ -19,6 +19,7 @@ mod connections;
 mod designer;
 mod effects;
 mod fragment;
+mod merge;
 mod modules;
 mod read;
 pub(crate) mod syntax;

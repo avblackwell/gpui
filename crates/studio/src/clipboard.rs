@@ -110,6 +110,16 @@ pub fn paste_text(document: &Entity<Document>, text: &str, label: &str, cx: &mut
             });
             index += 1;
         }
+        ops.extend(
+            fragment
+                .bindings
+                .into_iter()
+                .map(|(id, name, value)| Op::SetFileBinding {
+                    id,
+                    name,
+                    value: Some(value),
+                }),
+        );
         let label = match pasted.len() {
             1 => label.to_string(),
             n => format!("{label} {n} items"),

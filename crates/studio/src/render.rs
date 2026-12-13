@@ -338,6 +338,22 @@ impl SceneRenderer<'_> {
         );
         children.extend(self.delegates(id, geometry.size));
         children.extend(self.effect_source(id, geometry.size));
+        // A drawn border would push the children in, as a box's content sits inside its
+        // border; in QML children are placed from the item's own corner.
+        let border = if !self.bare.contains(&id)
+            && eval
+                .document()
+                .item(id)
+                .is_some_and(|i| i.type_name == "Rectangle")
+        {
+            eval.border_width(id)
+        } else {
+            0.
+        };
+        let offset = Vec2 {
+            x: offset.x - border,
+            y: offset.y - border,
+        };
         let el = if offset.x != 0. || offset.y != 0. {
             let content = div()
                 .absolute()
@@ -658,11 +674,12 @@ impl SceneRenderer<'_> {
         }
         let file = component_document(self.base_dir.as_deref()?, info.name)?;
         let root = file.root();
-        let mut inner = Evaluator::with_measure(&file, None, eval.measure())
-            .with_override(root, "x", scene::PropValue::Number(0.))
-            .with_override(root, "y", scene::PropValue::Number(0.))
-            .with_override(root, "width", scene::PropValue::Number(size.x))
-            .with_override(root, "height", scene::PropValue::Number(size.y));
+        let mut passed = vec![
+            ("x", scene::PropValue::Number(0.)),
+            ("y", scene::PropValue::Number(0.)),
+            ("width", scene::PropValue::Number(size.x)),
+            ("height", scene::PropValue::Number(size.y)),
+        ];
         for spec in &info.props {
             if matches!(spec.name, "x" | "y" | "z" | "width" | "height")
                 || !eval.is_declared(id, spec.name)
@@ -670,9 +687,18 @@ impl SceneRenderer<'_> {
                 continue;
             }
             if let Some(value) = to_prop(spec.kind, eval.value(id, spec.name)) {
-                inner = inner.with_override(root, spec.name, value);
+                passed.push((spec.name, value));
             }
         }
+        let evaluator = |state| {
+            passed.iter().fold(
+                Evaluator::with_measure(&file, state, eval.measure()),
+                |inner, (name, value)| inner.with_override(root, name, value.clone()),
+            )
+        };
+        // The component runs: the first of its states whose `when` holds is the one shown.
+        let active = scene::components::running_state(&evaluator(None));
+        let inner = evaluator(active);
         let mut renderer = SceneRenderer {
             eval: &inner,
             base_dir: self.base_dir.clone(),

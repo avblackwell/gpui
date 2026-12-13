@@ -1,6 +1,6 @@
 //! Project components: Create Component moves the selected item into a file of its own and
 //! puts an instance in its place; Go into Component opens an instance's file, with a way
-//! back.
+//! back; Extract Component puts a component's contents back in place of an instance.
 
 use std::path::{Path, PathBuf};
 
@@ -55,6 +55,89 @@ pub fn create_component(document: &Entity<Document>, cx: &mut App) -> Option<Pat
             return None;
         }
         Some(path)
+    })
+}
+
+/// Extract Component: replaces the selected instance with the contents of its
+/// component's file, which stays in the project. One undo step.
+pub fn extract_component(document: &Entity<Document>, cx: &mut App) -> bool {
+    let Some(path) = component_file(document, cx) else {
+        document.update(cx, |doc, cx| {
+            doc.report_error("Select an instance of a component from this project.", cx)
+        });
+        return false;
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) => {
+            document.update(cx, |doc, cx| {
+                doc.report_error(format!("Could not read {}: {err}", path.display()), cx)
+            });
+            return false;
+        }
+    };
+    document.update(cx, |doc, cx| {
+        let Some(id) = doc.selection().read(cx).primary() else {
+            return false;
+        };
+        let type_name = doc
+            .scene()
+            .item(id)
+            .map(|i| i.type_name.to_string())
+            .unwrap_or_default();
+        match components::inline_instance(doc.scene(), id, &text) {
+            Ok((ops, root)) => doc
+                .transact(
+                    format!("Extract Component {type_name}"),
+                    Some(vec![root]),
+                    cx,
+                    |tx| ops.into_iter().try_for_each(|op| tx.apply(op)),
+                )
+                .is_ok(),
+            Err(message) => {
+                doc.report_error(message, cx);
+                false
+            }
+        }
+    })
+}
+
+/// Merge File with Template: replaces the open file with `template`, the file's look laid
+/// over it (see [`scene::SceneDocument::merged_with_template`]). One undo step.
+pub fn merge_with_template(document: &Entity<Document>, template: &Path, cx: &mut App) -> bool {
+    let text = match std::fs::read_to_string(template) {
+        Ok(text) => text,
+        Err(err) => {
+            document.update(cx, |doc, cx| {
+                doc.report_error(format!("Could not read {}: {err}", template.display()), cx)
+            });
+            return false;
+        }
+    };
+    document.update(cx, |doc, cx| {
+        let scene = doc.scene();
+        let merged = scene.merged_with_template(&text).and_then(|merged| {
+            scene::SceneDocument::from_qml_with_types(&merged, scene.types_arc())
+                .map_err(|err| err.to_string())
+        });
+        match merged {
+            Ok(loaded) => {
+                let name = template
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                doc.transact(format!("Merge with {name}"), Some(Vec::new()), cx, |tx| {
+                    tx.apply(scene::Op::ReplaceDocument {
+                        document: Box::new(loaded.document),
+                    })
+                })
+                .is_ok()
+            }
+            Err(message) => {
+                doc.report_error(message, cx);
+                false
+            }
+        }
     })
 }
 
@@ -155,6 +238,93 @@ Rectangle {
 
     fn path(document: &Entity<Document>, cx: &mut VisualTestContext) -> Option<PathBuf> {
         document.read_with(cx, |doc, _| doc.path().map(Path::to_path_buf))
+    }
+
+    #[gpui::test]
+    fn extract_component_puts_the_contents_back(cx: &mut TestAppContext) {
+        let dir = TempDir::new("extract");
+        let (_workspace, document, cx) = setup(cx);
+        std::fs::write(
+            dir.0.join("Badge.qml"),
+            "import QtQuick\n\nRectangle {\n    id: badge\n    width: 80\n    height: 30\n    color: \"#ff0000\"\n\n    Text {\n        id: title\n        anchors.centerIn: parent\n        text: \"New\"\n    }\n}\n",
+        )
+        .unwrap();
+        let screen = dir.0.join("Screen01.qml");
+        std::fs::write(
+            &screen,
+            "import QtQuick\n\nRectangle {\n    id: root\n    width: 400\n    height: 300\n\n    Text {\n        id: title\n        text: \"Hi\"\n    }\n\n    Badge {\n        id: sale\n        x: 20\n        y: 40\n        color: \"#00ff00\"\n\n        Rectangle {\n            id: dot\n            width: 4\n            height: 4\n        }\n    }\n\n    Text {\n        id: caption\n        text: sale.width\n    }\n\n    states: [\n        State {\n            name: \"wide\"\n            PropertyChanges {\n                target: sale\n                width: 200\n            }\n        }\n    ]\n}\n",
+        )
+        .unwrap();
+        cx.update(|_, cx| crate::files::open_path(document.clone(), screen.clone(), cx))
+            .detach();
+        cx.run_until_parked();
+        document.update(cx, |doc, cx| {
+            let sale = doc.scene().find_by_name("sale").unwrap().id;
+            doc.selection().update(cx, |s, cx| s.select(sale, cx));
+        });
+        assert!(cx.update(|_, cx| extract_component(&document, cx)));
+        let qml = document.read_with(cx, |doc, cx| {
+            let scene = doc.scene();
+            let sale = scene.find_by_name("sale").unwrap();
+            assert_eq!(&*sale.type_name, "Rectangle");
+            assert_eq!(doc.selection().read(cx).items(), [sale.id]);
+            assert_eq!(doc.undo_label(), Some("Extract Component Badge"));
+            scene.to_qml()
+        });
+        // The instance's values win; the inner title is renamed, as `title` is taken;
+        // its anchors come along; the instance's child follows the component's; the
+        // state still changes it.
+        assert!(qml.contains("    Rectangle {\n        id: sale\n"), "{qml}");
+        assert!(qml.contains("color: \"#00ff00\""), "{qml}");
+        assert!(!qml.contains("#ff0000"), "{qml}");
+        assert!(qml.contains("id: title1"), "{qml}");
+        assert!(qml.contains("anchors.centerIn: parent"), "{qml}");
+        let title1 = qml.find("id: title1").unwrap();
+        let dot = qml.find("id: dot").unwrap();
+        assert!(title1 < dot, "{qml}");
+        assert!(qml.contains("target: sale"), "{qml}");
+        assert!(qml.contains("text: sale.width"), "{qml}");
+        assert!(dir.0.join("Badge.qml").exists(), "the file stays");
+        // One undo brings the instance back.
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            assert_eq!(
+                &*doc.scene().find_by_name("sale").unwrap().type_name,
+                "Badge"
+            );
+            assert!(doc.scene().find_by_name("title1").is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn merge_with_template_replaces_the_file_in_one_undo_step(cx: &mut TestAppContext) {
+        let dir = TempDir::new("merge");
+        let (_workspace, document, cx) = setup(cx);
+        let screen = dir.0.join("Screen01.qml");
+        std::fs::write(&screen, FILE).unwrap();
+        let template = dir.0.join("Template.qml");
+        std::fs::write(
+            &template,
+            "import QtQuick\n\nItem {\n    id: control\n    width: 100\n    height: 100\n\n    Rectangle {\n        id: header\n        anchors.fill: parent\n        color: \"#000000\"\n    }\n\n    MouseArea {\n        id: mouseArea\n        anchors.fill: parent\n    }\n}\n",
+        )
+        .unwrap();
+        cx.update(|_, cx| crate::files::open_path(document.clone(), screen.clone(), cx))
+            .detach();
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| merge_with_template(&document, &template, cx)));
+        document.read_with(cx, |doc, _| {
+            let qml = doc.scene().to_qml();
+            assert!(qml.contains("id: control"), "{qml}");
+            assert!(qml.contains("id: mouseArea"), "{qml}");
+            assert!(qml.contains("color: \"#2d9cdb\""), "{qml}");
+            assert!(qml.contains("id: title"), "{qml}");
+            assert_eq!(doc.undo_label(), Some("Merge with Template.qml"));
+        });
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            assert!(doc.scene().find_by_name("mouseArea").is_none());
+            assert!(doc.scene().find_by_name("root").is_some());
+        });
     }
 
     #[gpui::test]

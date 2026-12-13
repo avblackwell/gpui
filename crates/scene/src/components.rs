@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::{
-    diagnostics, ConnectionTarget, Item, ItemId, Op, PropValue, SceneDocument, Subtree, TypeInfo,
-    TypeRegistry,
+    diagnostics, ConnectionTarget, Item, ItemId, Op, PropKind, PropSpec, PropValue, SceneDocument,
+    Subtree, TypeInfo, TypeRegistry,
 };
 
 /// The module of a project component. Files in the same folder need no import.
@@ -82,6 +82,42 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
                 spec.default = value.clone();
             }
         }
+    }
+    // The root's own `property` declarations are the component's interface: instances
+    // set them like any other property.
+    let eval = crate::Evaluator::new(file, None);
+    for custom in &root.custom {
+        if info.prop(&custom.name).is_some() {
+            continue;
+        }
+        let kind = match custom.type_name.as_str() {
+            "bool" => PropKind::Bool,
+            "int" => PropKind::Int,
+            "real" | "double" => PropKind::Number,
+            "string" => PropKind::String,
+            "color" => PropKind::Color,
+            "url" => PropKind::Url,
+            _ => continue,
+        };
+        let value = eval.value(root.id, &custom.name);
+        let default = match (kind, value) {
+            (PropKind::Bool, value) => PropValue::Bool(value.truthy()),
+            (PropKind::Int, value) => PropValue::Int(value.to_number() as i64),
+            (PropKind::Number, value) => PropValue::Number(value.to_number()),
+            (PropKind::Color, value) => {
+                PropValue::Color(value.to_color().unwrap_or(crate::Rgba::rgb(0)))
+            }
+            (PropKind::Url, value) => PropValue::Url(value.as_text().unwrap_or_default()),
+            (_, value) => PropValue::String(value.as_text().unwrap_or_default()),
+        };
+        let name = intern(&custom.name);
+        info.props.push(PropSpec {
+            name,
+            label: name,
+            group: "Component",
+            kind,
+            default,
+        });
     }
     info
 }
@@ -344,6 +380,171 @@ pub fn extract(doc: &SceneDocument, id: ItemId, name: &str) -> Result<Extraction
         ops,
         instance: instance_id,
     })
+}
+
+/// The state a running file shows: the first of the root's states whose `when` holds,
+/// as `eval` sees it. The editor shows a component's instances this way.
+pub fn running_state(eval: &crate::Evaluator) -> Option<crate::StateId> {
+    let doc = eval.document();
+    doc.states()
+        .iter()
+        .filter(|s| s.group.is_none())
+        .find(|s| {
+            s.when
+                .as_ref()
+                .is_some_and(|when| eval.eval(doc.root(), &when.source).truthy())
+        })
+        .map(|s| s.id)
+}
+
+/// Extract Component, the reverse of [`extract`]: the ops that replace instance `id` with
+/// the contents of its component's file, `text`. The new item keeps the instance's name,
+/// placement, the values it sets, its children and the states' changes to it. Ids inside
+/// the component that the document already uses are renamed. Refused for a component with
+/// states or animations of its own, which only a file's root holds here.
+pub fn inline_instance(
+    doc: &SceneDocument,
+    id: ItemId,
+    text: &str,
+) -> Result<(Vec<Op>, ItemId), String> {
+    let item = doc.item(id).ok_or("The item no longer exists.")?;
+    let parent = item.parent.ok_or("The root item is not an instance.")?;
+    let label = if item.name.is_empty() {
+        item.type_name.to_string()
+    } else {
+        item.name.clone()
+    };
+    let parsed = SceneDocument::from_qml_with_types(text, doc.types_arc())
+        .map_err(|err| format!("Could not read {}: {err}", item.type_name))?
+        .document;
+    if !parsed.states().is_empty()
+        || !parsed.transitions().is_empty()
+        || !parsed.timelines().is_empty()
+    {
+        return Err(format!(
+            "{} has states or animations of its own, which stay in its file.",
+            item.type_name
+        ));
+    }
+    let animated = doc
+        .transitions()
+        .iter()
+        .any(|t| t.animations.iter().any(|a| a.target == Some(id)))
+        || doc.timelines().iter().any(|t| t.targets().any(|t| t == id));
+    if animated {
+        return Err(format!("Animations change {label}; remove them first."));
+    }
+    let mut fragment = doc
+        .read_fragment(text)
+        .map_err(|err| format!("Could not read {}: {err}", item.type_name))?;
+    if fragment.subtrees.len() != 1 {
+        return Err(format!("{} does not hold one root item.", item.type_name));
+    }
+    let mut subtree = fragment.subtrees.remove(0);
+    let root = subtree
+        .root()
+        .map(|r| r.id)
+        .ok_or("The component is empty.")?;
+    {
+        let new_root = &mut subtree.items[0];
+        // What the instance sets wins over the component's own values.
+        for (prop, value) in &item.props {
+            new_root.props.insert(prop.clone(), value.clone());
+        }
+        for custom in &item.custom {
+            new_root.custom.retain(|c| c.name != custom.name);
+            new_root.custom.push(custom.clone());
+        }
+        new_root
+            .connections
+            .extend(item.connections.iter().cloned());
+        new_root.editor = item.editor;
+        if item.annotation.is_some() {
+            new_root.annotation = item.annotation.clone();
+        }
+    }
+    // The states' changes to the instance now change the new item.
+    for state in doc.states() {
+        for ((target, prop), value) in &state.overrides {
+            if *target == id {
+                subtree
+                    .overrides
+                    .push((state.id, root, prop.clone(), value.clone()));
+            }
+        }
+    }
+    let index = doc.index_in_parent(id).unwrap_or(0);
+    let mut ops: Vec<Op> = fragment
+        .imports
+        .into_iter()
+        .map(|module| Op::AddImport { module })
+        .collect();
+    ops.push(Op::InsertItem {
+        subtree,
+        parent,
+        index,
+    });
+    let instance_bindings = doc.file_bindings(id);
+    let mut bindings: Vec<(ItemId, String, String)> = fragment
+        .bindings
+        .into_iter()
+        .filter(|(target, name, _)| {
+            *target != root || !instance_bindings.iter().any(|(n, _)| n == name)
+        })
+        .collect();
+    bindings.extend(
+        instance_bindings
+            .into_iter()
+            .map(|(name, value)| (root, name, value)),
+    );
+    ops.extend(
+        bindings
+            .into_iter()
+            .map(|(target, name, value)| Op::SetFileBinding {
+                id: target,
+                name,
+                value: Some(value),
+            }),
+    );
+    // The instance's own children move into the new item, after the component's.
+    let existing = doc
+        .read_fragment(text)
+        .ok()
+        .and_then(|f| f.subtrees.into_iter().next())
+        .and_then(|s| s.root().map(|r| r.children.len()))
+        .unwrap_or(0);
+    for (offset, child) in item.children.iter().enumerate() {
+        ops.push(Op::MoveItem {
+            id: *child,
+            new_parent: root,
+            index: existing + offset,
+        });
+    }
+    // What pointed at the instance points at the new item.
+    for other in doc.items() {
+        for (prop, value) in &other.props {
+            if *value == PropValue::ItemRef(id) {
+                ops.push(Op::SetProp {
+                    id: other.id,
+                    state: None,
+                    prop: prop.clone(),
+                    value: Some(PropValue::ItemRef(root)),
+                });
+            }
+        }
+    }
+    ops.push(Op::RemoveItem { id });
+    if !item.name.is_empty() {
+        ops.push(Op::RenameItem {
+            id: root,
+            name: item.name.clone(),
+        });
+    }
+    let mut after = doc.clone();
+    after
+        .apply_all(ops.clone())
+        .map_err(|err| format!("Could not extract {label}: {err}"))?;
+    Ok((ops, root))
 }
 
 /// A name for a component made from `item` that `types` and `dir` do not use yet: its id
