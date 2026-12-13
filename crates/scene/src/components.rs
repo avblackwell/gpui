@@ -136,7 +136,9 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|e| e == crate::FILE_EXTENSION))
         .filter_map(|path| {
-            let name = path.file_stem()?.to_str()?.to_string();
+            // `Form.ui.qml` is used as `Form`, as Qt does.
+            let stem = path.file_stem()?.to_str()?;
+            let name = stem.strip_suffix(".ui").unwrap_or(stem).to_string();
             if !is_component_name(&name) || base.get(&name).is_some() || skip == Some(&name) {
                 return None;
             }
@@ -144,7 +146,151 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
         })
         .collect();
     pending.sort();
+    pending.dedup_by(|a, b| a.0 == b.0);
     // Each pass reads the files whose root type is now known.
+    loop {
+        let shared = Arc::new(types.clone());
+        let before = pending.len();
+        pending.retain(|(name, text)| {
+            match SceneDocument::from_qml_with_types(text, shared.clone()) {
+                Ok(loaded) => {
+                    types.register(component_type(name, &loaded.document));
+                    false
+                }
+                Err(_) => true,
+            }
+        });
+        if pending.is_empty() || pending.len() == before {
+            return types;
+        }
+    }
+}
+
+/// The folder of the project `dir` belongs to: the nearest of it and its parents (up to
+/// four) holding a `.qmlproject` file, or `dir` itself.
+pub fn project_root(dir: &Path) -> PathBuf {
+    dir.ancestors()
+        .take(5)
+        .find(|d| {
+            std::fs::read_dir(d).is_ok_and(|entries| {
+                entries
+                    .flatten()
+                    .any(|e| e.path().extension().is_some_and(|x| x == "qmlproject"))
+            })
+        })
+        .unwrap_or(dir)
+        .to_path_buf()
+}
+
+/// The component types a `qmldir` lists, as `(Name, File.qml)`: lines like
+/// `Header 1.0 Header.qml`. Singletons, internal types, plugins and the rest are left out.
+pub fn qmldir_types(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let (name, file) = match words.as_slice() {
+                [name, _, file] | [name, file] => (*name, *file),
+                _ => return None,
+            };
+            (is_component_name(name) && file.ends_with(".qml"))
+                .then(|| (name.to_string(), file.to_string()))
+        })
+        .collect()
+}
+
+/// The module a `qmldir` declares with its `module` line.
+pub fn qmldir_module(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == "module").then(|| words.next())?
+    })
+}
+
+/// The QML modules of the project `dir` belongs to: each `qmldir` under the project's
+/// folder, by the module it declares, with the component files it lists. Qt Design Studio
+/// keeps a project's own components in such a module, imported by name.
+pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
+    let root = project_root(dir);
+    let mut out = Vec::new();
+    let mut stack = vec![(root, 0)];
+    while let Some((folder, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
+                    stack.push((path, depth + 1));
+                }
+            } else if name == "qmldir" {
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
+                };
+                let Some(module) = qmldir_module(&text) else {
+                    continue;
+                };
+                let types = qmldir_types(&text)
+                    .into_iter()
+                    .map(|(name, file)| (name, folder.join(file)))
+                    .filter(|(_, file)| file.is_file())
+                    .collect();
+                out.push((module.to_string(), types));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The file component `name` is read from, as a file in `dir` sees it: a file of that name
+/// beside it, or a component that one of the project's modules lists.
+pub fn locate(dir: &Path, name: &str) -> Option<PathBuf> {
+    let own = file_of(dir, name);
+    if own.is_file() {
+        return Some(own);
+    }
+    let form = dir.join(format!("{name}.ui.{}", crate::FILE_EXTENSION));
+    if form.is_file() {
+        return Some(form);
+    }
+    project_modules(dir)
+        .into_iter()
+        .flat_map(|(_, types)| types)
+        .find(|(type_name, _)| type_name == name)
+        .map(|(_, file)| file)
+}
+
+/// The types file `path` can use: `base`, the components in its folder, and the
+/// components of the project modules it imports, such as `import MyProject`.
+pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
+    let Some(dir) = path.parent() else {
+        return base.clone();
+    };
+    let stem = path.file_name().and_then(|s| s.to_str()).map(|name| {
+        name.trim_end_matches(".qml")
+            .trim_end_matches(".ui")
+            .to_string()
+    });
+    let mut types = project_types(dir, base, stem.as_deref());
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let imports: Vec<&str> = crate::qml::header_imports(&text).collect();
+    if imports.is_empty() {
+        return types;
+    }
+    let mut pending: Vec<(String, String)> = project_modules(dir)
+        .into_iter()
+        .filter(|(module, _)| imports.contains(&module.as_str()))
+        .flat_map(|(_, files)| files)
+        .filter(|(name, file)| {
+            types.get(name).is_none() && file.as_path() != path && stem.as_deref() != Some(name)
+        })
+        .filter_map(|(name, file)| Some((name, std::fs::read_to_string(file).ok()?)))
+        .collect();
+    pending.sort();
+    pending.dedup_by(|a, b| a.0 == b.0);
     loop {
         let shared = Arc::new(types.clone());
         let before = pending.len();

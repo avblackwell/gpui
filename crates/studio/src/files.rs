@@ -280,17 +280,10 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     })
 }
 
-/// The types a file at `path` can use: the built-in ones and the components in its folder.
+/// The types a file at `path` can use: the built-in ones, the components in its folder
+/// and those of the project modules it imports.
 pub fn file_types(path: &Path) -> scene::TypeRegistry {
-    let builtin = scene::TypeRegistry::builtin();
-    match path.parent() {
-        Some(dir) => scene::components::project_types(
-            dir,
-            &builtin,
-            path.file_stem().and_then(|s| s.to_str()),
-        ),
-        None => builtin,
-    }
+    scene::components::file_types(path, &scene::TypeRegistry::builtin())
 }
 
 /// Asks for a Qt Bridge export (`.qtbridge`, or its `.metadata` file) and imports it into

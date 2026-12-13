@@ -255,3 +255,73 @@ fn an_instance_is_as_big_as_its_component() {
     assert_eq!((rect.origin.x, rect.origin.y), (20., 30.));
     assert_eq!((rect.size.x, rect.size.y), (200., 40.));
 }
+
+/// A Qt Design Studio project: components live in the project's own module, listed in
+/// its `qmldir` and imported by name, and `.ui.qml` forms are used without the `.ui`.
+#[test]
+fn components_of_an_imported_project_module_are_types() {
+    let dir = TempDir::new("module");
+    let root = &dir.0;
+    std::fs::write(
+        root.join("Demo.qmlproject"),
+        "import QmlProject\n\nProject {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Demo")).unwrap();
+    std::fs::create_dir_all(root.join("DemoContent")).unwrap();
+    std::fs::write(
+        root.join("Demo/qmldir"),
+        "module Demo\nsingleton Constants 1.0 Constants.qml\nCard 1.0 Card.ui.qml\ninternal Hidden Hidden.qml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Demo/Card.ui.qml"),
+        "import QtQuick\n\nRectangle {\n    width: 220\n    height: 72\n    color: \"#2a323d\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("DemoContent/Banner.ui.qml"),
+        "import QtQuick\n\nRectangle {\n    width: 300\n    height: 40\n}\n",
+    )
+    .unwrap();
+    let screen = root.join("DemoContent/Screen01.ui.qml");
+    std::fs::write(
+        &screen,
+        "import QtQuick\nimport Demo\n\nRectangle {\n    Card {}\n    Banner {}\n}\n",
+    )
+    .unwrap();
+
+    let types = scene::components::file_types(&screen, &TypeRegistry::builtin());
+    let card = types.get("Card").expect("the module's component is a type");
+    assert!(is_component(card));
+    assert_eq!(card.prop("width").unwrap().default, PropValue::Number(220.));
+    assert!(
+        types.get("Banner").is_some(),
+        "a form beside the file is a type"
+    );
+    assert!(
+        types.get("Screen01").is_none(),
+        "a file is not a type of itself"
+    );
+    assert!(types.get("Hidden").is_none());
+    assert!(
+        types.get("Constants").is_none(),
+        "singletons are not item types"
+    );
+
+    let content = root.join("DemoContent");
+    assert_eq!(
+        scene::components::locate(&content, "Card"),
+        Some(root.join("Demo/Card.ui.qml"))
+    );
+    assert_eq!(
+        scene::components::locate(&content, "Banner"),
+        Some(content.join("Banner.ui.qml"))
+    );
+
+    // Without the import, the module's components are not offered.
+    let other = root.join("DemoContent/Other.qml");
+    std::fs::write(&other, "import QtQuick\n\nItem {}\n").unwrap();
+    let types = scene::components::file_types(&other, &TypeRegistry::builtin());
+    assert!(types.get("Card").is_none());
+}
