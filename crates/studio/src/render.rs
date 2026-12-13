@@ -586,7 +586,7 @@ impl SceneRenderer<'_> {
                 }
             }
             "Text" | "Label" | "TextEdit" | "TextInput" => self.text(id, base),
-            "Image" => self.image(id, base, size),
+            "Image" | "AnimatedImage" | "BorderImage" => self.image(id, base, size),
             name if crate::controls_paint::is_control(name) => {
                 match crate::controls_paint::control(eval, id, size, self.scale) {
                     Some(children) => base.children(children),
@@ -724,18 +724,76 @@ impl SceneRenderer<'_> {
                 // Too small to read the file name: just the grey box.
                 .when(size.x >= 48. && size.y >= 16., |el| el.child(name.clone()))
         };
-        match self.image_path(&source) {
-            Some(path) => {
-                let fallback = placeholder.clone();
-                base.child(
-                    img(path)
-                        .size_full()
-                        .object_fit(fit)
-                        .with_fallback(move || fallback().into_any_element()),
-                )
+        let Some(path) = self.image_path(&source) else {
+            return base.child(placeholder());
+        };
+        let type_name = eval
+            .document()
+            .item(id)
+            .map(|item| item.type_name.clone())
+            .unwrap_or_default();
+        let playing = type_name == "AnimatedImage"
+            && eval.value(id, "playing").truthy()
+            && !eval.value(id, "paused").truthy();
+        let picture = crate::image_paint::is_raster(&path)
+            .then(|| crate::image_paint::picture(&path))
+            .flatten();
+        let Some(picture) = picture else {
+            // Vector images go through GPUI's own image element.
+            let fallback = placeholder.clone();
+            return base.child(
+                img(path)
+                    .size_full()
+                    .object_fit(fit)
+                    .with_fallback(move || fallback().into_any_element()),
+            );
+        };
+        let enum_of = |prop: &str| eval.enum_name(id, prop).unwrap_or_default();
+        let num = |prop: &str| eval.number(id, prop).unwrap_or(0.);
+        let item_size = (size.x, size.y);
+        let draws = if type_name == "BorderImage" {
+            crate::image_paint::border_draws(
+                item_size,
+                picture.size,
+                crate::image_paint::Borders {
+                    left: num("border.left"),
+                    right: num("border.right"),
+                    top: num("border.top"),
+                    bottom: num("border.bottom"),
+                },
+                &enum_of("horizontalTileMode"),
+                &enum_of("verticalTileMode"),
+            )
+        } else {
+            let declared = eval
+                .document()
+                .item(id)
+                .and_then(|item| item.props.get("sourceSize").cloned());
+            let source_size = match declared {
+                Some(scene::PropValue::Size(v)) => Some((v.x, v.y)),
+                _ => Some((num("sourceSize.width"), num("sourceSize.height"))),
+            };
+            crate::image_paint::image_draws(
+                item_size,
+                crate::image_paint::natural_size(picture.size, source_size),
+                &enum_of("fillMode"),
+                &enum_of("horizontalAlignment"),
+                &enum_of("verticalAlignment"),
+            )
+        };
+        let frame = if playing && picture.delays.len() > 1 {
+            crate::image_paint::Frame::Playing {
+                speed: eval.number(id, "speed").unwrap_or(1.),
             }
-            None => base.child(placeholder()),
-        }
+        } else if type_name == "AnimatedImage" {
+            crate::image_paint::Frame::Fixed(num("currentFrame").max(0.) as usize)
+        } else {
+            crate::image_paint::Frame::Fixed(0)
+        };
+        let mirror = eval.value(id, "mirror").truthy();
+        base.child(crate::image_paint::element(
+            picture, draws, frame, mirror, self.scale,
+        ))
     }
 }
 

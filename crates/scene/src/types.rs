@@ -158,7 +158,17 @@ impl TypeRegistry {
             "Font.Black",
         ];
         const ECHO_MODE: &[&str] = &["Normal", "Password", "NoEcho", "PasswordEchoOnEdit"];
-        const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
+        const FILL_MODE: &[&str] = &[
+            "Stretch",
+            "PreserveAspectFit",
+            "PreserveAspectCrop",
+            "Tile",
+            "TileVertically",
+            "TileHorizontally",
+            "Pad",
+        ];
+        const IMAGE_H_ALIGN: &[&str] = &["AlignLeft", "AlignHCenter", "AlignRight"];
+        const TILE_MODE: &[&str] = &["Stretch", "Repeat", "Round"];
         let black = V::Color(Rgba::rgb(0x000000));
 
         let mut registry = Self::default();
@@ -190,6 +200,58 @@ impl TypeRegistry {
                 ),
             ],
         ));
+        // Image and AnimatedImage share how they place their picture.
+        let image_specs = |group: &'static str, fill: bool| {
+            let mut specs = vec![spec(
+                group,
+                "source",
+                "Source",
+                K::Url,
+                V::Url(String::new()),
+            )];
+            if fill {
+                specs.push(spec(
+                    group,
+                    "fillMode",
+                    "Fill mode",
+                    K::Enum(FILL_MODE),
+                    V::Enum("Stretch".into()),
+                ));
+                specs.push(spec(
+                    group,
+                    "horizontalAlignment",
+                    "Alignment H",
+                    K::Enum(IMAGE_H_ALIGN),
+                    V::Enum("AlignHCenter".into()),
+                ));
+                specs.push(spec(
+                    group,
+                    "verticalAlignment",
+                    "Alignment V",
+                    K::Enum(V_ALIGN),
+                    V::Enum("AlignVCenter".into()),
+                ));
+                specs.push(spec(
+                    group,
+                    "sourceSize",
+                    "Source size",
+                    K::Size,
+                    V::Size(crate::Vec2::default()),
+                ));
+            }
+            specs.push(spec(group, "mirror", "Mirror", K::Bool, V::Bool(false)));
+            specs.push(spec(group, "smooth", "Smooth", K::Bool, V::Bool(true)));
+            specs.push(spec(group, "mipmap", "Mipmap", K::Bool, V::Bool(false)));
+            specs.push(spec(group, "cache", "Cache", K::Bool, V::Bool(true)));
+            specs.push(spec(
+                group,
+                "asynchronous",
+                "Asynchronous",
+                K::Bool,
+                V::Bool(false),
+            ));
+            specs
+        };
         // Text, TextEdit and TextInput share their text properties; TextInput is one
         // line, so it has no wrapping, eliding or text format.
         let text_specs = |group: &'static str, default: &str, multi_line: bool| {
@@ -309,19 +371,7 @@ impl TypeRegistry {
             specs
         };
         registry.register(ty("Text", text_specs("Text", "Text", true)));
-        registry.register(ty(
-            "Image",
-            vec![
-                spec("Image", "source", "Source", K::Url, V::Url(String::new())),
-                spec(
-                    "Image",
-                    "fillMode",
-                    "Fill mode",
-                    K::Enum(FILL_MODE),
-                    V::Enum("Stretch".into()),
-                ),
-            ],
-        ));
+        registry.register(ty("Image", image_specs("Image", true)));
         registry.register(ty(
             "Row",
             vec![spec(
@@ -428,6 +478,78 @@ impl TypeRegistry {
         }
         register_more(&mut registry, ty_in);
         registry.register(ty("TextEdit", text_specs("Text Edit", "Text Edit", true)));
+        let mut animated = image_specs("Animated Image", true);
+        animated.extend([
+            spec(
+                "Animated Image",
+                "playing",
+                "Playing",
+                K::Bool,
+                V::Bool(true),
+            ),
+            spec(
+                "Animated Image",
+                "paused",
+                "Paused",
+                K::Bool,
+                V::Bool(false),
+            ),
+            spec("Animated Image", "speed", "Speed", K::Number, V::Number(1.)),
+            spec(
+                "Animated Image",
+                "currentFrame",
+                "Current frame",
+                K::Int,
+                V::Int(0),
+            ),
+        ]);
+        registry.register(ty("AnimatedImage", animated));
+        let mut border = image_specs("Border Image", false);
+        border.extend([
+            spec(
+                "Border Image",
+                "border.left",
+                "Border left",
+                K::Int,
+                V::Int(0),
+            ),
+            spec(
+                "Border Image",
+                "border.right",
+                "Border right",
+                K::Int,
+                V::Int(0),
+            ),
+            spec(
+                "Border Image",
+                "border.top",
+                "Border top",
+                K::Int,
+                V::Int(0),
+            ),
+            spec(
+                "Border Image",
+                "border.bottom",
+                "Border bottom",
+                K::Int,
+                V::Int(0),
+            ),
+            spec(
+                "Border Image",
+                "horizontalTileMode",
+                "Tile mode H",
+                K::Enum(TILE_MODE),
+                V::Enum("Stretch".into()),
+            ),
+            spec(
+                "Border Image",
+                "verticalTileMode",
+                "Tile mode V",
+                K::Enum(TILE_MODE),
+                V::Enum("Stretch".into()),
+            ),
+        ]);
+        registry.register(ty("BorderImage", border));
         registry.register(ty(
             "TextInput",
             text_specs("Text Input", "Text Input", false),
@@ -494,7 +616,6 @@ fn register_more(
         p(group, name, label, K::String, V::String(default.into()))
     };
     let black = || V::Color(Rgba::rgb(0x000000));
-    const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
     const ORIENTATION: &[&str] = &["Vertical", "Horizontal"];
     // Values with their own qualifier, written as they are.
     const MOUSE_BUTTONS: &[&str] = &[
@@ -560,46 +681,6 @@ fn register_more(
 
     let types = [
         // QtQuick basics.
-        ty(
-            QUICK,
-            false,
-            "BorderImage",
-            vec![
-                p(
-                    "Border Image",
-                    "source",
-                    "Source",
-                    K::Url,
-                    V::Url(String::new()),
-                ),
-                int("Border Image", "border.left", "Border left", 0),
-                int("Border Image", "border.right", "Border right", 0),
-                int("Border Image", "border.top", "Border top", 0),
-                int("Border Image", "border.bottom", "Border bottom", 0),
-            ],
-        ),
-        ty(
-            QUICK,
-            false,
-            "AnimatedImage",
-            vec![
-                p(
-                    "Animated Image",
-                    "source",
-                    "Source",
-                    K::Url,
-                    V::Url(String::new()),
-                ),
-                p(
-                    "Animated Image",
-                    "fillMode",
-                    "Fill mode",
-                    K::Enum(FILL_MODE),
-                    V::Enum("Stretch".into()),
-                ),
-                flag("Animated Image", "playing", "Playing", true),
-            ],
-        ),
         ty(
             QUICK,
             true,
