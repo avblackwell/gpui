@@ -581,6 +581,20 @@ fn model_entries(eval: &Evaluator, id: ItemId) -> Vec<String> {
 
 /// The children that draw a control of `size` in the current style, or `None` for a type
 /// that is not a control.
+/// A control's `text` alone, centered inside its padding, for a control that draws its
+/// own background. `None` when it has no text.
+pub fn label_only(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<AnyElement> {
+    let text = eval.text(id, "text").filter(|t| !t.is_empty())?;
+    let p = palette(current());
+    let painter = Painter { scale, p };
+    let pad = scene::controls::PADDING;
+    Some(
+        painter
+            .label(text, (pad, 0., size.x - 2. * pad, size.y), p.button_text, 1)
+            .into_any_element(),
+    )
+}
+
 pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<Vec<AnyElement>> {
     let type_name = eval.document().item(id)?.type_name.clone();
     if !is_control(&type_name) {

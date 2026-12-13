@@ -157,3 +157,24 @@ fn template_size_bindings_read_control_properties() {
     assert_eq!(eval.number(root, "availableWidth"), Some(88.));
     assert!(scene::diagnostics::check(&doc).is_empty(), "{:?}", scene::diagnostics::check(&doc));
 }
+
+/// A control's `background: Rectangle { ... }` and `contentItem: Text { ... }` are kept
+/// as written, read as parts of their own and size a template.
+#[test]
+fn inline_background_and_content_item_are_parts() {
+    let text = "import QtQuick\nimport QtQuick.Templates as T\n\nT.Button {\n    id: control\n    text: \"Go\"\n    padding: 4\n    implicitWidth: implicitBackgroundWidth\n    implicitHeight: Math.max(implicitBackgroundHeight, implicitContentHeight + topPadding + bottomPadding)\n    background: Rectangle {\n        implicitWidth: 120\n        implicitHeight: 30\n        color: \"teal\"\n    }\n    contentItem: Text {\n        text: control.text\n        font.pixelSize: 40\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let root = doc.root();
+    let eval = scene::Evaluator::new(&doc, None);
+    let background = eval.bar_document(root, "background").unwrap();
+    assert_eq!(background.item(background.root()).unwrap().type_name, "Rectangle");
+    let content = eval.bar_document(root, "contentItem").unwrap();
+    let label = content.root();
+    assert_eq!(
+        scene::Evaluator::new(&content, None).text(label, "text").as_deref(),
+        Some("Go")
+    );
+    assert_eq!(eval.number(root, "implicitWidth"), Some(120.));
+    assert!(eval.number(root, "implicitHeight").unwrap() > 40.);
+}

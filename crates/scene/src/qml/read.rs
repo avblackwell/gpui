@@ -1048,15 +1048,17 @@ fn draft<'a>(
                     column: member.column,
                 }));
             }
-            // A window's or page's `header: ToolBar { ... }` and the like are kept as text
-            // and drawn on the canvas in the bars they stand for.
+            // A window's or page's `header: ToolBar { ... }` and the like, and a control's
+            // `background: Rectangle { ... }` and `contentItem: ...`, are kept as text and
+            // drawn on the canvas where they go.
             MemberKind::Property {
-                name: name @ ("header" | "footer" | "menuBar"),
+                name: name @ ("header" | "footer" | "menuBar" | "background" | "contentItem"),
                 value: Value::Object(_),
-            } if matches!(
-                draft.type_name.rsplit('.').next(),
-                Some("ApplicationWindow" | "Page")
-            ) =>
+            } if matches!(*name, "background" | "contentItem")
+                || matches!(
+                    draft.type_name.rsplit('.').next(),
+                    Some("ApplicationWindow" | "Page")
+                ) =>
             {
                 let source = member
                     .text

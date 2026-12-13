@@ -358,7 +358,10 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   hand-written app) opens with its content drawn on the window's `color`. An
   `ApplicationWindow`'s `menuBar` and `header`, and a `Page`'s `header`, are drawn across
   the top and their `footer` across the bottom, with the content filling the space between.
-  The bars are written back as they were and are edited in the code view.
+  The bars are written back as they were and are edited in the code view. So are a
+  control's own `background: Rectangle { ... }` and `contentItem: Text { ... }`, which are
+  drawn in place of the style's look (the background across the control, the content item
+  inside its paddings) and size templates that read `implicitBackgroundWidth` and the like.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.
