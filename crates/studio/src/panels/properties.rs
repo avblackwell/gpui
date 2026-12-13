@@ -223,7 +223,13 @@ impl Properties {
         let mut values = ids.iter().map(|id| doc.resolve(*id, prop));
         let first = values.next().flatten();
         if values.all(|value| value == first) {
-            first.map(|value| value.display()).unwrap_or_default()
+            first
+                .map(|value| match translated_key(&value) {
+                    // Text marked for translation shows as the text itself.
+                    Some(key) => key,
+                    None => value.display(),
+                })
+                .unwrap_or_default()
         } else {
             String::new()
         }
@@ -449,18 +455,11 @@ impl Properties {
         if ids.len() > 1 && text.trim().is_empty() {
             return;
         }
-        // A bound property keeps taking expressions: text that is not a plain value
-        // becomes its new binding.
-        let bound = ids.iter().all(|id| {
-            matches!(
-                self.document.read(cx).resolve(*id, prop),
-                Some(PropValue::Binding(_))
-            )
-        });
-        let parsed = spec.kind.parse(text).or_else(|| {
-            (bound && !text.trim().is_empty())
-                .then(|| PropValue::Binding(scene::Expr::new(text.trim())))
-        });
+        let current: Vec<_> = ids
+            .iter()
+            .map(|id| self.document.read(cx).resolve(*id, prop))
+            .collect();
+        let parsed = parse_entry(spec, text, &current, crate::translations::auto_wrap());
         self.document.update(cx, |doc, cx| match parsed {
             Some(value) if ids.len() == 1 => {
                 let _ = doc.set_prop(ids[0], prop, Some(value), cx);
@@ -2620,6 +2619,54 @@ fn enum_label(value: &str) -> String {
         .replace("Easing.", "")
 }
 
+/// The value typed `text` sets on a property whose values are now `current`, one per
+/// item. A bound property keeps taking expressions: text that is not a plain value becomes
+/// its new binding. Text shown to people is saved as `qsTr("...")` when `wrap_qstr` asks
+/// for it or the text is already marked for translation.
+fn parse_entry(
+    spec: &PropSpec,
+    text: &str,
+    current: &[Option<PropValue>],
+    wrap_qstr: bool,
+) -> Option<PropValue> {
+    let is_string = spec.kind == scene::PropKind::String;
+    let typed_qstr = text.trim_start().starts_with("qsTr");
+    let marked = !current.is_empty()
+        && current
+            .iter()
+            .all(|value| value.as_ref().and_then(translated_key).is_some());
+    if is_string && typed_qstr {
+        return Some(PropValue::Binding(scene::Expr::new(text.trim())));
+    }
+    if is_string
+        && crate::translations::is_display_text(spec.name)
+        && !text.is_empty()
+        && (wrap_qstr || marked)
+    {
+        return Some(PropValue::Binding(scene::Expr::new(
+            crate::translations::wrap(text),
+        )));
+    }
+    let bound = current
+        .iter()
+        .all(|value| matches!(value, Some(PropValue::Binding(_))));
+    spec.kind.parse(text).or_else(|| {
+        (bound && !text.trim().is_empty())
+            .then(|| PropValue::Binding(scene::Expr::new(text.trim())))
+    })
+}
+
+/// The text of a value marked for translation with `qsTr("...")`.
+fn translated_key(value: &PropValue) -> Option<String> {
+    match value {
+        PropValue::Binding(expr) => match crate::translations::parse_translatable(&expr.source) {
+            Some((key, false)) => Some(key),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2629,6 +2676,49 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn typed_text_is_marked_for_translation() {
+        let registry = scene::TypeRegistry::builtin();
+        let text = registry.get("Text").unwrap().prop("text").unwrap();
+        let width = registry.get("Text").unwrap().prop("width").unwrap();
+        let plain = [Some(PropValue::String("Old".into()))];
+        let qstr = |s: &str| PropValue::Binding(scene::Expr::new(s));
+        // With the preference on, typed text is wrapped.
+        assert_eq!(
+            parse_entry(text, "Say \"hi\"", &plain, true),
+            Some(qstr(r#"qsTr("Say \"hi\"")"#))
+        );
+        // Off, it stays plain, unless the text was already marked.
+        assert_eq!(
+            parse_entry(text, "Hi", &plain, false),
+            Some(PropValue::String("Hi".into()))
+        );
+        let marked = [Some(qstr(r#"qsTr("Old")"#))];
+        assert_eq!(
+            parse_entry(text, "New", &marked, false),
+            Some(qstr(r#"qsTr("New")"#))
+        );
+        // Typed qsTr() is kept as written; empty text is cleared to a plain string.
+        assert_eq!(
+            parse_entry(text, "qsTrId(\"greeting\")", &plain, false),
+            Some(qstr(r#"qsTrId("greeting")"#))
+        );
+        assert_eq!(
+            parse_entry(text, "", &marked, true),
+            Some(PropValue::String(String::new()))
+        );
+        // Numbers are never wrapped, and the field shows a marked text as the text.
+        assert_eq!(
+            parse_entry(width, "12", &[None], true),
+            Some(PropValue::Number(12.))
+        );
+        assert_eq!(
+            translated_key(&marked[0].clone().unwrap()).as_deref(),
+            Some("Old")
+        );
+        assert_eq!(translated_key(&qstr(r#"qsTrId("x")"#)), None);
+    }
 
     #[test]
     fn effect_values_parse_and_show() {

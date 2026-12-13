@@ -107,6 +107,25 @@ pub fn parse_translatable(source: &str) -> Option<(String, bool)> {
     (tail.starts_with(')') || tail.starts_with(',')).then_some((key, by_id))
 }
 
+thread_local! {
+    // Per thread: the UI runs on one, and each test has its own.
+    static AUTO_WRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether text typed into text properties is saved wrapped in `qsTr()`.
+pub fn auto_wrap() -> bool {
+    AUTO_WRAP.with(std::cell::Cell::get)
+}
+
+pub fn set_auto_wrap(on: bool) {
+    AUTO_WRAP.with(|cell| cell.set(on));
+}
+
+/// Properties whose text is shown to people, so it is worth translating.
+pub fn is_display_text(prop: &str) -> bool {
+    matches!(prop, "text" | "title" | "placeholderText" | "label")
+}
+
 /// `text` wrapped for translation: `qsTr("text")`.
 pub fn wrap(text: &str) -> String {
     format!(
@@ -308,9 +327,12 @@ impl Translations {
                 let result = if missing {
                     TestResult::Missing
                 } else {
-                    let is_text = doc
-                        .item(t.item)
-                        .is_some_and(|item| matches!(item.type_name.as_str(), "Text" | "Label"));
+                    let is_text = doc.item(t.item).is_some_and(|item| {
+                        matches!(
+                            item.type_name.as_str(),
+                            "Text" | "Label" | "TextEdit" | "TextInput"
+                        )
+                    });
                     let width = eval.geometry(t.item).size.x;
                     let font = eval.font(t.item);
                     let exceeds = is_text

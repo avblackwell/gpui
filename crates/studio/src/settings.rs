@@ -29,6 +29,9 @@ pub struct Settings {
     pub show_menu_bar: bool,
     /// Whether a start without a file shows the Welcome page.
     pub show_welcome: bool,
+    /// Whether text typed into a text property is saved as `qsTr("...")`, ready for
+    /// translation, like Qt Design Studio's "Wrap text in qsTr()" option.
+    pub wrap_qstr: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             snap_spacing: crate::snap::DEFAULT_GAP,
             show_menu_bar: true,
             show_welcome: true,
+            wrap_qstr: true,
         }
     }
 }
@@ -92,6 +96,7 @@ impl Settings {
     pub fn apply_globally(&self) {
         crate::theme::set_light(self.theme == Theme::Light);
         crate::snap::set_gaps(self.snap_padding, self.snap_spacing);
+        crate::translations::set_auto_wrap(self.wrap_qstr);
     }
 }
 
@@ -120,6 +125,7 @@ mod tests {
         assert_eq!(read.theme, Theme::Light);
         assert_eq!(read.ui_scale, 2.);
         assert!(read.show_welcome);
+        assert!(read.wrap_qstr);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

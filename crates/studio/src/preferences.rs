@@ -200,6 +200,17 @@ impl Render for Preferences {
                 |s, v| s.snap_spacing = v,
                 cx,
             ))
+            .child(Self::section("Text"))
+            .child(
+                self.check(
+                    "pref-qstr",
+                    "Wrap new text in qsTr() for translation",
+                    s.wrap_qstr,
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.update(cx, |s| s.wrap_qstr = !s.wrap_qstr)),
+                ),
+            )
             .child(Self::section("Startup"))
             .child(
                 self.check("pref-menu-bar", "Show the menu bar", s.show_menu_bar)

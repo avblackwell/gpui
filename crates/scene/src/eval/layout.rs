@@ -224,10 +224,7 @@ impl Evaluator<'_> {
         .or_else(|| self.num(id, "font.pixelSize"))
         .unwrap_or(14.)
         .max(1.);
-        let weight_bold = matches!(
-            self.raw(id, "font.weight"),
-            Value::Enum(ref w) if matches!(w.as_str(), "Bold" | "DemiBold" | "ExtraBold" | "Black")
-        );
+        let weight_bold = self.font_weight(id) >= 600;
         Font {
             family: self
                 .raw(id, "font.family")
@@ -237,6 +234,57 @@ impl Evaluator<'_> {
             bold: self.raw(id, "font.bold").truthy() || weight_bold,
             italic: self.raw(id, "font.italic").truthy(),
         }
+    }
+
+    /// A text item's `font.weight` as a CSS weight, 400 when it sets none.
+    pub fn font_weight(&self, id: ItemId) -> u16 {
+        let name = match self.raw(id, "font.weight") {
+            Value::Enum(name) | Value::String(name) => name,
+            Value::Number(n) => return (n as u16).clamp(1, 1000),
+            _ => return 400,
+        };
+        match name.strip_prefix("Font.").unwrap_or(&name) {
+            "Thin" => 100,
+            "ExtraLight" => 200,
+            "Light" => 300,
+            "Medium" => 500,
+            "DemiBold" => 600,
+            "Bold" => 700,
+            "ExtraBold" => 800,
+            "Black" => 900,
+            _ => 400,
+        }
+    }
+
+    /// The text a text item shows: its `text` with any markup taken out, and the styled
+    /// ranges, by its `textFormat`. TextInput and TextEdit default to plain text.
+    pub fn display_text(&self, id: ItemId) -> crate::rich_text::Styled {
+        let text = self.raw(id, "text").as_text().unwrap_or_default();
+        let type_name = self.doc.item(id).map(|item| item.type_name.as_str());
+        if type_name == Some("TextInput") {
+            let echo = self.enum_name(id, "echoMode").unwrap_or_default();
+            let text = match echo.rsplit('.').next().unwrap_or_default() {
+                "Password" | "PasswordEchoOnEdit" => "\u{25cf}".repeat(text.chars().count()),
+                "NoEcho" => String::new(),
+                _ => text,
+            };
+            return crate::rich_text::Styled {
+                text,
+                spans: Vec::new(),
+            };
+        }
+        let format = self.enum_name(id, "textFormat").unwrap_or_else(|| {
+            match type_name {
+                Some("Text" | "Label") => "AutoText",
+                _ => "PlainText",
+            }
+            .into()
+        });
+        let format = format.rsplit('.').next().unwrap_or_default();
+        crate::rich_text::styled(&text, format).unwrap_or(crate::rich_text::Styled {
+            text,
+            spans: Vec::new(),
+        })
     }
 
     /// Whether a Text item wraps its lines.
@@ -253,9 +301,9 @@ impl Evaluator<'_> {
         };
         let declared_or_default = |prop: &str| self.num(id, prop).unwrap_or(0.);
         match item.type_name.as_str() {
-            "Text" | "Label" => {
+            "Text" | "Label" | "TextEdit" | "TextInput" => {
                 let font = self.font(id);
-                let text = self.raw(id, "text").as_text().unwrap_or_default();
+                let text = self.display_text(id).text;
                 let wrap = width.filter(|_| self.wraps(id));
                 let size = self.measure.measure(&text, &font, wrap);
                 Vec2 {
