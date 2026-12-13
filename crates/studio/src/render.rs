@@ -677,7 +677,9 @@ impl SceneRenderer<'_> {
         if DEPTH.with(Cell::get) >= 8 {
             return None;
         }
-        let file = component_document(self.base_dir.as_deref()?, info.name)?;
+        let mut file = component_document(self.base_dir.as_deref()?, info.name)?;
+        // The component sees the same singletons and data as the file it is used in.
+        file.set_globals(doc.globals().clone());
         let root = file.root();
         let mut passed = vec![
             ("x", scene::PropValue::Number(0.)),
@@ -899,6 +901,10 @@ impl SceneRenderer<'_> {
                             .unwrap_or(Rgba::rgb(0x000000)),
                     ))
                 })
+            }
+            // A window's content is drawn on its color.
+            "Window" | "ApplicationWindow" => {
+                base.bg(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0xffffff))))
             }
             name if scene::studio_shapes::is_shape(name) => {
                 match crate::shape_paint::shape_paint(eval, id, size) {

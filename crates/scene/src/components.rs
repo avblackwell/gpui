@@ -201,13 +201,15 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
         .collect();
     pending.sort();
     pending.dedup_by(|a, b| a.0 == b.0);
+    let globals = project_singletons(dir);
     // Each pass reads the files whose root type is now known.
     loop {
         let shared = Arc::new(types.clone());
         let before = pending.len();
         pending.retain(|(name, text)| {
             match SceneDocument::from_qml_with_types(text, shared.clone()) {
-                Ok(loaded) => {
+                Ok(mut loaded) => {
+                    loaded.document.set_globals(globals.clone());
                     types.register(component_type(name, &loaded.document));
                     false
                 }
@@ -234,6 +236,43 @@ pub fn project_root(dir: &Path) -> PathBuf {
         })
         .unwrap_or(dir)
         .to_path_buf()
+}
+
+/// The values of the singletons the project's modules list, such as `Constants.width`,
+/// so a component sized by them has its size. Read without running any code.
+pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, PropValue>> {
+    let root = project_root(dir);
+    let mut out = std::collections::HashMap::new();
+    let mut stack = vec![(root, 0)];
+    while let Some((folder, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
+                    stack.push((path, depth + 1));
+                }
+            } else if name == "qmldir" {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                for (singleton, file) in crate::placeholder::qmldir_singletons(&text) {
+                    let Some(data) = std::fs::read_to_string(folder.join(file))
+                        .ok()
+                        .and_then(|t| crate::placeholder::read_object_file(&t))
+                    else {
+                        continue;
+                    };
+                    for (prop, value) in data.values {
+                        out.insert(format!("{singleton}.{prop}"), value);
+                    }
+                }
+            }
+        }
+    }
+    Arc::new(out)
 }
 
 /// The component types a `qmldir` lists, as `(Name, File.qml)`: lines like
@@ -345,12 +384,14 @@ pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
         .collect();
     pending.sort();
     pending.dedup_by(|a, b| a.0 == b.0);
+    let globals = project_singletons(dir);
     loop {
         let shared = Arc::new(types.clone());
         let before = pending.len();
         pending.retain(|(name, text)| {
             match SceneDocument::from_qml_with_types(text, shared.clone()) {
-                Ok(loaded) => {
+                Ok(mut loaded) => {
+                    loaded.document.set_globals(globals.clone());
                     types.register(component_type(name, &loaded.document));
                     false
                 }

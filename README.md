@@ -338,8 +338,12 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 - New, Open and closing the window ask to save unsaved changes first.
 - Saving keeps the undo history; opening a file starts a fresh one. Files are written to a
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
-- Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of another
-  type (such as `Window`) shows why in the status bar and leaves the current scene alone.
+- A file whose root is a `Window` or `ApplicationWindow` (a project's `App.qml`, or a
+  hand-written app) opens with its content drawn on the window's `color`. An
+  `ApplicationWindow`'s `header`, `footer` and `menuBar` are kept as text and not drawn.
+- Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
+  type the editor does not know shows why in the status bar and leaves the current scene
+  alone.
   States and transitions the editor cannot edit yet (such as `AnchorChanges` or a
   `ScriptAction`) open as text, with a note in the status bar. So does a default `state`
   set by a binding, which then cannot be changed from the States view.
