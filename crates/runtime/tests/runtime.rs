@@ -645,3 +645,93 @@ Rectangle {
     assert_eq!(rt.value(doc.root(), "state"), Value::String("done".into()));
     quiet(&mut rt);
 }
+
+#[test]
+fn list_models_change_from_code() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 200
+    height: 200
+    property string first: fruits.count > 0 ? fruits.get(0).name : ""
+
+    ListModel {
+        id: fruits
+        ListElement { name: "Apple"; cost: 2 }
+        ListElement { name: "Pear"; cost: 3 }
+    }
+
+    ListView {
+        id: list
+        width: 200
+        height: 200
+        model: fruits
+        delegate: Text { text: name }
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        onClicked: {
+            fruits.append({ name: "Plum", cost: 4 })
+            fruits.remove(0)
+            fruits.setProperty(0, "name", "Quince")
+        }
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (root, fruits, area) = (doc.root(), id(&doc, "fruits"), id(&doc, "area"));
+    assert_eq!(rt.value(root, "first"), Value::String("Apple".into()));
+    rt.emit(area, "clicked", &[json!({})]);
+    quiet(&mut rt);
+    assert_eq!(rt.value(root, "first"), Value::String("Quince".into()));
+    assert_eq!(rt.value(fruits, "count"), Value::Number(2.));
+    let lists = rt.lists();
+    let (_, elements) = lists.iter().find(|(id, _)| *id == fruits).unwrap();
+    let names: Vec<_> = elements
+        .iter()
+        .map(|e| e.iter().find(|(r, _)| r == "name").unwrap().1.clone())
+        .collect();
+    assert_eq!(names, ["\"Quince\"", "\"Plum\""]);
+}
+
+#[test]
+fn grouped_handlers_and_accepted_keys() {
+    let doc = load(
+        r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 200
+    height: 200
+    property int moves: 0
+
+    RangeSlider {
+        id: range
+        first.onMoved: root.moves += 1
+    }
+
+    Item {
+        id: box
+        focus: true
+        Keys.onReturnPressed: root.moves += 10
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (root, range) = (doc.root(), id(&doc, "range"));
+    assert!(rt.handles(range, "first.moved"));
+    rt.emit(range, "first.moved", &[]);
+    assert!(rt.key("Key_Return", "\r", 0, true));
+    assert!(!rt.key("Key_A", "a", 0, true));
+    quiet(&mut rt);
+    assert_eq!(rt.value(root, "moves"), Value::Number(11.));
+}

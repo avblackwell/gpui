@@ -162,7 +162,15 @@ The window shows a sample scene from the shared document model:
   `finished`); `NumberAnimation on x { ... }` runs from the start; `Behavior on x`
   animates each change code makes; and a timeline plays its running animation, goes to
   its finished state, does what each state asks of it, or follows a bound
-  `currentFrame`. Not yet run: typing into text fields.
+  `currentFrame`. Controls work too: sliders, range sliders and dials follow the
+  pointer (with `stepSize` and `snapMode`, signalling `moved`); spin boxes step from
+  their ends; checkable buttons toggle, while radio buttons and tabs check themselves
+  and uncheck their siblings, and a tab sets its bar's `currentIndex`; a ComboBox opens
+  its list and picks (`activated`); a Tumbler turns with the wheel or a click; and text
+  fields and areas take focus and typing, with a cursor, Backspace, Delete, the arrows,
+  Home and End, and `accepted` on Return. `ListModel` changes from code (`append`,
+  `insert`, `remove`, `set`, `setProperty`, `move`, `clear`) show in the views that use
+  it. Not yet run: Popups, Dialogs, Menus and Drawers opening, and text selection.
 - **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
   restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
   the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written

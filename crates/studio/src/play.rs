@@ -15,10 +15,33 @@ use crate::render::ItemBox;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     MouseArea,
-    /// A Qt Quick Controls button, which toggles `checked` when it is checkable.
+    /// A Qt Quick Controls button, which toggles `checked` when it is checkable. An
+    /// exclusive one (a radio button, a tab) is checked by a click and unchecks its
+    /// siblings.
     Button {
         checkable: bool,
+        exclusive: bool,
     },
+    /// A control whose value follows the pointer while it is down.
+    Slider(Slide),
+    /// A SpinBox, stepped by its − and + ends.
+    SpinBox,
+    /// A ComboBox, which opens a list to pick from.
+    ComboBox,
+    /// A Tumbler, turned by the wheel or by a click on a row.
+    Tumbler,
+    /// A text field or area, which takes focus and typing.
+    Text {
+        multiline: bool,
+    },
+}
+
+/// The controls a drag sets the value of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slide {
+    Slider,
+    Range,
+    Dial,
 }
 
 /// The design running in the 2D view.
@@ -26,12 +49,22 @@ pub struct Play {
     pub runtime: Runtime,
     /// The file as it was when play started, to start again when it changes.
     qml: String,
-    /// The item the pointer went down on, and how it takes the click.
+    /// The item the pointer went down on, how it takes the click, and its size then.
     pressed: Option<(ItemId, Target)>,
-    /// What the pointer is over: hover-enabled MouseAreas and buttons.
+    pressed_size: (f64, f64),
+    /// Which end of a SpinBox (`-1` or `1`) or handle of a RangeSlider (`0` first, `1`
+    /// second) the press is on.
+    part: i8,
+    /// What the pointer is over: hover-enabled MouseAreas and controls.
     hovered: Vec<(ItemId, Target)>,
     /// A MouseArea's `drag.target` being dragged.
     drag: Option<Drag>,
+    /// The ComboBox whose list is open.
+    open_combo: Option<ItemId>,
+    /// Where the text cursor is in the focused text field, in characters.
+    cursor: Option<(ItemId, usize)>,
+    /// Wheel movement not yet turned into a Tumbler step.
+    wheel_rest: f64,
 }
 
 /// A press on a MouseArea with a `drag.target`, which moves that item.
@@ -48,16 +81,63 @@ struct Drag {
 /// Pixels the pointer moves before a press on a MouseArea with a drag target drags.
 const DRAG_THRESHOLD: f64 = 4.;
 
-/// The buttons of Qt Quick Controls, and whether each is checkable unless it says.
-fn button(type_name: &str) -> Option<bool> {
-    let short = type_name.rsplit('.').next().unwrap_or(type_name);
-    Some(match short {
+/// Pixels of wheel movement that turn a Tumbler by one row.
+const WHEEL_STEP: f64 = 40.;
+
+fn short(type_name: &str) -> &str {
+    type_name.rsplit('.').next().unwrap_or(type_name)
+}
+
+/// The buttons of Qt Quick Controls: whether each is checkable unless it says, and
+/// whether it is exclusive among its siblings.
+fn button(type_name: &str) -> Option<(bool, bool)> {
+    Some(match short(type_name) {
         "Button" | "RoundButton" | "ToolButton" | "DelayButton" | "ItemDelegate"
-        | "SwipeDelegate" | "MenuItem" | "AbstractButton" => false,
-        "CheckBox" | "RadioButton" | "Switch" | "TabButton" | "CheckDelegate" | "RadioDelegate"
-        | "SwitchDelegate" => true,
+        | "SwipeDelegate" | "MenuItem" | "AbstractButton" => (false, false),
+        "CheckBox" | "Switch" | "CheckDelegate" | "SwitchDelegate" => (true, false),
+        "RadioButton" | "TabButton" | "RadioDelegate" => (true, true),
         _ => return None,
     })
+}
+
+/// How an item of `type_name` takes the pointer, before its own properties say more.
+fn kind(type_name: &str) -> Option<Target> {
+    Some(match short(type_name) {
+        "MouseArea" => Target::MouseArea,
+        "Slider" => Target::Slider(Slide::Slider),
+        "RangeSlider" => Target::Slider(Slide::Range),
+        "Dial" => Target::Slider(Slide::Dial),
+        "SpinBox" => Target::SpinBox,
+        "ComboBox" => Target::ComboBox,
+        "Tumbler" => Target::Tumbler,
+        "TextField" | "TextInput" => Target::Text { multiline: false },
+        "TextArea" | "TextEdit" => Target::Text { multiline: true },
+        other => {
+            let (checkable, exclusive) = button(other)?;
+            Target::Button {
+                checkable,
+                exclusive,
+            }
+        }
+    })
+}
+
+/// The entries a ComboBox or Tumbler shows: an array's items, or `0..n` for a number.
+pub fn entries(model: &Value) -> Vec<String> {
+    match model {
+        Value::Array(items) => items.iter().map(Value::to_text).collect(),
+        Value::Number(n) => (0..n.max(0.) as usize).map(|i| i.to_string()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The rows of an open ComboBox list under the box at `x, y` of size `w, h`, one row per
+/// entry, as `(x, y, w, h)` in scene units.
+pub fn combo_rows(rect: (f64, f64, f64, f64), count: usize) -> Vec<(f64, f64, f64, f64)> {
+    let (x, y, w, h) = rect;
+    (0..count)
+        .map(|i| (x, y + h + i as f64 * h, w, h))
+        .collect()
 }
 
 impl Play {
@@ -66,8 +146,13 @@ impl Play {
             runtime: Runtime::new(doc, dir),
             qml: doc.to_qml(),
             pressed: None,
+            pressed_size: (0., 0.),
+            part: 0,
             hovered: Vec::new(),
             drag: None,
+            open_combo: None,
+            cursor: None,
+            wheel_rest: 0.,
         }
     }
 
@@ -80,6 +165,9 @@ impl Play {
     pub fn apply<'a>(&self, mut eval: Evaluator<'a>) -> Evaluator<'a> {
         for (id, prop, value) in self.runtime.overrides() {
             eval = eval.with_override(id, &prop, value);
+        }
+        for (id, elements) in self.runtime.lists() {
+            eval = eval.with_list(id, elements);
         }
         eval
     }
@@ -97,18 +185,87 @@ impl Play {
             .filter(|b| b.contains(point))
             .find_map(|b| {
                 let item = doc.item(b.id)?;
-                let target = if item.type_name.rsplit('.').next() == Some("MouseArea") {
-                    Target::MouseArea
-                } else {
-                    let checkable = button(&item.type_name)?;
-                    let given = self.runtime.value(b.id, "checkable");
+                let target = match kind(&item.type_name)? {
                     Target::Button {
-                        checkable: checkable || given == Value::Bool(true),
+                        checkable,
+                        exclusive,
+                    } => {
+                        let given = self.runtime.value(b.id, "checkable");
+                        Target::Button {
+                            checkable: checkable || given == Value::Bool(true),
+                            exclusive: exclusive
+                                && self.runtime.value(b.id, "autoExclusive") != Value::Bool(false),
+                        }
                     }
+                    other => other,
                 };
                 (self.runtime.value(b.id, "enabled") != Value::Bool(false))
                     .then_some((b.id, target))
             })
+    }
+
+    fn number(&self, id: ItemId, prop: &str, fallback: f64) -> f64 {
+        self.runtime.value(id, prop).as_number().unwrap_or(fallback)
+    }
+
+    /// The value a slider's or dial's pointer at `local` means, from 0 to 1.
+    fn fraction_at(&self, id: ItemId, slide: Slide, local: (f64, f64)) -> f64 {
+        let (w, h) = self.pressed_size;
+        if slide == Slide::Dial {
+            // Dials turn from -140° to 140° around 12 o'clock.
+            let (dx, dy) = (local.0 - w / 2., local.1 - h / 2.);
+            let angle = dx.atan2(-dy).to_degrees();
+            return ((angle + 140.) / 280.).clamp(0., 1.);
+        }
+        let vertical = self
+            .runtime
+            .value(id, "orientation")
+            .to_text()
+            .ends_with("Vertical");
+        let hs = crate::controls_paint::palette(crate::controls_paint::current()).handle_size;
+        let (pos, len) = if vertical { (local.1, h) } else { (local.0, w) };
+        let t = ((pos - hs / 2.) / (len - hs).max(1.)).clamp(0., 1.);
+        if vertical {
+            1. - t
+        } else {
+            t
+        }
+    }
+
+    /// The value of `id` at fraction `t`, snapped to its `stepSize` when it says so.
+    fn value_at(&self, id: ItemId, t: f64, releasing: bool) -> f64 {
+        let (from, to) = (self.number(id, "from", 0.), self.number(id, "to", 1.));
+        let mut value = from + t * (to - from);
+        let step = self.number(id, "stepSize", 0.);
+        let snap = self.runtime.value(id, "snapMode").to_text();
+        if step > 0.
+            && (snap.ends_with("SnapAlways") || releasing && snap.ends_with("SnapOnRelease"))
+        {
+            value = from + ((value - from) / step).round() * step;
+            value = value.clamp(from.min(to), from.max(to));
+        }
+        value
+    }
+
+    /// The pointer moved a slider's or dial's value to where it is, at `local`.
+    fn slide(&mut self, id: ItemId, slide: Slide, local: (f64, f64), releasing: bool) {
+        let t = self.fraction_at(id, slide, local);
+        let value = self.value_at(id, t, releasing);
+        let (prop, signal) = match (slide, self.part) {
+            (Slide::Range, 0) => ("first.value", "first.moved"),
+            (Slide::Range, _) => ("second.value", "second.moved"),
+            _ => ("value", "moved"),
+        };
+        // A range's handles do not pass each other.
+        let value = match (slide, self.part) {
+            (Slide::Range, 0) => value.min(self.number(id, "second.value", 1.)),
+            (Slide::Range, _) => value.max(self.number(id, "first.value", 0.)),
+            _ => value,
+        };
+        if self.runtime.value(id, prop).as_number() != Some(value) {
+            self.runtime.input(id, prop, json!(value));
+            self.runtime.emit(id, signal, &[]);
+        }
     }
 
     fn mouse(local: (f64, f64)) -> serde_json::Value {
@@ -125,9 +282,17 @@ impl Play {
     }
 
     /// The pointer went down on `id` at `local`, in its own coordinates, `point` in the
-    /// scene's.
-    pub fn press(&mut self, id: ItemId, target: Target, local: (f64, f64), point: (f64, f64)) {
+    /// scene's, on an item of `size`.
+    pub fn press(
+        &mut self,
+        id: ItemId,
+        target: Target,
+        local: (f64, f64),
+        size: (f64, f64),
+        point: (f64, f64),
+    ) {
         self.pressed = Some((id, target));
+        self.pressed_size = size;
         self.drag = None;
         if target == Target::MouseArea {
             if let Value::Item(dragged) = self.runtime.value(id, "drag.target") {
@@ -151,16 +316,65 @@ impl Play {
                 self.runtime.input(id, "containsPress", json!(true));
                 self.runtime.emit(id, "pressed", &[Self::mouse(local)]);
             }
-            Target::Button { .. } => {
+            Target::Button { .. } | Target::ComboBox => {
                 self.runtime.input(id, "pressed", json!(true));
                 self.runtime.input(id, "down", json!(true));
                 self.runtime.emit(id, "pressed", &[]);
+            }
+            Target::Slider(slide) => {
+                self.part = 0;
+                if slide == Slide::Range {
+                    // The handle nearer the pointer moves.
+                    let t = self.fraction_at(id, slide, local);
+                    let fraction = |prop: &str, fallback: f64| {
+                        let (from, to) = (self.number(id, "from", 0.), self.number(id, "to", 1.));
+                        let v = self.number(id, prop, fallback);
+                        if (to - from).abs() < f64::EPSILON {
+                            0.
+                        } else {
+                            (v - from) / (to - from)
+                        }
+                    };
+                    let (a, b) = (fraction("first.value", 0.), fraction("second.value", 1.));
+                    self.part = i8::from((t - b).abs() < (t - a).abs() || t > b);
+                    let handle = if self.part == 0 { "first" } else { "second" };
+                    self.runtime
+                        .input(id, &format!("{handle}.pressed"), json!(true));
+                } else {
+                    self.runtime.input(id, "pressed", json!(true));
+                }
+                self.slide(id, slide, local, false);
+            }
+            Target::SpinBox => {
+                let b = size.1.min(size.0 / 3.);
+                self.part = if local.0 < b {
+                    -1
+                } else if local.0 > size.0 - b {
+                    1
+                } else {
+                    0
+                };
+                if self.part != 0 {
+                    let end = if self.part < 0 { "down" } else { "up" };
+                    self.runtime
+                        .input(id, &format!("{end}.pressed"), json!(true));
+                }
+            }
+            Target::Tumbler => {}
+            Target::Text { .. } => {
+                if self.runtime.value(id, "activeFocus") != Value::Bool(true) {
+                    self.runtime.focus(id);
+                }
+                let length = self.runtime.value(id, "text").to_text().chars().count();
+                self.cursor = Some((id, length));
+                self.runtime.input(id, "cursorPosition", json!(length));
+                self.runtime.emit(id, "pressed", &[Self::mouse(local)]);
             }
         }
     }
 
     /// The pointer came up, over the pressed item (`inside`) or not.
-    pub fn release(&mut self, inside: bool, local: (f64, f64)) {
+    pub fn release(&mut self, doc: &SceneDocument, inside: bool, local: (f64, f64)) {
         let Some((id, target)) = self.pressed.take() else {
             return;
         };
@@ -178,20 +392,159 @@ impl Play {
                     self.runtime.emit(id, "clicked", &[Self::mouse(local)]);
                 }
             }
-            Target::Button { checkable } => {
+            Target::Button {
+                checkable,
+                exclusive,
+            } => {
                 self.runtime.input(id, "pressed", json!(false));
                 self.runtime.input(id, "down", json!(false));
                 self.runtime.emit(id, "released", &[]);
                 if inside {
-                    if checkable {
-                        let checked = self.runtime.value(id, "checked") == Value::Bool(true);
-                        self.runtime.input(id, "checked", json!(!checked));
-                        self.runtime.emit(id, "toggled", &[]);
+                    self.click_button(doc, id, checkable, exclusive);
+                }
+            }
+            Target::ComboBox => {
+                self.runtime.input(id, "pressed", json!(false));
+                self.runtime.input(id, "down", json!(false));
+                self.runtime.emit(id, "released", &[]);
+                if inside {
+                    self.open_combo = Some(id);
+                    self.runtime.input(id, "popup.visible", json!(true));
+                }
+            }
+            Target::Slider(slide) => {
+                self.slide(id, slide, local, true);
+                if slide == Slide::Range {
+                    let handle = if self.part == 0 { "first" } else { "second" };
+                    self.runtime
+                        .input(id, &format!("{handle}.pressed"), json!(false));
+                } else {
+                    self.runtime.input(id, "pressed", json!(false));
+                }
+            }
+            Target::SpinBox => {
+                if self.part != 0 {
+                    let end = if self.part < 0 { "down" } else { "up" };
+                    self.runtime
+                        .input(id, &format!("{end}.pressed"), json!(false));
+                    if inside {
+                        self.step_spin_box(id, self.part);
                     }
-                    self.runtime.emit(id, "clicked", &[]);
+                }
+            }
+            Target::Tumbler => {
+                if inside {
+                    let count = entries(&self.runtime.value(id, "model")).len();
+                    let shown = self.number(id, "visibleItemCount", 5.).max(1.) as usize;
+                    let row = self.pressed_size.1 / shown as f64;
+                    let offset = (local.1 / row).floor() as isize - shown as isize / 2;
+                    self.turn_tumbler(id, count, offset);
+                }
+            }
+            Target::Text { .. } => {
+                self.runtime.emit(id, "released", &[Self::mouse(local)]);
+            }
+        }
+    }
+
+    /// A click on a button: it toggles when checkable (an exclusive one only checks, and
+    /// unchecks its siblings), a tab makes its bar's `currentIndex` point at it, and it
+    /// signals.
+    fn click_button(&mut self, doc: &SceneDocument, id: ItemId, checkable: bool, exclusive: bool) {
+        if checkable {
+            let checked = self.runtime.value(id, "checked") == Value::Bool(true);
+            if !(exclusive && checked) {
+                self.runtime.input(id, "checked", json!(!checked));
+                self.runtime.emit(id, "toggled", &[]);
+            }
+            let parent = doc.item(id).and_then(|item| item.parent);
+            let siblings = parent
+                .and_then(|p| doc.item(p))
+                .map(|p| p.children.clone())
+                .unwrap_or_default();
+            if exclusive {
+                let ty = doc.item(id).map(|i| short(&i.type_name).to_string());
+                for sibling in siblings.iter().copied().filter(|s| *s != id) {
+                    let same = doc.item(sibling).map(|i| short(&i.type_name).to_string()) == ty;
+                    if same && self.runtime.value(sibling, "checked") == Value::Bool(true) {
+                        self.runtime.input(sibling, "checked", json!(false));
+                        self.runtime.emit(sibling, "toggled", &[]);
+                    }
+                }
+            }
+            let in_bar = parent
+                .and_then(|p| doc.item(p))
+                .is_some_and(|p| short(&p.type_name) == "TabBar");
+            if let (true, Some(bar)) = (in_bar, parent) {
+                if let Some(index) = siblings.iter().position(|s| *s == id) {
+                    self.runtime.input(bar, "currentIndex", json!(index));
                 }
             }
         }
+        self.runtime.emit(id, "clicked", &[]);
+    }
+
+    /// Steps a SpinBox down (`-1`) or up (`1`) by its `stepSize`, within `from` and `to`,
+    /// wrapping round when it says so.
+    fn step_spin_box(&mut self, id: ItemId, direction: i8) {
+        let (from, to) = (self.number(id, "from", 0.), self.number(id, "to", 99.));
+        let (lo, hi) = (from.min(to), from.max(to));
+        let step = self.number(id, "stepSize", 1.);
+        let value = self.number(id, "value", 0.);
+        let mut next = value + f64::from(direction) * step;
+        if self.runtime.value(id, "wrap") == Value::Bool(true) {
+            if next > hi {
+                next = lo;
+            } else if next < lo {
+                next = hi;
+            }
+        }
+        let next = next.clamp(lo, hi);
+        if next != value {
+            self.runtime.input(id, "value", json!(next));
+            self.runtime.emit(id, "valueModified", &[]);
+        }
+    }
+
+    /// Turns a Tumbler by `offset` rows, round its `count` entries.
+    fn turn_tumbler(&mut self, id: ItemId, count: usize, offset: isize) {
+        if count == 0 || offset == 0 {
+            return;
+        }
+        let current = self.number(id, "currentIndex", 0.).max(0.) as isize;
+        let wrap = self.runtime.value(id, "wrap") != Value::Bool(false);
+        let next = if wrap {
+            (current + offset).rem_euclid(count as isize)
+        } else {
+            (current + offset).clamp(0, count as isize - 1)
+        };
+        if next != current {
+            self.runtime.input(id, "currentIndex", json!(next));
+        }
+    }
+
+    /// The ComboBox whose list is open, with its entries and current index.
+    pub fn open_combo(&self) -> Option<(ItemId, Vec<String>, i64)> {
+        let id = self.open_combo?;
+        let index = self.number(id, "currentIndex", -1.) as i64;
+        Some((id, entries(&self.runtime.value(id, "model")), index))
+    }
+
+    /// A press while a ComboBox's list is open: on a row it picks that entry, anywhere
+    /// else it closes the list. `row` is the row pressed, if any.
+    pub fn pick_combo(&mut self, row: Option<usize>) {
+        let Some(id) = self.open_combo.take() else {
+            return;
+        };
+        self.runtime.input(id, "popup.visible", json!(false));
+        let Some(row) = row else { return };
+        let list = entries(&self.runtime.value(id, "model"));
+        let Some(text) = list.get(row) else { return };
+        if self.number(id, "currentIndex", -1.) as i64 != row as i64 {
+            self.runtime.input(id, "currentIndex", json!(row));
+            self.runtime.input(id, "currentText", json!(text));
+        }
+        self.runtime.emit(id, "activated", &[json!(row)]);
     }
 
     /// Whether a MouseArea takes hover: only when its `hoverEnabled` is set. Buttons do
@@ -202,7 +555,7 @@ impl Play {
                 self.runtime.declared(id, "hoverEnabled")
                     && self.runtime.value(id, "hoverEnabled") == Value::Bool(true)
             }
-            Target::Button { .. } => true,
+            _ => true,
         }
     }
 
@@ -218,14 +571,7 @@ impl Play {
             .rev()
             .filter(|b| b.contains(point))
             .filter_map(|b| {
-                let item = doc.item(b.id)?;
-                let target = if item.type_name.rsplit('.').next() == Some("MouseArea") {
-                    Target::MouseArea
-                } else {
-                    Target::Button {
-                        checkable: button(&item.type_name)?,
-                    }
-                };
+                let target = kind(&doc.item(b.id)?.type_name)?;
                 (self.hovers(b.id, target)
                     && self.runtime.value(b.id, "enabled") != Value::Bool(false))
                 .then_some((b.id, target))
@@ -263,7 +609,7 @@ impl Play {
                     self.runtime.input(id, "containsMouse", json!(false));
                     self.runtime.emit(id, "exited", &[]);
                 }
-                Target::Button { .. } => self.runtime.input(id, "hovered", json!(false)),
+                _ => self.runtime.input(id, "hovered", json!(false)),
             }
         }
         for (id, target) in entered {
@@ -272,7 +618,7 @@ impl Play {
                     self.runtime.input(id, "containsMouse", json!(true));
                     self.runtime.emit(id, "entered", &[]);
                 }
-                Target::Button { .. } => self.runtime.input(id, "hovered", json!(true)),
+                _ => self.runtime.input(id, "hovered", json!(true)),
             }
         }
         // Areas under the pointer that hover, and a pressed one, hear the move.
@@ -292,6 +638,9 @@ impl Play {
             self.runtime.input(id, "mouseY", json!(local.1));
             self.runtime
                 .emit(id, "positionChanged", &[Self::mouse(local)]);
+        }
+        if let Some((id, Target::Slider(slide))) = self.pressed {
+            self.slide(id, slide, local_of(id), false);
         }
         if let (Some((area, _)), Some(drag)) = (self.pressed, self.drag.as_mut()) {
             let (dx, dy) = (point.0 - drag.from.0, point.1 - drag.from.1);
@@ -359,6 +708,15 @@ impl Play {
                 self.runtime.emit(b.id, "wheel", &[wheel]);
                 return true;
             }
+            if short == "Tumbler" {
+                self.wheel_rest += delta.1;
+                let steps = (self.wheel_rest / WHEEL_STEP).trunc();
+                self.wheel_rest -= steps * WHEEL_STEP;
+                let count = entries(&self.runtime.value(b.id, "model")).len();
+                // Turning the wheel down moves on to later entries.
+                self.turn_tumbler(b.id, count, -steps as isize);
+                return true;
+            }
             if !matches!(short, "Flickable" | "ListView" | "GridView") {
                 continue;
             }
@@ -401,9 +759,103 @@ impl Play {
         false
     }
 
-    /// A key went down (or up) with Qt's name for it and the text it types.
-    pub fn key(&mut self, key: &str, text: &str, pressed: bool) {
-        self.runtime.key(key, text, 0, pressed);
+    /// A key went down (or up) with Qt's name for it and the text it types. `command`
+    /// is whether Control or Command was held. A `Keys` handler takes it first; else a
+    /// focused text field edits its text.
+    pub fn key(
+        &mut self,
+        doc: &SceneDocument,
+        key: &str,
+        text: &str,
+        command: bool,
+        pressed: bool,
+    ) {
+        let modifiers = if command { 0x0400_0000 } else { 0 };
+        if self.runtime.key(key, text, modifiers, pressed) || !pressed || command {
+            return;
+        }
+        let id = self.runtime.focused();
+        let Some(Target::Text { multiline }) = doc.item(id).and_then(|i| kind(&i.type_name)) else {
+            return;
+        };
+        self.edit(id, multiline, key, text);
+    }
+
+    /// Edits the text of field `id` as the key does: types, deletes, moves the cursor, or
+    /// (for a one-line field) accepts.
+    fn edit(&mut self, id: ItemId, multiline: bool, key: &str, typed: &str) {
+        let value = self.runtime.value(id, "text").to_text();
+        let mut chars: Vec<char> = value.chars().collect();
+        let mut at = match self.cursor {
+            Some((field, at)) if field == id => at.min(chars.len()),
+            _ => chars.len(),
+        };
+        let read_only = self.runtime.value(id, "readOnly") == Value::Bool(true);
+        let mut changed = false;
+        match key {
+            "Key_Left" => at = at.saturating_sub(1),
+            "Key_Right" => at = (at + 1).min(chars.len()),
+            "Key_Home" => at = 0,
+            "Key_End" => at = chars.len(),
+            "Key_Backspace" if !read_only && at > 0 => {
+                chars.remove(at - 1);
+                at -= 1;
+                changed = true;
+            }
+            "Key_Delete" if !read_only && at < chars.len() => {
+                chars.remove(at);
+                changed = true;
+            }
+            "Key_Return" | "Key_Enter" if !multiline => {
+                self.runtime.emit(id, "accepted", &[]);
+                self.runtime.emit(id, "editingFinished", &[]);
+                return;
+            }
+            _ if read_only => return,
+            "Key_Return" | "Key_Enter" => {
+                chars.insert(at, '\n');
+                at += 1;
+                changed = true;
+            }
+            _ => {
+                let typed: Vec<char> = typed.chars().filter(|c| !c.is_control()).collect();
+                let limit = self.number(id, "maximumLength", f64::INFINITY);
+                if typed.is_empty() || (chars.len() + typed.len()) as f64 > limit {
+                    return;
+                }
+                for c in typed {
+                    chars.insert(at, c);
+                    at += 1;
+                }
+                changed = true;
+            }
+        }
+        self.cursor = Some((id, at));
+        if changed {
+            let text: String = chars.into_iter().collect();
+            self.runtime.input(id, "text", json!(text));
+            self.runtime
+                .input(id, "length", json!(text.chars().count()));
+            self.runtime.emit(id, "textEdited", &[]);
+        }
+        self.runtime.input(id, "cursorPosition", json!(at));
+    }
+
+    /// The text field with the keyboard focus and where its cursor is, to draw the cursor.
+    pub fn text_cursor(&mut self, doc: &SceneDocument) -> Option<(ItemId, usize)> {
+        let id = self.runtime.focused();
+        matches!(
+            doc.item(id).and_then(|i| kind(&i.type_name)),
+            Some(Target::Text { .. })
+        )
+        .then(|| {
+            let length = self.runtime.value(id, "text").to_text().chars().count();
+            let at = match self.cursor {
+                Some((field, at)) if field == id => at.min(length),
+                _ => length,
+            };
+            (id, at)
+        })
     }
 
     /// The item the pointer is down on, if any.
@@ -422,5 +874,265 @@ impl Play {
                 text: format!("Play: {text}"),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(text: &str) -> SceneDocument {
+        SceneDocument::from_qml(text).unwrap().document
+    }
+
+    fn id(doc: &SceneDocument, name: &str) -> ItemId {
+        doc.find_by_name(name).unwrap().id
+    }
+
+    fn quiet(play: &mut Play) {
+        let lines = play.messages();
+        assert!(
+            lines.is_empty(),
+            "{:#?}",
+            lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+        );
+    }
+
+    fn click(
+        play: &mut Play,
+        doc: &SceneDocument,
+        item: ItemId,
+        local: (f64, f64),
+        size: (f64, f64),
+    ) {
+        let target = kind(&doc.item(item).unwrap().type_name).unwrap();
+        let target = match target {
+            Target::Button { checkable, .. } => Target::Button {
+                checkable,
+                exclusive: button(&doc.item(item).unwrap().type_name).unwrap().1,
+            },
+            other => other,
+        };
+        play.press(item, target, local, size, local);
+        play.release(doc, true, local);
+    }
+
+    #[test]
+    fn sliders_dials_and_spin_boxes_follow_the_pointer() {
+        let doc = load(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 400
+    property int moves: 0
+    property int modified: 0
+
+    Slider { id: slider; from: 0; to: 100; width: 200; height: 40; onMoved: root.moves += 1 }
+    Slider { id: stepped; from: 0; to: 10; stepSize: 1; snapMode: Slider.SnapAlways; width: 200; height: 40 }
+    RangeSlider { id: range; from: 0; to: 10; first.value: 2; second.value: 8; width: 200; height: 40 }
+    Dial { id: dial; from: 0; to: 1; width: 100; height: 100 }
+    SpinBox { id: spin; from: 0; to: 3; value: 2; width: 150; height: 40; onValueModified: root.modified += 1 }
+    Text { id: label; text: "at " + slider.value }
+}
+"#,
+        );
+        let mut play = Play::new(&doc, None);
+        quiet(&mut play);
+        let hs = crate::controls_paint::palette(crate::controls_paint::current()).handle_size;
+        let (root, slider) = (doc.root(), id(&doc, "slider"));
+        // The middle of the groove is half way.
+        click(&mut play, &doc, slider, (100., 20.), (200., 40.));
+        assert_eq!(play.runtime.value(slider, "value"), Value::Number(50.));
+        assert_eq!(
+            play.runtime.value(id(&doc, "label"), "text"),
+            Value::String("at 50".into())
+        );
+        assert_eq!(play.runtime.value(root, "moves"), Value::Number(1.));
+        // A drag moves it on; past the end it stops at `to`.
+        let target = Target::Slider(Slide::Slider);
+        play.press(slider, target, (100., 20.), (200., 40.), (100., 20.));
+        assert_eq!(play.runtime.value(slider, "pressed"), Value::Bool(true));
+        play.pointer_moved(&doc, &[], (500., 20.), |_| (500., 20.));
+        assert_eq!(play.runtime.value(slider, "value"), Value::Number(100.));
+        play.release(&doc, false, (500., 20.));
+        assert_eq!(play.runtime.value(slider, "pressed"), Value::Bool(false));
+
+        let stepped = id(&doc, "stepped");
+        let x = hs / 2. + (200. - hs) * 0.33;
+        click(&mut play, &doc, stepped, (x, 20.), (200., 40.));
+        assert_eq!(play.runtime.value(stepped, "value"), Value::Number(3.));
+
+        // The nearer handle of a range moves, and not past the other.
+        let range = id(&doc, "range");
+        click(
+            &mut play,
+            &doc,
+            range,
+            (hs / 2. + (200. - hs) * 0.9, 20.),
+            (200., 40.),
+        );
+        assert_eq!(
+            play.runtime
+                .value(range, "second.value")
+                .as_number()
+                .map(f64::round),
+            Some(9.)
+        );
+        assert_eq!(play.runtime.value(range, "first.value"), Value::Number(2.));
+
+        // A dial's top is half way round.
+        let dial = id(&doc, "dial");
+        click(&mut play, &doc, dial, (50., 0.), (100., 100.));
+        assert_eq!(play.runtime.value(dial, "value"), Value::Number(0.5));
+
+        // A spin box steps from its ends, within its range.
+        let spin = id(&doc, "spin");
+        click(&mut play, &doc, spin, (145., 20.), (150., 40.));
+        click(&mut play, &doc, spin, (145., 20.), (150., 40.));
+        assert_eq!(play.runtime.value(spin, "value"), Value::Number(3.));
+        click(&mut play, &doc, spin, (5., 20.), (150., 40.));
+        assert_eq!(play.runtime.value(spin, "value"), Value::Number(2.));
+        assert_eq!(play.runtime.value(root, "modified"), Value::Number(2.));
+        quiet(&mut play);
+    }
+
+    #[test]
+    fn tabs_radios_combo_boxes_and_tumblers_pick() {
+        let doc = load(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 400
+    property string picked: ""
+
+    TabBar {
+        id: bar
+        TabButton { id: one; text: "One" }
+        TabButton { id: two; text: "Two" }
+    }
+    Column {
+        RadioButton { id: a; checked: true }
+        RadioButton { id: b }
+    }
+    ComboBox {
+        id: combo
+        model: ["Red", "Green", "Blue"]
+        onActivated: root.picked = combo.model[index]
+    }
+    Tumbler { id: tumbler; model: 10; visibleItemCount: 5; width: 60; height: 200 }
+}
+"#,
+        );
+        let mut play = Play::new(&doc, None);
+        quiet(&mut play);
+        let (bar, two) = (id(&doc, "bar"), id(&doc, "two"));
+        click(&mut play, &doc, two, (5., 5.), (100., 40.));
+        assert_eq!(play.runtime.value(bar, "currentIndex"), Value::Number(1.));
+
+        let (a, b) = (id(&doc, "a"), id(&doc, "b"));
+        click(&mut play, &doc, b, (5., 5.), (100., 40.));
+        assert_eq!(play.runtime.value(b, "checked"), Value::Bool(true));
+        assert_eq!(play.runtime.value(a, "checked"), Value::Bool(false));
+        // A checked radio button stays checked when clicked again.
+        click(&mut play, &doc, b, (5., 5.), (100., 40.));
+        assert_eq!(play.runtime.value(b, "checked"), Value::Bool(true));
+
+        let combo = id(&doc, "combo");
+        click(&mut play, &doc, combo, (5., 5.), (140., 40.));
+        let (open, entries, _) = play.open_combo().expect("open");
+        assert_eq!((open, entries.len()), (combo, 3));
+        play.pick_combo(Some(2));
+        assert!(play.open_combo().is_none());
+        assert_eq!(play.runtime.value(combo, "currentIndex"), Value::Number(2.));
+        assert_eq!(
+            play.runtime.value(doc.root(), "picked"),
+            Value::String("Blue".into())
+        );
+        // A press away from the list closes it and picks nothing.
+        click(&mut play, &doc, combo, (5., 5.), (140., 40.));
+        play.pick_combo(None);
+        assert!(play.open_combo().is_none());
+        assert_eq!(play.runtime.value(combo, "currentIndex"), Value::Number(2.));
+
+        // A click on the row below the middle turns a tumbler on by one.
+        let tumbler = id(&doc, "tumbler");
+        click(&mut play, &doc, tumbler, (30., 130.), (60., 200.));
+        assert_eq!(
+            play.runtime.value(tumbler, "currentIndex"),
+            Value::Number(1.)
+        );
+        quiet(&mut play);
+    }
+
+    #[test]
+    fn text_fields_take_typing() {
+        let doc = load(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 400
+    property string sent: ""
+
+    TextField { id: field; text: "ab"; onAccepted: root.sent = text }
+    TextArea { id: area }
+    Text { id: echo; text: field.text.toUpperCase() }
+}
+"#,
+        );
+        let mut play = Play::new(&doc, None);
+        quiet(&mut play);
+        let (field, area) = (id(&doc, "field"), id(&doc, "area"));
+        click(&mut play, &doc, field, (5., 5.), (200., 40.));
+        assert_eq!(play.runtime.focused(), field);
+        for (key, text) in [
+            ("Key_C", "c"),
+            ("Key_Left", ""),
+            ("Key_Left", ""),
+            ("Key_X", "x"),
+        ] {
+            play.key(&doc, key, text, false, true);
+        }
+        assert_eq!(
+            play.runtime.value(field, "text"),
+            Value::String("axbc".into())
+        );
+        play.key(&doc, "Key_Backspace", "", false, true);
+        play.key(&doc, "Key_End", "", false, true);
+        play.key(&doc, "Key_Backspace", "", false, true);
+        assert_eq!(
+            play.runtime.value(field, "text"),
+            Value::String("ab".into())
+        );
+        assert_eq!(
+            play.runtime.value(id(&doc, "echo"), "text"),
+            Value::String("AB".into())
+        );
+        // A shortcut types nothing.
+        play.key(&doc, "Key_A", "a", true, true);
+        play.key(&doc, "Key_Return", "", false, true);
+        assert_eq!(
+            play.runtime.value(doc.root(), "sent"),
+            Value::String("ab".into())
+        );
+
+        click(&mut play, &doc, area, (5., 5.), (200., 100.));
+        for (key, text) in [("Key_H", "h"), ("Key_Return", ""), ("Key_I", "i")] {
+            play.key(&doc, key, text, false, true);
+        }
+        assert_eq!(
+            play.runtime.value(area, "text"),
+            Value::String("h\ni".into())
+        );
+        assert_eq!(play.text_cursor(&doc), Some((area, 3)));
+        quiet(&mut play);
     }
 }

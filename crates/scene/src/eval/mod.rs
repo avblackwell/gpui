@@ -352,6 +352,8 @@ pub struct Evaluator<'a> {
     timeline: Option<(TimelineId, f64)>,
     /// Values that win over the document's, such as a previewed root size.
     overrides: HashMap<(ItemId, String), PropValue>,
+    /// ListModels' elements as code left them, in place of the file's.
+    lists: HashMap<ItemId, Vec<crate::list_model::ListElement>>,
     values: RefCell<HashMap<(ItemId, String), Value>>,
     /// Width (`true`) or height of each item before anchors and layouts.
     sizes: RefCell<HashMap<(ItemId, bool), f64>>,
@@ -392,6 +394,7 @@ impl<'a> Evaluator<'a> {
                 .collect(),
             timeline: None,
             overrides: HashMap::new(),
+            lists: HashMap::new(),
             values: RefCell::default(),
             sizes: RefCell::default(),
             geometry: RefCell::default(),
@@ -467,6 +470,12 @@ impl<'a> Evaluator<'a> {
         self
     }
 
+    /// Shows `elements` as the ListModel `id`'s, as a running design that changed them.
+    pub fn with_list(mut self, id: ItemId, elements: Vec<crate::list_model::ListElement>) -> Self {
+        self.lists.insert(id, elements);
+        self
+    }
+
     fn animated(&self, id: ItemId, prop: &str) -> Option<PropValue> {
         if let Some(value) = self.overrides.get(&(id, prop.to_string())) {
             return Some(value.clone());
@@ -532,11 +541,14 @@ impl<'a> Evaluator<'a> {
         }
         let value = self.raw(view, "model");
         match value {
-            Value::Item(model) => self
-                .doc
-                .list_elements(model)
-                .map(elements)
-                .unwrap_or_default(),
+            Value::Item(model) => match self.lists.get(&model) {
+                Some(list) => elements(list),
+                None => self
+                    .doc
+                    .list_elements(model)
+                    .map(elements)
+                    .unwrap_or_default(),
+            },
             Value::Number(n) if n.is_finite() && n > 0. => (0..(n as usize).min(LIMIT))
                 .map(|i| row(i, vec![("modelData".into(), PropValue::Number(i as f64))]))
                 .collect(),
@@ -668,9 +680,26 @@ impl<'a> Evaluator<'a> {
             "implicitHeight" => Value::Number(self.implicit_size(id, None).y),
             _ => match self.raw(id, prop) {
                 Value::Undefined if is_builtin_prop(prop) => self.builtin(id, prop),
+                Value::Undefined if prop == "count" => self.list_count(id),
                 value => value,
             },
         }
+    }
+
+    /// A ListModel's `count`: how many elements it has, as code left them.
+    fn list_count(&self, id: ItemId) -> Value {
+        let is_model = self
+            .doc
+            .item(id)
+            .is_some_and(|item| item.type_name == crate::list_model::LIST_MODEL);
+        if !is_model {
+            return Value::Undefined;
+        }
+        let n = match self.lists.get(&id) {
+            Some(list) => list.len(),
+            None => self.doc.list_elements(id).map_or(0, <[_]>::len),
+        };
+        Value::Number(n as f64)
     }
 
     /// What an Item's or a Control's own property reads when the file does not set it,

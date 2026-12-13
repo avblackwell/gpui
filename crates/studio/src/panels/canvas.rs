@@ -363,16 +363,36 @@ impl Canvas {
     fn play_press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let point = self.to_scene(position);
         let Some(play) = &self.play else { return };
+        // An open ComboBox list takes the press: a row picks, anywhere else closes it.
+        if let Some((combo, entries, _)) = play.open_combo() {
+            let row = self.box_of(combo).and_then(|b| {
+                let r = b.rect;
+                crate::play::combo_rows((r.origin.x, r.origin.y, r.size.x, r.size.y), entries.len())
+                    .iter()
+                    .position(|&(x, y, w, h)| {
+                        point.0 >= x && point.0 < x + w && point.1 >= y && point.1 < y + h
+                    })
+            });
+            if let Some(play) = &mut self.play {
+                play.pick_combo(row);
+            }
+            self.flush_play_messages();
+            cx.notify();
+            return;
+        }
         let document = self.document.read(cx);
         let Some((id, target)) = play.target(document.scene(), &self.boxes, point) else {
             return;
         };
-        let origin = self
-            .box_of(id)
-            .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        let (origin, size) = self.box_of(id).map_or(((0., 0.), (0., 0.)), |b| {
+            (
+                (b.rect.origin.x, b.rect.origin.y),
+                (b.rect.size.x, b.rect.size.y),
+            )
+        });
         let local = (point.0 - origin.0, point.1 - origin.1);
         if let Some(play) = &mut self.play {
-            play.press(id, target, local, point);
+            play.press(id, target, local, size, point);
         }
         self.flush_play_messages();
         cx.notify();
@@ -434,7 +454,9 @@ impl Canvas {
         let Some(play) = &mut self.play else { return };
         let key = qt_key(&keystroke.key);
         let text = keystroke.key_char.clone().unwrap_or_default();
-        play.key(&key, &text, pressed);
+        let command = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let document = self.document.read(cx);
+        play.key(document.scene(), &key, &text, command, pressed);
         self.flush_play_messages();
         cx.notify();
     }
@@ -450,8 +472,9 @@ impl Canvas {
         let inside = pressed.is_some_and(|b| b.contains(point));
         let origin = pressed.map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
         let local = (point.0 - origin.0, point.1 - origin.1);
+        let document = self.document.read(cx);
         if let Some(play) = &mut self.play {
-            play.release(inside, local);
+            play.release(document.scene(), inside, local);
         }
         self.flush_play_messages();
         cx.notify();
@@ -1822,6 +1845,11 @@ impl Render for Canvas {
                 .into_any_element()
             })
             .collect();
+        let play_marks = match &mut self.play {
+            Some(play) => play_overlay(play, &eval, &measure, &self.boxes, zoom),
+            None => Vec::new(),
+        };
+
         let markers = match (selected.as_slice(), &self.gesture) {
             ([id], None | Some(Gesture::Resize { .. })) => self.markers(*id, cx),
             ([id], Some(Gesture::PathPoint { .. })) => self.path_handles(*id, cx),
@@ -1851,7 +1879,8 @@ impl Render for Canvas {
             .children(mark_outlines)
             .children(outlines)
             .children(guides)
-            .children(markers);
+            .children(markers)
+            .children(play_marks);
 
         let document = self.document.read(cx);
         let root_name = document
@@ -1961,6 +1990,109 @@ impl Render for Canvas {
                     }),
             )
     }
+}
+
+/// What Play mode draws over the design: the focused text field's cursor and an open
+/// ComboBox's list.
+fn play_overlay(
+    play: &mut crate::play::Play,
+    eval: &Evaluator,
+    measure: &dyn scene::eval::TextMeasure,
+    boxes: &[ItemBox],
+    zoom: f64,
+) -> Vec<gpui::AnyElement> {
+    let p = controls_paint::palette(controls_paint::current());
+    let at = |x: f64, y: f64, w: f64, h: f64| {
+        div()
+            .absolute()
+            .left(px((x * zoom) as f32))
+            .top(px((y * zoom) as f32))
+            .w(px((w * zoom) as f32))
+            .h(px((h * zoom) as f32))
+    };
+    let mut out = Vec::new();
+    if let Some((id, cursor)) = play.text_cursor(eval.document()) {
+        if let Some(b) = boxes.iter().find(|b| b.id == id) {
+            let text = play.runtime.value(id, "text").to_text();
+            let before: String = text.chars().take(cursor).collect();
+            let line = before.rsplit('\n').next().unwrap_or("");
+            let type_name = eval
+                .document()
+                .item(id)
+                .map(|item| item.type_name.clone())
+                .unwrap_or_default();
+            // Controls draw their text at 14 px, 10 px in, centred in the first line.
+            let control = matches!(type_name.as_str(), "TextField" | "TextArea");
+            let (font, left, top, height) = if control {
+                let font = scene::eval::Font {
+                    family: None,
+                    pixel_size: 14.,
+                    bold: false,
+                    italic: false,
+                };
+                let first = if type_name == "TextField" {
+                    b.rect.size.y
+                } else {
+                    b.rect.size.y.min(24.)
+                };
+                (font, 10., (first - 18.) / 2., 18.)
+            } else {
+                let font = eval.font(id);
+                let height = font.line_height();
+                (font, 0., 0., height)
+            };
+            let width = measure.measure(line, &font, None).x;
+            out.push(
+                at(
+                    b.rect.origin.x + left + width,
+                    b.rect.origin.y + top,
+                    0.,
+                    height,
+                )
+                .w(px(1.5))
+                .bg(crate::render::hsla(p.text))
+                .into_any_element(),
+            );
+        }
+    }
+    if let Some((id, entries, current)) = play.open_combo() {
+        if let Some(b) = boxes.iter().find(|b| b.id == id) {
+            let r = b.rect;
+            let rows = crate::play::combo_rows(
+                (r.origin.x, r.origin.y, r.size.x, r.size.y),
+                entries.len(),
+            );
+            if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+                out.push(
+                    at(first.0, first.1, first.2, last.1 + last.3 - first.1)
+                        .bg(crate::render::hsla(p.pane))
+                        .border_1()
+                        .border_color(crate::render::hsla(p.frame))
+                        .shadow_md()
+                        .into_any_element(),
+                );
+            }
+            for (i, ((x, y, w, h), entry)) in rows.into_iter().zip(entries).enumerate() {
+                let picked = i as i64 == current;
+                out.push(
+                    at(x, y, w, h)
+                        .flex()
+                        .items_center()
+                        .pl(px((12. * zoom) as f32))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px((14. * zoom) as f32))
+                        .when(picked, |d| {
+                            d.bg(crate::render::hsla(scene::Rgba { a: 0.2, ..p.accent }))
+                        })
+                        .text_color(crate::render::hsla(p.text))
+                        .child(entry)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// Qt's name for a key, as `Keys` handlers compare `event.key` with `Qt.Key_Return`.
@@ -2181,6 +2313,91 @@ Rectangle {
             value(cx, root, "log"),
             scene::Value::String("in out in out left ".into())
         );
+        document.read_with(cx, |doc, _| assert_eq!(doc.scene().to_qml(), text));
+    }
+
+    #[gpui::test]
+    fn play_mode_works_controls(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        let text = r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 400
+
+    ComboBox {
+        id: combo
+        width: 140
+        height: 40
+        model: ["Red", "Green", "Blue"]
+    }
+
+    Slider {
+        id: slider
+        y: 200
+        width: 200
+        height: 40
+        from: 0
+        to: 100
+    }
+
+    TextField {
+        id: field
+        y: 300
+        width: 200
+        height: 40
+    }
+}
+"#;
+        std::fs::write(&file, text).unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let canvas = workspace.read_with(cx, |w, _| w.canvas().clone());
+        let (combo, slider, field) = document.read_with(cx, |doc, _| {
+            let find = |name: &str| doc.scene().find_by_name(name).unwrap().id;
+            (find("combo"), find("slider"), find("field"))
+        });
+        canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
+        cx.run_until_parked();
+        let screen = cx.debug_bounds("canvas-screen").unwrap();
+        let k = f32::from(screen.size.width) / 400.;
+        let at = |x: f32, y: f32| {
+            gpui::point(
+                screen.origin.x + gpui::px(x * k),
+                screen.origin.y + gpui::px(y * k),
+            )
+        };
+        let value = |cx: &mut gpui::VisualTestContext, id, prop: &str| {
+            canvas.read_with(cx, |canvas, _| {
+                canvas.play.as_ref().unwrap().runtime.value(id, prop)
+            })
+        };
+        let click = |cx: &mut gpui::VisualTestContext, x: f32, y: f32| {
+            cx.simulate_mouse_down(at(x, y), gpui::MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at(x, y), gpui::MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        // The list opens under the box; its third row picks Blue.
+        click(cx, 20., 20.);
+        click(cx, 20., 140.);
+        assert_eq!(value(cx, combo, "currentIndex"), scene::Value::Number(2.));
+        // A slider follows a drag to its end.
+        cx.simulate_mouse_down(at(100., 220.), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(300., 220.), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(300., 220.), gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(value(cx, slider, "value"), scene::Value::Number(100.));
+        // A clicked field takes typing.
+        click(cx, 50., 320.);
+        cx.simulate_keystrokes("h i backspace o");
+        cx.run_until_parked();
+        assert_eq!(value(cx, field, "text"), scene::Value::String("ho".into()));
         document.read_with(cx, |doc, _| assert_eq!(doc.scene().to_qml(), text));
     }
 
