@@ -215,6 +215,7 @@ pub fn signals(type_name: &str, props: impl IntoIterator<Item = String>) -> Vec<
             "movementStarted",
             "movementEnded",
         ],
+        name if crate::animation::is_animation(name) => crate::animation::SIGNALS,
         _ => &[],
     };
     let mut out: Vec<String> = own.iter().map(|s| s.to_string()).collect();

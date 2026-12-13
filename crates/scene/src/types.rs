@@ -341,6 +341,9 @@ impl TypeRegistry {
         for info in crate::logic_helper::types() {
             registry.register(info);
         }
+        for info in crate::animation::types() {
+            registry.register(info);
+        }
         registry.register(TypeInfo {
             name: crate::document::STATE_GROUP,
             module: QUICK,
