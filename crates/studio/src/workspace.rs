@@ -80,6 +80,10 @@ pub struct Workspace {
     welcome: Entity<Welcome>,
     /// Whether the Welcome page shows instead of the editor.
     show_welcome: bool,
+    /// The UI tour's step, while it runs.
+    tour: Option<usize>,
+    /// Where the toolbar was last drawn, for the tour to point at.
+    toolbar_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     menu_bar: Entity<crate::menu_bar::MenuBar>,
     preferences: Entity<crate::preferences::Preferences>,
     canvas: Entity<Canvas>,
@@ -355,6 +359,8 @@ impl Workspace {
             new_dialog,
             welcome,
             show_welcome,
+            tour: None,
+            toolbar_bounds: std::rc::Rc::default(),
             menu_bar: cx.new(|_| crate::menu_bar::MenuBar::new()),
             preferences,
             canvas: canvas.clone(),
@@ -517,7 +523,88 @@ impl Workspace {
         self.document.update(cx, |doc, cx| doc.redo(cx));
     }
 
+    /// Starts the UI tour at its first step, in Design mode.
+    pub fn start_tour(&mut self, cx: &mut Context<Self>) {
+        self.show_welcome = false;
+        self.tour_step(0, cx);
+    }
+
+    /// Shows tour step `step`, showing its view first; past the last step the tour ends.
+    fn tour_step(&mut self, step: usize, cx: &mut Context<Self>) {
+        if step >= crate::tour::STEPS.len() {
+            self.tour = None;
+        } else {
+            if let Some(view) = crate::tour::view(step) {
+                self.dock.update(cx, |dock, cx| dock.activate(view, cx));
+            }
+            self.tour = Some(step);
+        }
+        cx.notify();
+    }
+
+    /// The tour's overlay, once the part it points at has been drawn.
+    fn tour_overlay(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let step = self.tour?;
+        let target = match crate::tour::STEPS[step].target {
+            crate::tour::Target::Toolbar => Some(self.toolbar_bounds.get()),
+            crate::tour::Target::View(view) => self.dock.read(cx).view_bounds(view),
+        }
+        .filter(|b| b.size.width > gpui::px(0.));
+        let Some(target) = target else {
+            // Not drawn yet: the next frame has it.
+            window.request_animation_frame();
+            return None;
+        };
+        let last = step + 1 == crate::tour::STEPS.len();
+        let controls = div()
+            .flex()
+            .gap_1()
+            .justify_end()
+            .child(
+                small_button("tour-close", "Close", true)
+                    .debug_selector(|| "tour-close".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tour = None;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                small_button("tour-back", "Back", step > 0)
+                    .debug_selector(|| "tour-back".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if step > 0 {
+                            this.tour_step(step - 1, cx)
+                        }
+                    })),
+            )
+            .child(
+                small_button("tour-next", if last { "Finish" } else { "Next" }, true)
+                    .debug_selector(|| "tour-next".into())
+                    .bg(theme::accent())
+                    .on_click(cx.listener(move |this, _, _, cx| this.tour_step(step + 1, cx))),
+            )
+            .into_any_element();
+        Some(
+            gpui::deferred(crate::tour::overlay(
+                step,
+                target,
+                window.viewport_size(),
+                controls,
+            ))
+            .with_priority(3)
+            .into_any_element(),
+        )
+    }
+
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tour.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.new_dialog.read(cx).is_open() {
             self.new_dialog
                 .update(cx, |dialog, cx| dialog.close(window, cx));
@@ -1163,6 +1250,7 @@ impl Render for Workspace {
             window.set_rem_size(rem);
         }
 
+        let tour = self.tour_overlay(window, cx);
         let main = div().flex().flex_1().min_h_0().map(|main| {
             if self.show_welcome {
                 main.child(self.welcome.clone())
@@ -1207,6 +1295,9 @@ impl Render for Workspace {
                 this.show_welcome = true;
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::StartUiTour, _, cx| this.start_tour(cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowDesign, _, cx| {
                 this.show_welcome = false;
                 cx.notify();
@@ -1379,7 +1470,16 @@ impl Render for Workspace {
             .size_full()
             .bg(theme::app_bg())
             .when(show_menu_bar, |el| el.child(self.menu_bar.clone()))
-            .child(self.toolbar(cx))
+            .child({
+                let bounds = self.toolbar_bounds.clone();
+                div().relative().child(self.toolbar(cx)).child(
+                    gpui::canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+            })
             .child(main)
             .child(self.status_bar(cx))
             .when(self.easing_editor.read(cx).is_open(), |el| {
@@ -1398,6 +1498,7 @@ impl Render for Workspace {
             .when(self.preferences.read(cx).is_open(), |el| {
                 el.child(self.preferences.clone())
             })
+            .children(tour)
     }
 }
 
@@ -1602,6 +1703,71 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(color(cx), Some(scene::Rgba::rgb(0x112233)));
+    }
+
+    #[gpui::test]
+    fn welcome_offers_tutorials_news_and_the_ui_tour(cx: &mut TestAppContext) {
+        cx.update(crate::actions::bind_keys);
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        workspace.update(cx, |ws, cx| {
+            ws.show_welcome = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // News arrives from the feed.
+        let welcome = workspace.read_with(cx, |ws, _| ws.welcome.clone());
+        welcome.update(cx, |w, cx| {
+            w.set_news(
+                Ok(vec![crate::news::NewsItem {
+                    title: "Qt Design Studio 4.8 released".into(),
+                    link: "https://www.qt.io/blog/x".into(),
+                    date: "Thu, 10 Dec 2026 14:23:36 GMT".into(),
+                }]),
+                cx,
+            )
+        });
+        welcome.read_with(cx, |w, _| {
+            assert_eq!(w.news().items.len(), 1);
+            assert!(!w.news().loading);
+        });
+        welcome.update(cx, |w, cx| w.set_news(Err("offline".into()), cx));
+        welcome.read_with(cx, |w, _| {
+            assert_eq!(w.news().items.len(), 1, "the last news stays");
+            assert_eq!(w.news().error.as_deref(), Some("offline"));
+        });
+
+        // The tour leaves Welcome and points at the toolbar first.
+        workspace.update(cx, |ws, cx| ws.start_tour(cx));
+        cx.run_until_parked();
+        assert!(!workspace.read_with(cx, |ws, _| ws.show_welcome));
+        assert!(cx.debug_bounds("ui-tour").is_some());
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector}"))
+                .center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("tour-next", cx);
+        assert_eq!(workspace.read_with(cx, |ws, _| ws.tour), Some(1));
+        click("tour-back", cx);
+        assert_eq!(workspace.read_with(cx, |ws, _| ws.tour), Some(0));
+        // Each step shows its view, so the tour can point at it.
+        for step in 1..crate::tour::STEPS.len() {
+            workspace.update(cx, |ws, cx| ws.tour_step(step, cx));
+            cx.run_until_parked();
+            let view = crate::tour::view(step).unwrap();
+            let shown = workspace.read_with(cx, |ws, cx| ws.dock.read(cx).view_bounds(view));
+            assert!(shown.is_some(), "step {step}: {view:?} is not shown");
+        }
+        // Finish ends it; so does Escape.
+        workspace.update(cx, |ws, cx| ws.tour_step(crate::tour::STEPS.len(), cx));
+        assert!(workspace.read_with(cx, |ws, _| ws.tour.is_none()));
+        workspace.update(cx, |ws, cx| ws.start_tour(cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |ws, window, cx| ws.cancel(&Cancel, window, cx));
+        assert!(workspace.read_with(cx, |ws, _| ws.tour.is_none()));
     }
 
     #[gpui::test]

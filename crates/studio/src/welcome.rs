@@ -1,12 +1,14 @@
-//! Welcome mode: create or open a project, reopen a recent one, or start from an example.
+//! Welcome mode: create or open a project, reopen a recent one, start from an example,
+//! follow a tutorial, read the Qt news, or take the UI tour.
 
 use std::path::PathBuf;
 
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, IntoElement, Render, Window};
 
-use crate::actions::{NewFileFromTemplate, NewProject, OpenFile, ShowDesign};
+use crate::actions::{NewFileFromTemplate, NewProject, OpenFile, ShowDesign, StartUiTour};
 use crate::document::Document;
 use crate::files;
+use crate::news::{self, NewsItem};
 use crate::panels::small_button;
 use crate::recent::{self, RecentProjects};
 use crate::theme;
@@ -30,9 +32,18 @@ fn examples() -> [Example; 2] {
     ]
 }
 
+/// The news shown, and whether it is being fetched or could not be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct News {
+    pub items: Vec<NewsItem>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 pub struct Welcome {
     document: Entity<Document>,
     recent: Entity<RecentProjects>,
+    news: News,
 }
 
 impl Welcome {
@@ -42,7 +53,58 @@ impl Welcome {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&recent, |_, _, cx| cx.notify()).detach();
-        Self { document, recent }
+        let mut welcome = Self {
+            document,
+            recent,
+            news: News::default(),
+        };
+        if !cfg!(test) {
+            welcome.load_news(cx);
+        }
+        welcome
+    }
+
+    #[cfg(test)]
+    pub fn news(&self) -> &News {
+        &self.news
+    }
+
+    /// Shows the kept news, and fetches the feed again when it is a day old.
+    fn load_news(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = news::cache_path() else {
+            return;
+        };
+        let (items, fresh) = news::load_cache(&path);
+        self.news.items = items;
+        if fresh {
+            return;
+        }
+        self.news.loading = true;
+        let fetch = cx.background_executor().spawn(async move {
+            let result = news::fetch();
+            if let Ok(items) = &result {
+                news::save_cache(&path, items);
+            }
+            result
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            this.update(cx, |this, cx| this.set_news(result, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Shows fetched news, or why there is none.
+    pub fn set_news(&mut self, result: Result<Vec<NewsItem>, String>, cx: &mut Context<Self>) {
+        self.news.loading = false;
+        match result {
+            Ok(items) => {
+                self.news.items = items;
+                self.news.error = None;
+            }
+            Err(error) => self.news.error = Some(error),
+        }
+        cx.notify();
     }
 
     fn open_recent(&mut self, entry: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -92,6 +154,7 @@ fn card(
                 .text_color(theme::text_muted())
                 .overflow_hidden()
                 .whitespace_nowrap()
+                .text_ellipsis()
                 .child(detail),
         )
 }
@@ -100,44 +163,48 @@ impl Render for Welcome {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let action_button =
             |id: &'static str, label: &'static str| small_button(id, label, true).py_1().w_full();
-        let sidebar =
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .w(px(200.))
-                .flex_none()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
-                        .child("Design Studio"),
-                )
-                .child(
-                    action_button("welcome-new-project", "Create Project…").on_click(cx.listener(
-                        |_, _, window, cx| window.dispatch_action(Box::new(NewProject), cx),
-                    )),
-                )
-                .child(
-                    action_button("welcome-open", "Open Project or File…").on_click(cx.listener(
-                        |_, _, window, cx| {
-                            window.dispatch_action(Box::new(OpenFile), cx);
-                        },
-                    )),
-                )
-                .child(
-                    action_button("welcome-new-file", "New File…").on_click(cx.listener(
-                        |_, _, window, cx| {
-                            window.dispatch_action(Box::new(NewFileFromTemplate), cx)
-                        },
-                    )),
-                )
-                .child(
-                    action_button("welcome-design", "Go to Design (Ctrl+2)").on_click(cx.listener(
-                        |_, _, window, cx| window.dispatch_action(Box::new(ShowDesign), cx),
-                    )),
-                );
+        let sidebar = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(200.))
+            .flex_none()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child("Design Studio"),
+            )
+            .child(
+                action_button("welcome-new-project", "Create Project…").on_click(
+                    cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(NewProject), cx)
+                    }),
+                ),
+            )
+            .child(
+                action_button("welcome-open", "Open Project or File…").on_click(cx.listener(
+                    |_, _, window, cx| {
+                        window.dispatch_action(Box::new(OpenFile), cx);
+                    },
+                )),
+            )
+            .child(
+                action_button("welcome-new-file", "New File…").on_click(cx.listener(
+                    |_, _, window, cx| window.dispatch_action(Box::new(NewFileFromTemplate), cx),
+                )),
+            )
+            .child(
+                action_button("welcome-design", "Go to Design (Ctrl+2)").on_click(
+                    cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(ShowDesign), cx)
+                    }),
+                ),
+            )
+            .child(action_button("welcome-tour", "Take UI Tour").on_click(
+                cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(StartUiTour), cx)),
+            ));
 
         let entries = self.recent.read(cx).entries().to_vec();
         let recent_list: Vec<_> = if entries.is_empty() {
@@ -178,6 +245,71 @@ impl Render for Welcome {
             })
             .collect();
 
+        let tutorial_cards: Vec<_> = news::TUTORIALS
+            .iter()
+            .enumerate()
+            .map(|(ix, tutorial)| {
+                let url = tutorial.url;
+                card(
+                    ("welcome-tutorial", ix),
+                    tutorial.title.to_string(),
+                    tutorial.detail.to_string(),
+                )
+                .w(px(260.))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url)))
+                .into_any_element()
+            })
+            .collect();
+        let news = &self.news;
+        let mut news_rows: Vec<gpui::AnyElement> = news
+            .items
+            .iter()
+            .take(6)
+            .enumerate()
+            .map(|(ix, item)| {
+                let link = item.link.clone();
+                div()
+                    .id(("welcome-news", ix))
+                    .flex()
+                    .gap_2()
+                    .py_0p5()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme::accent()))
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .flex_none()
+                            .text_color(theme::text_muted())
+                            .child(item.short_date()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(item.title.clone()),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&link)))
+                    .into_any_element()
+            })
+            .collect();
+        if news_rows.is_empty() {
+            let note = if news.loading {
+                "Fetching the Qt blog…".to_string()
+            } else if let Some(error) = &news.error {
+                format!("The Qt blog could not be reached: {error}")
+            } else {
+                "No news yet.".to_string()
+            };
+            news_rows.push(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(note)
+                    .into_any_element(),
+            );
+        }
+
         div()
             .id("welcome")
             .size_full()
@@ -204,7 +336,32 @@ impl Render for Welcome {
                             .children(recent_list),
                     )
                     .child(heading("Examples"))
-                    .child(div().flex().flex_wrap().gap_2().children(example_cards)),
+                    .child(div().flex().flex_wrap().gap_2().children(example_cards))
+                    .child(heading("Tutorials"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .max_w(px(820.))
+                            .children(tutorial_cards),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w(px(320.))
+                    .flex_none()
+                    .child(heading("News"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .text_color(theme::text())
+                            .children(news_rows),
+                    ),
             )
     }
 }
