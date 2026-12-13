@@ -17,6 +17,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("BorderItem", "Border"),
     ("EllipseItem", "Ellipse"),
     ("FlipableItem", "Flipable"),
+    ("GroupItem", "Group"),
     ("PieItem", "Pie"),
     ("RectangleItem", "Rectangle"),
     ("TriangleItem", "Triangle"),
@@ -37,7 +38,7 @@ pub const CAP_STYLES: &[&str] = &[
 pub fn is_shape(type_name: &str) -> bool {
     TYPES
         .iter()
-        .any(|(name, _)| *name == type_name && *name != "FlipableItem")
+        .any(|(name, _)| *name == type_name && !matches!(*name, "FlipableItem" | "GroupItem"))
 }
 
 /// What a new instance of each type starts with, as Qt Design Studio's library does.
@@ -47,6 +48,7 @@ pub fn initial(type_name: &str) -> Vec<(&'static str, PropValue)> {
     match type_name {
         "ArcItem" | "PieItem" | "EllipseItem" => size(150., 150.),
         "FlipableItem" => size(200., 200.),
+        "GroupItem" => vec![],
         "TriangleItem" => size(150., 120.),
         _ => size(200., 150.),
     }
@@ -178,6 +180,8 @@ pub(crate) fn types(
             props
         }),
         ty(MODULE, false, "PieItem", with(stroke(true), angles())),
+        // A Group is as big as its children reach.
+        ty(MODULE, true, "GroupItem", vec![]),
         ty(MODULE, true, "FlipableItem", {
             vec![
                 num("Flipable", "flipAngle", "Flip angle", 0.),

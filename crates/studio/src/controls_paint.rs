@@ -325,7 +325,6 @@ pub fn is_control(type_name: &str) -> bool {
             | "RadioDelegate"
             | "SwitchDelegate"
             | "SwipeDelegate"
-            | "Label"
             | "TextField"
             | "TextArea"
             | "Slider"
@@ -745,13 +744,6 @@ pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<V
                         text_color(p.text),
                         0,
                     )
-                    .into_any_element(),
-            );
-        }
-        "Label" => {
-            out.push(
-                painter
-                    .label(text("text"), (0., 0., w, h), text_color(p.text), 0)
                     .into_any_element(),
             );
         }
