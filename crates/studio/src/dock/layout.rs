@@ -30,11 +30,10 @@ pub enum ViewId {
     Performance,
     Debugger,
     Assistant,
-    EffectComposer,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 22] = [
+    pub const ALL: [ViewId; 21] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -56,7 +55,6 @@ impl ViewId {
         ViewId::Performance,
         ViewId::Debugger,
         ViewId::Assistant,
-        ViewId::EffectComposer,
     ];
 
     pub fn title(self) -> &'static str {
@@ -82,7 +80,6 @@ impl ViewId {
             ViewId::Performance => "Performance",
             ViewId::Debugger => "Debugger",
             ViewId::Assistant => "AI Assistant",
-            ViewId::EffectComposer => "Effect Composer",
         }
     }
 
@@ -121,6 +118,7 @@ impl Area {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Group {
+    #[serde(deserialize_with = "known_views")]
     pub views: Vec<ViewId>,
     pub active: usize,
     /// Share of the area's length, relative to the other groups.
@@ -160,8 +158,27 @@ pub struct Layout {
     pub left_width: f32,
     pub right_width: f32,
     pub bottom_height: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_floating")]
     pub floating: Vec<Floating>,
+}
+
+/// The views of a saved group, leaving out views the editor no longer has, such as the
+/// Effect Composer, so an older `workspaces.json` still loads.
+fn known_views<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ViewId>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+/// Saved floating views, leaving out views the editor no longer has.
+fn known_floating<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Floating>, D::Error> {
+    let values = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
 }
 
 /// Where a view is.
@@ -463,7 +480,6 @@ pub fn preset(name: &str) -> Option<Layout> {
                 Timeline,
                 Curves,
                 Connections,
-                EffectComposer,
                 DesignTokens,
                 Translations,
                 Issues,
@@ -650,5 +666,21 @@ mod tests {
         broken.bottom.push(Group::new(&[]));
         let fixed = broken.normalized();
         assert_eq!(fixed, l);
+    }
+
+    #[test]
+    fn saved_layouts_with_removed_views_still_load() {
+        let l = preset("Design").unwrap();
+        let text = serde_json::to_string(&l)
+            .unwrap()
+            .replacen("\"Connections\"", "\"Connections\",\"EffectComposer\"", 1)
+            .replacen(
+                "\"floating\":[]",
+                "\"floating\":[{\"view\":\"EffectComposer\",\"x\":0,\"y\":0,\"width\":100,\"height\":100}]",
+                1,
+            );
+        assert!(text.contains("EffectComposer"), "{text}");
+        let back: Layout = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.normalized(), l);
     }
 }

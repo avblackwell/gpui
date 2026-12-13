@@ -119,3 +119,22 @@ fn effects_with_bindings_stay_text() {
     assert!(doc.find_by_name("a").unwrap().effect.is_none());
     assert_eq!(doc.to_qml(), text);
 }
+
+#[test]
+fn blurs_and_inner_shadows_are_kept_when_drop_shadows_change() {
+    // The editor offers drop shadows only; the rest of a file's effect is kept.
+    let mut doc = load(FILE);
+    let card = doc.find_by_name("card").unwrap().id;
+    let mut effect = doc.item(card).unwrap().effect.clone().unwrap();
+    effect.shadows[0].offset_y = 6.;
+    doc.apply(Op::SetDesignEffect {
+        id: card,
+        effect: Some(effect.clone()),
+    })
+    .unwrap();
+    let reread = load(&doc.to_qml());
+    let kept = reread.find_by_name("card").unwrap().effect.clone().unwrap();
+    assert_eq!(kept.layer_blur, 2.);
+    assert!(kept.shadows[1].inner);
+    assert_eq!(kept, effect);
+}

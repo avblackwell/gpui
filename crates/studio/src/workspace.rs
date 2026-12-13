@@ -78,7 +78,6 @@ pub struct Workspace {
     #[cfg_attr(not(test), allow(dead_code))]
     assistant: Entity<crate::panels::assistant::AssistantView>,
     #[cfg_attr(not(test), allow(dead_code))]
-    effect_composer: Entity<crate::panels::effect_composer::EffectComposerView>,
     dock: Entity<DockHost>,
     pub(crate) new_dialog: Entity<NewDialog>,
     welcome: Entity<Welcome>,
@@ -310,9 +309,6 @@ impl Workspace {
             cx.new(|cx| crate::panels::performance::PerformanceView::new(output.clone(), cx));
         let assistant =
             cx.new(|cx| crate::panels::assistant::AssistantView::new(document.clone(), window, cx));
-        let effect_composer = cx.new(|cx| {
-            crate::panels::effect_composer::EffectComposerView::new(document.clone(), window, cx)
-        });
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -335,7 +331,6 @@ impl Workspace {
             (ViewId::Performance, performance_view.into()),
             (ViewId::Debugger, debugger_view.into()),
             (ViewId::Assistant, assistant.clone().into()),
-            (ViewId::EffectComposer, effect_composer.clone().into()),
         ]
         .into_iter()
         .collect();
@@ -367,7 +362,6 @@ impl Workspace {
             code,
             components,
             assistant,
-            effect_composer,
             dock,
             document,
             new_dialog,
@@ -2053,106 +2047,6 @@ mod tests {
             assert!(view.is_running());
             view.stop(cx);
             assert!(!view.is_running());
-        });
-    }
-
-    #[gpui::test]
-    fn the_effect_composer_saves_an_effect_and_applies_it(cx: &mut TestAppContext) {
-        use crate::effect_composer::NodeKind;
-
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("Main.qml");
-        std::fs::write(
-            &main,
-            "import QtQuick\n\nRectangle {\n    width: 300\n    height: 200\n\n    Rectangle {\n        id: card\n        x: 50\n        y: 50\n        width: 100\n        height: 60\n        color: \"#41cd52\"\n    }\n}\n",
-        )
-        .unwrap();
-        cx.update(crate::text_field::bind_keys);
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::new(Some(main.clone()), window, cx));
-        cx.run_until_parked();
-        let (document, composer, dock) = workspace.read_with(cx, |ws, _| {
-            (
-                ws.document.clone(),
-                ws.effect_composer.clone(),
-                ws.dock.clone(),
-            )
-        });
-        dock.update(cx, |dock, cx| dock.activate(ViewId::EffectComposer, cx));
-        cx.run_until_parked();
-        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
-            let at = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("no {selector}"))
-                .center();
-            cx.simulate_click(at, gpui::Modifiers::none());
-            cx.run_until_parked();
-        };
-        // Glow, then Colorize, from the library; the stack keeps MultiEffect's order.
-        click("effect-add-2", cx);
-        click("effect-add-3", cx);
-        composer.read_with(cx, |view, _| {
-            let kinds: Vec<NodeKind> = view.composition().nodes.iter().map(|n| n.kind).collect();
-            assert_eq!(kinds, vec![NodeKind::Colorize, NodeKind::Shadow]);
-        });
-        // Dragging a slider sets the value.
-        let slider = cx
-            .debug_bounds("effect-slider-colorization")
-            .expect("slider");
-        let at = gpui::point(
-            slider.origin.x + slider.size.width * 0.25,
-            slider.center().y,
-        );
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
-        cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
-        cx.run_until_parked();
-        let amount = composer.read_with(cx, |view, _| {
-            view.composition().nodes[0].number("colorization")
-        });
-        assert!((amount - 0.25).abs() < 0.03, "{amount}");
-
-        // Saving needs a name.
-        click("effect-save", cx);
-        assert!(!dir.path().join("Glow.qml").exists());
-        composer.update(cx, |view, cx| {
-            view.name_field()
-                .update(cx, |field, cx| field.set_text("CardGlow", cx))
-        });
-        // Apply saves the effect next to the file and puts it over the selected item.
-        let card = document.read_with(cx, |doc, _| {
-            doc.scene().items().find(|i| i.name == "card").unwrap().id
-        });
-        document.update(cx, |doc, cx| {
-            doc.selection().update(cx, |s, cx| s.select(card, cx))
-        });
-        cx.run_until_parked();
-        click("effect-apply", cx);
-        let file = std::fs::read_to_string(dir.path().join("CardGlow.qml")).unwrap();
-        assert!(
-            file.contains("MultiEffect {") && file.contains("shadowEnabled: true"),
-            "{file}"
-        );
-        let qml = document.read_with(cx, |doc, _| doc.scene().to_qml());
-        assert!(qml.contains("CardGlow {"), "{qml}");
-        assert!(qml.contains("source: card"), "{qml}");
-        assert!(qml.contains("visible: false"), "{qml}");
-        document.read_with(cx, |doc, _| {
-            let info = doc.scene().types().get("CardGlow").expect("registered");
-            assert!(scene::multi_effect::is_effect_type(info));
-        });
-
-        // Switching a node off and saving keeps it in the file, off; opening reads it back.
-        click("effect-node-toggle-0", cx);
-        click("effect-save", cx);
-        let file = std::fs::read_to_string(dir.path().join("CardGlow.qml")).unwrap();
-        assert!(file.contains("// off: colorization:"), "{file}");
-        click("effect-new", cx);
-        assert!(composer.read_with(cx, |view, _| view.composition().nodes.is_empty()));
-        click("effect-open-0", cx);
-        composer.read_with(cx, |view, _| {
-            let nodes = &view.composition().nodes;
-            assert_eq!(nodes.len(), 2);
-            assert!(!nodes[0].enabled && nodes[1].enabled);
         });
     }
 }

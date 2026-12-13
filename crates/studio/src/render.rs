@@ -197,7 +197,7 @@ pub struct SceneRenderer<'a> {
     pub hidden: HashSet<ItemId>,
     /// Items drawn without their own look, only as a frame for their children.
     pub bare: HashSet<ItemId>,
-    /// An item drawn even though it is not visible: the source a 2D effect shows.
+    /// An item drawn even though it is not visible, such as a preview's own root.
     pub force_visible: Option<ItemId>,
 }
 
@@ -272,43 +272,22 @@ impl SceneRenderer<'_> {
 
         let opacity = eval.number(id, "opacity").unwrap_or(1.).clamp(0., 1.) as f32;
         // A rotated item, with everything in it, is drawn as turned vector paths.
-        // So is a design effect's layer blur, which is then drawn blurred.
         let rotation = eval.number(id, "rotation").unwrap_or(0.);
         let effect = eval
             .document()
             .item(id)
             .and_then(|item| item.effect.clone());
-        let layer_blur = effect
-            .as_ref()
-            .filter(|e| e.layer_blur_visible)
-            .map_or(0., |e| e.layer_blur.max(0.));
         let turned = rotation
             .rem_euclid(360.)
             .min(360. - rotation.rem_euclid(360.))
             > 0.01;
-        if turned || layer_blur > 0. {
-            let rotation = if turned { rotation } else { 0. };
-            return Some(
-                self.render_rotated(id, geometry, scene_rect, rotation, child_clip, layer_blur),
-            );
+        if turned {
+            return Some(self.render_rotated(id, geometry, scene_rect, rotation, child_clip));
         }
-        // A background blur draws the item behind, blurred, under this item's own look.
-        let backdrop = effect
-            .as_ref()
-            .filter(|e| e.background_blur_visible && e.background_blur > 0.)
-            .and_then(|e| self.backdrop(id, scene_rect, e));
         let base = div()
             .absolute()
-            .left(self.f(if backdrop.is_some() {
-                0.
-            } else {
-                geometry.origin.x
-            }))
-            .top(self.f(if backdrop.is_some() {
-                0.
-            } else {
-                geometry.origin.y
-            }))
+            .left(self.f(geometry.origin.x))
+            .top(self.f(geometry.origin.y))
             .w(self.f(geometry.size.x))
             .h(self.f(geometry.size.y))
             .when(opacity < 1., |el| el.opacity(opacity))
@@ -319,19 +298,20 @@ impl SceneRenderer<'_> {
         } else {
             self.decorate(id, base, geometry.size)
         };
-        // Design effects: drop and inner shadows.
+        // Design effects: drop shadows. Blurs and inner shadows, which designs running
+        // without Qt cannot show, are kept in the file but not drawn.
         if let Some(effect) = &effect {
             el.style().box_shadow = Some(
                 effect
                     .shadows
                     .iter()
-                    .filter(|shadow| shadow.visible)
+                    .filter(|shadow| shadow.visible && !shadow.inner)
                     .map(|shadow| gpui::BoxShadow {
                         color: hsla(shadow.color),
                         offset: gpui::point(self.f(shadow.offset_x), self.f(shadow.offset_y)),
                         blur_radius: self.f(shadow.blur),
                         spread_radius: self.f(shadow.spread),
-                        inset: shadow.inner,
+                        inset: false,
                     })
                     .collect(),
             );
@@ -353,7 +333,6 @@ impl SceneRenderer<'_> {
                 .filter_map(|child| self.render_item(child, content_origin, child_clip)),
         );
         children.extend(self.delegates(id, geometry.size));
-        children.extend(self.effect_source(id, geometry.size));
         // A drawn border would push the children in, as a box's content sits inside its
         // border; in QML children are placed from the item's own corner.
         let border = if !self.bare.contains(&id)
@@ -385,74 +364,7 @@ impl SceneRenderer<'_> {
             el.children(children)
         };
         let el = el.children(self.bars(id, geometry.size));
-        Some(match backdrop {
-            Some(backdrop) => div()
-                .absolute()
-                .left(self.f(geometry.origin.x))
-                .top(self.f(geometry.origin.y))
-                .w(self.f(geometry.size.x))
-                .h(self.f(geometry.size.y))
-                .child(backdrop)
-                .child(el)
-                .into_any_element(),
-            None => el.into_any_element(),
-        })
-    }
-
-    /// The blurred view of a background blur's layer behind `id`, clipped to `id`'s box
-    /// with its corners. The item itself is left out when it lies inside the layer.
-    fn backdrop(
-        &mut self,
-        id: ItemId,
-        scene_rect: Rect,
-        effect: &scene::DesignEffect,
-    ) -> Option<AnyElement> {
-        let eval = self.eval;
-        let doc = eval.document();
-        let layer = doc.find_by_name(effect.background_layer.as_deref()?)?.id;
-        if doc.is_ancestor_or_self(id, layer) {
-            return None;
-        }
-        let behind = eval.scene_rect(layer);
-        let at = crate::rotated_paint::item_transform(
-            Vec2 {
-                x: behind.origin.x - scene_rect.origin.x,
-                y: behind.origin.y - scene_rect.origin.y,
-            },
-            0.,
-            (0., 0.),
-        );
-        let newly_hidden = self.hidden.insert(id);
-        let mut cmds = Vec::new();
-        crate::rotated_paint::collect(self, layer, at, 1., &mut cmds);
-        if newly_hidden {
-            self.hidden.remove(&id);
-        }
-        let radius = if doc.item(id)?.type_name == "Rectangle" {
-            eval.number(id, "radius").unwrap_or(0.).max(0.)
-        } else {
-            0.
-        };
-        let blurred = crate::blur_paint::Blurred {
-            cmds,
-            sigma: effect.background_blur / 2.,
-            clip: Some(radius),
-            mask: None,
-            color: Default::default(),
-        };
-        Some(
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .size_full()
-                .child(crate::blur_paint::element(
-                    blurred,
-                    scene_rect.size,
-                    self.scale,
-                ))
-                .into_any_element(),
-        )
+        Some(el.into_any_element())
     }
 
     fn render_rotated(
@@ -462,7 +374,6 @@ impl SceneRenderer<'_> {
         scene_rect: Rect,
         rotation: f64,
         child_clip: Option<(f64, f64, f64, f64)>,
-        blur: f64,
     ) -> AnyElement {
         use crate::rotated_paint as rp;
         let eval = self.eval;
@@ -495,18 +406,7 @@ impl SceneRenderer<'_> {
                 b.clip = None;
             }
         }
-        let paint = if blur > 0. {
-            let blurred = crate::blur_paint::Blurred {
-                cmds,
-                sigma: blur / 2.,
-                clip: None,
-                mask: None,
-                color: Default::default(),
-            };
-            crate::blur_paint::element(blurred, geometry.size, self.scale).into_any_element()
-        } else {
-            rp::element(cmds, self.scale).into_any_element()
-        };
+        let paint = rp::element(cmds, self.scale).into_any_element();
         div()
             .absolute()
             .left(self.f(geometry.origin.x))
@@ -515,167 +415,6 @@ impl SceneRenderer<'_> {
             .h(self.f(geometry.size.y))
             .child(paint)
             .into_any_element()
-    }
-
-    /// What a 2D effect draws: its source item, with the shadow or glow, colorization and
-    /// brightness the canvas can show. Blur and masks show in Live Preview only.
-    fn effect_source(&self, id: ItemId, size: Vec2) -> Option<AnyElement> {
-        let eval = self.eval;
-        let doc = eval.document();
-        let info = doc.types().get(&doc.item(id)?.type_name)?;
-        if !scene::multi_effect::is_effect_type(info) {
-            return None;
-        }
-        let scene::Value::Item(source) = eval.value(id, "source") else {
-            return None;
-        };
-        // An effect inside its own source would draw itself forever.
-        if doc.is_ancestor_or_self(source, id) {
-            return None;
-        }
-        let mut sub = SceneRenderer {
-            eval,
-            base_dir: self.base_dir.clone(),
-            boxes: Vec::new(),
-            scale: self.scale,
-            hidden: self.hidden.clone(),
-            bare: HashSet::new(),
-            force_visible: Some(source),
-        };
-        let element = sub.render_item(source, Vec2::default(), None)?;
-        let source_geometry = eval.geometry(source);
-        let flag = |prop: &str| eval.bool(id, prop).unwrap_or(false);
-        let num = |prop: &str, default: f64| eval.number(id, prop).unwrap_or(default);
-        // Blur and mask: the source drawn on the CPU, blurred, then kept where the mask is.
-        let blur = if flag("blurEnabled") {
-            num("blur", 0.).clamp(0., 1.)
-                * num("blurMax", 32.).max(0.)
-                * (1. + num("blurMultiplier", 0.).max(0.))
-        } else {
-            0.
-        };
-        let mask = match eval.value(id, "maskSource") {
-            scene::Value::Item(mask) if flag("maskEnabled") && mask != id => {
-                let mask_size = eval.geometry(mask).size;
-                let stretch = crate::rotated_paint::Affine::scale(1.);
-                let stretch = crate::rotated_paint::Affine {
-                    a: if mask_size.x > 0. {
-                        size.x / mask_size.x
-                    } else {
-                        1.
-                    },
-                    d: if mask_size.y > 0. {
-                        size.y / mask_size.y
-                    } else {
-                        1.
-                    },
-                    ..stretch
-                }
-                // The drawing below is placed at the source's own position.
-                .then(crate::rotated_paint::Affine::translate(
-                    source_geometry.origin.x,
-                    source_geometry.origin.y,
-                ));
-                let mut cmds = Vec::new();
-                crate::rotated_paint::collect(&sub, mask, stretch, 1., &mut cmds);
-                Some((
-                    cmds,
-                    crate::blur_paint::MaskRamp {
-                        min: num("maskThresholdMin", 0.),
-                        max: num("maskThresholdMax", 1.),
-                        inverted: flag("maskInverted"),
-                    },
-                ))
-            }
-            _ => None,
-        };
-        let tint = eval
-            .color(id, "colorizationColor")
-            .unwrap_or(Rgba::rgb(0xff0000));
-        let adjust = crate::blur_paint::ColorAdjust {
-            brightness: num("brightness", 0.).clamp(-1., 1.) as f32,
-            contrast: num("contrast", 0.).clamp(-1., 1.) as f32,
-            saturation: num("saturation", 0.).clamp(-1., 1.) as f32,
-            colorization: num("colorization", 0.).clamp(0., 1.) as f32,
-            colorization_color: [tint.r, tint.g, tint.b],
-        };
-        let element = if blur > 0. || mask.is_some() || !adjust.is_identity() {
-            let mut cmds = Vec::new();
-            crate::rotated_paint::collect(
-                &sub,
-                source,
-                crate::rotated_paint::Affine::translate(
-                    source_geometry.origin.x,
-                    source_geometry.origin.y,
-                ),
-                1.,
-                &mut cmds,
-            );
-            // Qt's MultiEffect blur, built from mipmap levels, is softer than a Gaussian
-            // of its radius: about a quarter of the radius as sigma, measured against Qt.
-            let blurred = crate::blur_paint::Blurred {
-                cmds,
-                sigma: blur / 4.5,
-                clip: None,
-                mask,
-                color: adjust,
-            };
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(self.f(size.x))
-                .h(self.f(size.y))
-                .child(crate::blur_paint::element(blurred, size, self.scale))
-                .into_any_element()
-        } else {
-            element
-        };
-        let radius = if doc.item(source)?.type_name == "Rectangle" {
-            eval.number(source, "radius").unwrap_or(0.).max(0.)
-        } else {
-            0.
-        };
-        let layer = || {
-            div()
-                .absolute()
-                .left_0()
-                .top_0()
-                .w(self.f(size.x))
-                .h(self.f(size.y))
-                .rounded(self.f(radius))
-        };
-        let mut out = div().absolute().left_0().top_0().size_full();
-        if flag("shadowEnabled") {
-            let color = eval.color(id, "shadowColor").unwrap_or(Rgba::rgb(0x000000));
-            let opacity = num("shadowOpacity", 1.).clamp(0., 1.) as f32;
-            out = out.child(layer().shadow(vec![gpui::BoxShadow {
-                color: hsla(color).opacity(opacity),
-                offset: gpui::point(
-                    self.f(num("shadowHorizontalOffset", 0.)),
-                    self.f(num("shadowVerticalOffset", 0.)),
-                ),
-                // GPUI's shadow blur is a Gaussian's sigma; Qt's shadow, like its blur,
-                // is about a 4.5th of the radius, measured against Qt.
-                blur_radius: self.f(num("shadowBlur", 1.).clamp(0., 1.)
-                    * num("blurMax", 32.).max(0.)
-                    * (1. + num("blurMultiplier", 0.).max(0.))
-                    / 4.5),
-                // shadowScale grows the shadow around the item's center.
-                spread_radius:
-                    self.f((num("shadowScale", 1.).max(0.) - 1.) * size.x.min(size.y) / 2.),
-                inset: false,
-            }]));
-        }
-        out = out.child(
-            div()
-                .absolute()
-                .left(self.f(-source_geometry.origin.x))
-                .top(self.f(-source_geometry.origin.y))
-                .size_full()
-                .child(element),
-        );
-        Some(out.into_any_element())
     }
 
     /// What an instance of a project component looks like: the component file drawn at
