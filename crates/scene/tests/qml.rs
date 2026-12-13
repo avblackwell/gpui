@@ -369,6 +369,7 @@ fn removed_and_new_content() {
 
 #[test]
 fn other_formatting_is_normalized_once() {
+    // An object on one line stays on it while unchanged; the rest takes the editor's style.
     let text = "import QtQuick\nRectangle { id: r; width: 10\n  Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n";
     let doc = load(text);
     let label = doc.find_by_name("text1").unwrap();
@@ -377,7 +378,7 @@ fn other_formatting_is_normalized_once() {
     let saved = doc.to_qml();
     assert_eq!(
         saved,
-        "import QtQuick\nRectangle {\n    id: r\n    width: 10\n    Text {\n        font.pixelSize: 12\n        font.bold: true\n        text: \"a\"\n    }\n}\n"
+        "import QtQuick\nRectangle {\n    id: r\n    width: 10\n    Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n"
     );
     assert_eq!(load(&saved).to_qml(), saved);
 }
@@ -396,9 +397,20 @@ fn qt6_property_changes_are_read() {
         state.overrides[&(label, "font.bold".to_string())],
         PropValue::Bool(true)
     );
-    // Written back in the classic form, which Qt 5 and Qt 6 both read.
+    // Unchanged, it saves as it was. Edited, it is written in the classic form, which
+    // Qt 5 and Qt 6 both read.
+    assert_eq!(doc.to_qml(), text);
+    let state = state.id;
+    let mut doc = doc;
+    doc.apply(Op::SetProp {
+        id: label,
+        state: Some(state),
+        prop: "text".into(),
+        value: Some(PropValue::String("On!".into())),
+    })
+    .unwrap();
     let saved = doc.to_qml();
-    assert!(saved.contains("PropertyChanges {\n                target: label\n                text: \"On\"\n                font.bold: true\n"), "{saved}");
+    assert!(saved.contains("PropertyChanges {\n                target: label\n                text: \"On!\"\n                font.bold: true\n"), "{saved}");
     assert_eq!(content(&load(&saved)), content(&doc));
 }
 
@@ -523,4 +535,30 @@ fn imported_script_functions_are_called() {
     let eval = scene::Evaluator::with_measure(&doc, None, &Host);
     assert_eq!(eval.text(id, "text").as_deref(), Some("Item 3"));
     assert_eq!(doc.to_qml(), text);
+}
+
+/// Objects written on one line stay on it until they are edited.
+#[test]
+fn one_line_objects_save_on_one_line() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nRow {\n    Rectangle { color: \"pink\" }\n    Page { Label { text: \"Swipe\" } }\n    Label {\n        id: plain\n        text: \"Plain\"\n    }\n}\n";
+    let mut doc = load(text);
+    assert_eq!(doc.to_qml(), text);
+    let label = doc
+        .items()
+        .find(|item| item.type_name == "Label" && item.name != "plain")
+        .unwrap()
+        .id;
+    doc.apply(Op::SetProp {
+        id: label,
+        state: None,
+        prop: "text".into(),
+        value: Some(PropValue::String("Changed".into())),
+    })
+    .unwrap();
+    let saved = doc.to_qml();
+    assert!(saved.contains("    Rectangle { color: \"pink\" }\n"), "{saved}");
+    assert!(
+        saved.contains("    Page {\n        Label {\n            text: \"Changed\"\n        }\n    }\n"),
+        "{saved}"
+    );
 }

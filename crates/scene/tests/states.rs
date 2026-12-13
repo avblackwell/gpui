@@ -464,3 +464,23 @@ fn unchanged_states_save_as_they_were_read() {
     assert!(!text.contains("target: label"));
     assert!(text.contains("target: title"));
 }
+
+/// `states: State { ... }`, one state without a list, saves as it was until it is edited.
+#[test]
+fn a_single_state_saves_without_a_list() {
+    let text = "import QtQuick\n\nRectangle {\n    id: root\n    color: \"white\"\n\n    states: State {\n        name: \"dim\"\n        PropertyChanges {\n            root.color: \"gray\"\n        }\n    }\n}\n";
+    let mut doc = load(text);
+    assert_eq!(doc.to_qml(), text);
+    let dim = doc.find_state("dim").unwrap().id;
+    let root = doc.root();
+    doc.apply(Op::SetProp {
+        id: root,
+        state: Some(dim),
+        prop: "color".into(),
+        value: Some(PropValue::Color(scene::Rgba::rgb(0x000000))),
+    })
+    .unwrap();
+    let saved = doc.to_qml();
+    assert!(saved.contains("states: [\n        State {"), "{saved}");
+    assert!(saved.contains("color: \"#000000\""), "{saved}");
+}

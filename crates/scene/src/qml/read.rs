@@ -47,6 +47,8 @@ struct Draft<'a> {
     effect: Option<DesignEffect>,
     /// `Connections` objects with their text and column, targets not yet resolved.
     connections: Vec<(Connection, String, usize)>,
+    /// The object's whole text, when it is written on one line: `Label { text: "Hi" }`.
+    compact: Option<&'a str>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -189,6 +191,8 @@ pub(super) fn read_reserving(
     collect_ids(&root, &mut ids);
     let mut offsets = HashMap::new();
     collect_offsets(&root, text, &mut offsets);
+    let mut compact = Vec::new();
+    collect_compact(&root, 0, &mut compact);
     let id_of = |name: &str| ids.get(name).copied();
 
     // Build through ops, which validate names, types and value kinds. Parents come before
@@ -473,11 +477,27 @@ pub(super) fn read_reserving(
     let root_states: Vec<StateId> = doc.states_in(None).map(|state| state.id).collect();
     if states_ok && root_states.len() == state_texts.len() {
         let mut qml = (*doc.qml).clone();
+        qml.single_state = states_member.is_some_and(|member| {
+            matches!(
+                member.kind,
+                MemberKind::Property {
+                    value: Value::Object(_),
+                    ..
+                }
+            )
+        });
         for (id, (raw, column)) in root_states.into_iter().zip(state_texts) {
             if let Some(canonical) = super::write::state_text(&doc, id, 2) {
                 qml.states.insert(id, (raw.to_string(), column, canonical));
             }
         }
+        doc.qml = Arc::new(qml);
+    }
+    // Objects written on one line, to write back the same way while unchanged.
+    if !compact.is_empty() {
+        let texts = super::write::item_texts(&doc, compact);
+        let mut qml = (*doc.qml).clone();
+        qml.compact = texts;
         doc.qml = Arc::new(qml);
     }
     Ok(Loaded {
@@ -488,6 +508,16 @@ pub(super) fn read_reserving(
 }
 
 /// Where each item's type name starts in `text`.
+/// Objects written on one line, with their text and how deeply they are nested.
+fn collect_compact(draft: &Draft<'_>, depth: usize, out: &mut Vec<(ItemId, String, usize)>) {
+    if let Some(text) = draft.compact {
+        out.push((draft.id, text.to_string(), depth));
+    }
+    for child in &draft.children {
+        collect_compact(child, depth + 1, out);
+    }
+}
+
 fn collect_offsets(draft: &Draft<'_>, text: &str, out: &mut HashMap<ItemId, usize>) {
     out.insert(
         draft.id,
@@ -761,6 +791,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         custom: Vec::new(),
         effect: None,
         connections: Vec::new(),
+        compact: None,
         id: ItemId::new(),
         implicit: false,
     };
@@ -842,7 +873,11 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 }));
             }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
-                draft.children.push(self::draft(child, types, false));
+                let mut child_draft = self::draft(child, types, false);
+                if !member.text.contains('\n') {
+                    child_draft.compact = Some(member.text);
+                }
+                draft.children.push(child_draft);
                 draft.entries.push(DraftEntry::Done(Entry::Child));
                 draft.entries.extend(trailing_entry(member));
             }
@@ -1292,12 +1327,23 @@ fn collect_ids(draft: &Draft<'_>, ids: &mut HashMap<String, ItemId>) {
 /// anything the model cannot hold.
 /// The text and column of each `State { ... }` in a `states: [ ... ]` list.
 fn read_state_texts<'a>(member: &Member<'a>) -> Vec<(&'a str, usize)> {
-    let MemberKind::Property {
-        value: Value::Array(nodes),
-        ..
-    } = &member.kind
-    else {
-        return Vec::new();
+    let nodes = match &member.kind {
+        MemberKind::Property {
+            value: Value::Array(nodes),
+            ..
+        } => nodes,
+        // `states: State { ... }`: its closing brace is at the member's column.
+        MemberKind::Property {
+            value: Value::Object(_),
+            ..
+        } => {
+            return member
+                .text
+                .split_once(':')
+                .map(|(_, rest)| vec![(rest.trim_start(), member.column)])
+                .unwrap_or_default();
+        }
+        _ => return Vec::new(),
     };
     nodes
         .iter()
