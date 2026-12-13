@@ -4,12 +4,21 @@ A Qt Design Studio-style editor built on [GPUI](https://crates.io/crates/gpui) 0
 
 The window shows a sample scene from the shared document model:
 
-- **Components** (top left): the library of built-in QML types, grouped like Qt Design Studio
+- **Components** (top left, a tab beside Assets): the library of built-in QML types, grouped like Qt Design Studio
   (Basic, Positioner, Layout, Controls, Containers, Views, Instancers). Type to search. Drag a
   component onto a navigator row to add it inside that item (or after it, if the item is not a
   container), or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
+- **Assets** (top left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
+  files in the open file's folder and its subfolders, grouped by folder (click a folder to
+  fold it) with thumbnails, image sizes and font family names. Type in Filter to narrow the
+  list. Drag an image onto the canvas or onto a Navigator row to make an Image there
+  (sized to the picture); drag a font to make a Text set in that font. Double-click or
+  "Add to scene" adds one to the root. + copies files into the project (images into
+  `images/`, fonts into `fonts/`, and so on), as does dropping files from the system onto
+  the view. The list follows changes on disk. Project fonts are loaded so the canvas shows
+  them; to use them when running the QML on its own, load them with a `FontLoader`.
 - **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
   select, drag to move, Escape cancels a drag.
 - **States** (bottom of center): a card for the base state and each named state. Click a
@@ -149,7 +158,8 @@ crates/studio/src/
   workspace.rs     root view: toolbar, docked panels, status bar; handles undo and redo
   document.rs      the Document entity: wraps the scene, emits DocEvent::Changed
   selection.rs     the shared Selection entity
-  commands.rs      add, delete and reorder items
+  commands.rs      add, delete and reorder items; add the item an asset makes
+  assets.rs        scanning the project's assets, image sizes, font names, importing files
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, save and save as, and the "save changes?" prompt
@@ -159,7 +169,7 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
-  panels/          navigator, canvas, properties, states, transitions, timeline, curves
+  panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves
 ```
 
 ## Tests

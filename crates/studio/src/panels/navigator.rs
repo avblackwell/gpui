@@ -8,6 +8,7 @@ use gpui::{
 };
 use scene::ItemId;
 
+use super::assets::AssetDrag;
 use super::components::DraggedComponent;
 use super::{panel_header, small_button};
 use crate::commands;
@@ -88,6 +89,10 @@ impl Navigator {
                         })
                         .on_drop(cx.listener(move |this, dragged: &DraggedComponent, _, cx| {
                             commands::drop_on_item(&this.document, dragged.type_name, id, cx);
+                        }))
+                        .drag_over::<AssetDrag>(|row, _, _, _| row.bg(theme::selection()))
+                        .on_drop(cx.listener(move |this, drag: &AssetDrag, _, cx| {
+                            commands::add_asset_item(&this.document, &drag.0, Some(id), None, cx);
                         }))
                         .on_mouse_down(
                             MouseButton::Left,

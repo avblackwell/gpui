@@ -1,6 +1,7 @@
 //! Entry point: opens the editor window.
 
 mod actions;
+mod assets;
 mod commands;
 mod document;
 mod easing_editor;

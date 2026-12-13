@@ -1,5 +1,5 @@
-//! The root view: toolbar on top, the panels in the middle (Components above the
-//! Navigator on the left), status bar at the bottom.
+//! The root view: toolbar on top, the panels in the middle (the Components and Assets
+//! library above the Navigator on the left), status bar at the bottom.
 //!
 //! The workspace creates the shared `Document` and `Selection` entities and hands each
 //! panel a handle. It handles the editor-wide actions, such as undo and redo, and new,
@@ -21,12 +21,19 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    canvas::Canvas, components::Components, curves::CurvesView, navigator::Navigator,
-    properties::Properties, small_button, states::StatesView, timeline::Timeline,
-    transitions::TransitionsView,
+    assets::AssetsView, canvas::Canvas, components::Components, curves::CurvesView,
+    navigator::Navigator, properties::Properties, small_button, states::StatesView,
+    timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
+
+/// The library above the navigator, as in Qt Design Studio: Components or Assets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryTab {
+    Components,
+    Assets,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BottomTab {
@@ -41,6 +48,7 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     components: Entity<Components>,
     navigator: Entity<Navigator>,
+    assets: Entity<AssetsView>,
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
@@ -50,6 +58,7 @@ pub struct Workspace {
     transitions: Entity<TransitionsView>,
     /// Which view the dock below the canvas shows.
     bottom_tab: BottomTab,
+    library_tab: LibraryTab,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -110,6 +119,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             components: cx.new(|cx| Components::new(document.clone(), window, cx)),
             navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
+            assets: cx.new(|cx| AssetsView::new(document.clone(), cx)),
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
             timeline,
@@ -118,6 +128,7 @@ impl Workspace {
             states,
             transitions,
             bottom_tab: BottomTab::States,
+            library_tab: LibraryTab::Components,
             document,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -303,6 +314,50 @@ impl Workspace {
             .children(states)
     }
 
+    /// The tabs that pick the library shown above the navigator.
+    fn library_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab =
+            |id: &'static str, label: &'static str, tab: LibraryTab, cx: &mut Context<Self>| {
+                let active = self.library_tab == tab;
+                div()
+                    .id(id)
+                    .h_full()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(if active {
+                        theme::text()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .when(active, |t| t.bg(theme::panel_bg()))
+                    .hover(|s| s.text_color(theme::text()))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.library_tab = tab;
+                        cx.notify();
+                    }))
+            };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(theme::PANEL_HEADER_HEIGHT)
+            .bg(theme::header_bg())
+            .border_b_1()
+            .border_color(theme::border())
+            .text_xs()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(tab(
+                "tab-components",
+                "Components",
+                LibraryTab::Components,
+                cx,
+            ))
+            .child(tab("tab-assets", "Assets", LibraryTab::Assets, cx))
+    }
+
     /// The dock below the canvas: States, Transitions and Timeline as tabs.
     fn bottom_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.document.read(cx);
@@ -448,17 +503,21 @@ impl Render for Workspace {
                 div()
                     .w(theme::NAVIGATOR_WIDTH)
                     .flex_none()
-                    .border_r_1()
-                    .border_color(theme::border())
                     .flex()
                     .flex_col()
+                    .border_r_1()
+                    .border_color(theme::border())
+                    .child(self.library_tabs(cx))
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .border_b_1()
                             .border_color(theme::border())
-                            .child(self.components.clone()),
+                            .map(|pane| match self.library_tab {
+                                LibraryTab::Components => pane.child(self.components.clone()),
+                                LibraryTab::Assets => pane.child(self.assets.clone()),
+                            }),
                     )
                     .child(div().flex_1().min_h_0().child(self.navigator.clone())),
             )

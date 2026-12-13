@@ -9,7 +9,6 @@ use gpui::{
 };
 use scene::catalog::{self, Component, GROUPS};
 
-use super::panel_header;
 use crate::commands;
 use crate::document::Document;
 use crate::text_field::TextField;
@@ -233,7 +232,6 @@ impl Render for Components {
             .flex_col()
             .size_full()
             .bg(theme::panel_bg())
-            .child(panel_header("Components"))
             .child(search_row)
             .child(list)
     }
@@ -318,9 +316,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn dropping_on_the_canvas_adds_inside_the_container_under_the_pointer(
-        cx: &mut TestAppContext,
-    ) {
+    fn dropping_on_the_canvas_adds_inside_the_container_under_the_pointer(cx: &mut TestAppContext) {
         let (_, document, cx) = setup(cx);
         let start = document.read_with(cx, |doc, _| doc.scene().clone());
         let content = id(&document, "content", cx);

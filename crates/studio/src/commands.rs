@@ -2,8 +2,9 @@
 //! single undoable transaction.
 
 use gpui::{App, Entity, Point};
-use scene::{catalog, ItemId, Op};
+use scene::{catalog, Item, ItemId, Op, PropValue, Subtree};
 
+use crate::assets::Asset;
 use crate::document::Document;
 
 /// Adds a new item from the Components library inside the primary selection if it is a
@@ -124,4 +125,79 @@ pub fn reorder_selection(document: &Entity<Document>, delta: isize, cx: &mut App
             })
         });
     });
+}
+
+/// Adds the item an asset makes (an Image for a picture, a Text in that family for a
+/// font) inside `parent`, or where `add_item` would put it, at `position` in the parent's
+/// coordinates, and selects it. Returns false for assets that make no item.
+pub fn add_asset_item(
+    document: &Entity<Document>,
+    asset: &Asset,
+    parent: Option<ItemId>,
+    position: Option<(f64, f64)>,
+    cx: &mut App,
+) -> bool {
+    let Some(type_name) = asset.kind.item_type() else {
+        return false;
+    };
+    document.update(cx, |doc, cx| {
+        let scene = doc.scene();
+        let parent = parent
+            .filter(|id| scene.contains(*id))
+            .unwrap_or(scene.root());
+        let index = scene.item(parent).map_or(0, |item| item.children.len());
+        let stem = asset
+            .file_name()
+            .rsplit_once('.')
+            .map_or(asset.file_name(), |(stem, _)| stem);
+        let base: String = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let base = match base.chars().next() {
+            Some(c) if c.is_ascii_alphabetic() => {
+                let mut name = c.to_ascii_lowercase().to_string();
+                name.push_str(&base[1..]);
+                name
+            }
+            _ => type_name.to_ascii_lowercase(),
+        };
+        let (x, y) = position.unwrap_or((20., 20.));
+        let mut item = Item::new(type_name, scene.unique_name(&base))
+            .with_prop("x", PropValue::Number(x.round()))
+            .with_prop("y", PropValue::Number(y.round()));
+        match type_name {
+            "Image" => {
+                let (w, h) = asset.size.unwrap_or((100, 100));
+                item = item
+                    .with_prop("source", PropValue::Url(asset.relative.clone()))
+                    .with_prop("width", PropValue::Number(f64::from(w)))
+                    .with_prop("height", PropValue::Number(f64::from(h)))
+                    .with_prop("fillMode", PropValue::Enum("PreserveAspectFit".into()));
+            }
+            _ => {
+                let family = asset.family.clone().unwrap_or_else(|| stem.to_string());
+                item = item
+                    .with_prop("text", PropValue::String(family.clone()))
+                    .with_prop("font.family", PropValue::String(family))
+                    .with_prop("font.pixelSize", PropValue::Int(24))
+                    .with_prop("width", PropValue::Number(200.))
+                    .with_prop("height", PropValue::Number(32.));
+            }
+        }
+        let id = item.id;
+        let _ = doc.transact(
+            format!("Add {}", asset.file_name()),
+            Some(vec![id]),
+            cx,
+            |tx| {
+                tx.apply(Op::InsertItem {
+                    subtree: Subtree::single(item),
+                    parent,
+                    index,
+                })
+            },
+        );
+    });
+    true
 }
