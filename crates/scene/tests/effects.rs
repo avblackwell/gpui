@@ -42,7 +42,10 @@ fn effects_are_read_and_kept_as_written() {
     assert_eq!(effect.shadows[0].blur, 8.);
     assert_eq!(effect.shadows[0].offset_y, 2.);
     assert!(effect.shadows[1].inner);
-    assert_eq!(effect.shadows[1].color, Rgba::from_hex("#80ff0000").unwrap());
+    assert_eq!(
+        effect.shadows[1].color,
+        Rgba::from_hex("#80ff0000").unwrap()
+    );
     assert_eq!(doc.to_qml(), FILE);
 }
 
@@ -78,7 +81,9 @@ fn edited_effects_are_rewritten_and_read_back() {
 
 #[test]
 fn effects_can_be_added_and_removed() {
-    let mut doc = load("import QtQuick\nItem {\n    Rectangle {\n        id: a\n        width: 10\n    }\n}\n");
+    let mut doc = load(
+        "import QtQuick\nItem {\n    Rectangle {\n        id: a\n        width: 10\n    }\n}\n",
+    );
     let a = doc.find_by_name("a").unwrap().id;
     doc.apply(Op::SetDesignEffect {
         id: a,
@@ -88,7 +93,11 @@ fn effects_can_be_added_and_removed() {
     assert!(doc
         .to_qml()
         .contains("        width: 10\n        DesignEffect {\n            effects: [\n                DesignDropShadow {}\n            ]\n        }\n"));
-    doc.apply(Op::SetDesignEffect { id: a, effect: None }).unwrap();
+    doc.apply(Op::SetDesignEffect {
+        id: a,
+        effect: None,
+    })
+    .unwrap();
     assert!(!doc.to_qml().contains("DesignEffect"));
     let mut bad = DesignEffect::default();
     bad.shadows.push(Shadow {

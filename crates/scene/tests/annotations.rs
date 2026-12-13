@@ -78,11 +78,21 @@ fn editing_annotations_is_undoable() {
         "{text}"
     );
     assert!(text.contains(r#"globalAnnotationStatus:"2""#), "{text}");
-    assert!(!text.contains("customId") && !text.contains("globalAnnotation:"), "{text}");
+    assert!(
+        !text.contains("customId") && !text.contains("globalAnnotation:"),
+        "{text}"
+    );
 
     let reread = load(&text);
     assert_eq!(
-        reread.item(reread.root()).unwrap().annotation.as_ref().unwrap().comments[0].text,
+        reread
+            .item(reread.root())
+            .unwrap()
+            .annotation
+            .as_ref()
+            .unwrap()
+            .comments[0]
+            .text,
         "Two\nlines"
     );
     assert!(reread.find_by_name("button").unwrap().annotation.is_none());

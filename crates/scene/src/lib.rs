@@ -11,9 +11,9 @@
 
 mod annotation;
 pub mod catalog;
-mod effect;
 mod document;
 mod easing;
+mod effect;
 pub mod eval;
 mod history;
 mod id;
@@ -27,12 +27,12 @@ mod types;
 mod value;
 
 pub use annotation::{Annotation, Comment, FileAnnotation, ReviewStatus};
-pub use effect::{DesignEffect, Shadow, DESIGN_EFFECTS_MODULE};
 pub use document::{EditorFlags, Item, SceneDocument, State};
 pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,
     Handle, SPLINE, STEP,
 };
+pub use effect::{DesignEffect, Shadow, DESIGN_EFFECTS_MODULE};
 pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ConnectionId, ItemId, StateId, TimelineId, TransitionId};

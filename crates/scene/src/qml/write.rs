@@ -45,9 +45,7 @@ pub(super) fn write(doc: &SceneDocument) -> String {
         }
     }
     let footer = doc.qml.footer.as_deref().unwrap_or("\n");
-    writer
-        .out
-        .push_str(&super::designer::write(footer, &data));
+    writer.out.push_str(&super::designer::write(footer, &data));
     writer.out
 }
 
@@ -505,7 +503,10 @@ impl<'d> Writer<'d> {
             let at = plan
                 .iter()
                 .rposition(|out| {
-                    matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..) | Out::Custom(..))
+                    matches!(
+                        out,
+                        Out::Prop(..) | Out::Id | Out::Extra(..) | Out::Custom(..)
+                    )
                 })
                 .map_or(0, |i| i + 1);
             plan.insert(at, Out::Effect(None));

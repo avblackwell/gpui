@@ -159,7 +159,12 @@ pub fn read(footer: &str) -> DesignerData {
         return data;
     };
     for (i, pairs) in entries {
-        let get = |key: &str| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| unquote(v));
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| unquote(v))
+        };
         let has = |key: &str| get(key).as_deref() == Some("true");
         let flags = EditorFlags {
             locked: has("locked"),
@@ -330,7 +335,10 @@ mod tests {
         cleared.annotations.clear();
         cleared.file = FileAnnotation::default();
         let out = write(&out, &cleared);
-        assert!(out.contains("D{i:0;autoSize:true;height:480;width:640}D{i:2;locked:true}"), "{out}");
+        assert!(
+            out.contains("D{i:0;autoSize:true;height:480;width:640}D{i:2;locked:true}"),
+            "{out}"
+        );
     }
 
     fn data_with_flags(data: &DesignerData) -> DesignerData {

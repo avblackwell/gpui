@@ -119,6 +119,13 @@ The window shows a sample scene from the shared document model:
   selection, the root or the first selected item) and spreads them evenly by edges, centers
   or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
   stay where they are, with a note in the status bar.
+- **Value editors** (Properties): the color swatch opens a color picker with a
+  saturation and value square, hue and alpha bars, a hex field, standard swatches and the
+  colors you used last. Choices such as Fill mode open a list. Image sources and
+  `font.family` have a ▾ list of the project's images and fonts (and Browse… to import one,
+  or the system fonts). The ⋯ beside each property sets or edits a binding, resets the
+  property, inserts a keyframe, or exports it as a property alias on the root item. A bound
+  property shows ƒ, and typing an expression into it changes the binding.
 - **Effects** (Properties): Add Effects gives an item Qt Design Studio's design effects (beta,
   `QtQuick.Studio.DesignEffects`, imported when needed): a layer blur, a background blur
   with the item behind it, and stacked drop and inner shadows with blur, spread, offset,
@@ -266,6 +273,7 @@ crates/studio/src/
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
   annotation_editor.rs  the Annotation Editor dialog for items and the file
+  color_picker.rs  the color picker popup for color properties
   dock/            docking: the layout model (layout.rs), saved workspaces (workspaces.rs) and
                    the dock host with tabs, drag and drop, splitters, floating views and the
                    Workspace Manager (host.rs)
