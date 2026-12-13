@@ -1,0 +1,364 @@
+//! Draws a scene as GPUI elements, the way QtQuick would show it.
+//!
+//! Every item becomes an absolutely positioned `div` inside its parent's, so opacity,
+//! visibility and clipping apply to whole subtrees as in Qt. Values come from a
+//! [`scene::Evaluator`], so bindings, anchors and layouts are applied.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, Div, FontStyle,
+    FontWeight, Hsla, ObjectFit, Pixels, SharedString, TextAlign, TextRun, WindowTextSystem,
+};
+use scene::eval::{Font, TextMeasure};
+use scene::{Evaluator, ItemId, Rect, Rgba, Vec2};
+
+/// An item's box in scene coordinates (relative to the root's top-left), with the clip
+/// its ancestors apply. Used for hit testing and selection outlines.
+#[derive(Clone, Copy, Debug)]
+pub struct ItemBox {
+    pub id: ItemId,
+    pub rect: Rect,
+    /// The item's `x` and `y` in its parent, as evaluated.
+    pub local: Vec2,
+    /// `(left, top, right, bottom)` of the visible area, if an ancestor clips.
+    pub clip: Option<(f64, f64, f64, f64)>,
+}
+
+impl ItemBox {
+    pub fn contains(&self, p: (f64, f64)) -> bool {
+        let r = &self.rect;
+        let inside = p.0 >= r.origin.x
+            && p.0 < r.origin.x + r.size.x
+            && p.1 >= r.origin.y
+            && p.1 < r.origin.y + r.size.y;
+        inside
+            && self.clip.is_none_or(|(left, top, right, bottom)| {
+                p.0 >= left && p.0 < right && p.1 >= top && p.1 < bottom
+            })
+    }
+}
+
+pub fn hsla(c: Rgba) -> Hsla {
+    gpui::Rgba {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a: c.a,
+    }
+    .into()
+}
+
+/// Measures text with the window's text system, so implicit sizes match what is drawn.
+pub struct GpuiMeasure<'a> {
+    pub text_system: &'a WindowTextSystem,
+    /// The default font, for Text items that set no family.
+    pub default_font: gpui::Font,
+}
+
+impl GpuiMeasure<'_> {
+    fn font(&self, font: &Font) -> gpui::Font {
+        let mut out = self.default_font.clone();
+        if let Some(family) = &font.family {
+            out.family = SharedString::from(family.clone());
+        }
+        if font.bold {
+            out.weight = FontWeight::BOLD;
+        }
+        if font.italic {
+            out.style = FontStyle::Italic;
+        }
+        out
+    }
+}
+
+impl TextMeasure for GpuiMeasure<'_> {
+    fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2 {
+        let line_height = font.line_height();
+        if text.is_empty() {
+            return Vec2 {
+                x: 0.,
+                y: line_height,
+            };
+        }
+        let run = TextRun {
+            len: text.len(),
+            font: self.font(font),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let lines = self.text_system.shape_text(
+            SharedString::from(text.to_string()),
+            px(font.pixel_size as f32),
+            &[run],
+            wrap_width.map(|w| px(w as f32)),
+            None,
+        );
+        let Ok(lines) = lines else {
+            return Vec2 {
+                x: 0.,
+                y: line_height,
+            };
+        };
+        let mut size = Vec2::default();
+        for line in &lines {
+            let line_size = line.size(px(line_height as f32));
+            size.x = size.x.max(f64::from(f32::from(line_size.width)));
+            size.y += f64::from(f32::from(line_size.height));
+        }
+        Vec2 {
+            x: size.x.ceil(),
+            y: size.y,
+        }
+    }
+}
+
+/// Builds the element tree for the scene and records each visible item's box, in paint
+/// order, into `boxes`.
+pub struct SceneRenderer<'a> {
+    pub eval: &'a Evaluator<'a>,
+    /// The folder of the open file, for relative image sources.
+    pub base_dir: Option<PathBuf>,
+    pub boxes: Vec<ItemBox>,
+}
+
+fn f(n: f64) -> Pixels {
+    px(n as f32)
+}
+
+impl SceneRenderer<'_> {
+    /// The root item's element, or `None` if the root is hidden.
+    pub fn render_root(&mut self) -> Option<AnyElement> {
+        let root = self.eval.document().root();
+        self.render_item(root, Vec2::default(), None)
+    }
+
+    fn render_item(
+        &mut self,
+        id: ItemId,
+        parent_origin: Vec2,
+        clip: Option<(f64, f64, f64, f64)>,
+    ) -> Option<AnyElement> {
+        let eval = self.eval;
+        if !eval.visible(id) {
+            return None;
+        }
+        let geometry = eval.geometry(id);
+        let scene_rect = Rect {
+            origin: Vec2 {
+                x: parent_origin.x + geometry.origin.x,
+                y: parent_origin.y + geometry.origin.y,
+            },
+            size: geometry.size,
+        };
+        self.boxes.push(ItemBox {
+            id,
+            rect: scene_rect,
+            local: geometry.origin,
+            clip,
+        });
+        let child_clip = if eval.bool(id, "clip").unwrap_or(false) {
+            let (l, t) = (scene_rect.origin.x, scene_rect.origin.y);
+            let (r, b) = (l + scene_rect.size.x, t + scene_rect.size.y);
+            Some(match clip {
+                Some((cl, ct, cr, cb)) => (l.max(cl), t.max(ct), r.min(cr), b.min(cb)),
+                None => (l, t, r, b),
+            })
+        } else {
+            clip
+        };
+
+        let opacity = eval.number(id, "opacity").unwrap_or(1.).clamp(0., 1.) as f32;
+        let base = div()
+            .absolute()
+            .left(f(geometry.origin.x))
+            .top(f(geometry.origin.y))
+            .w(f(geometry.size.x))
+            .h(f(geometry.size.y))
+            .when(opacity < 1., |el| el.opacity(opacity))
+            .when(child_clip != clip, |el| el.overflow_hidden());
+        let el = self.decorate(id, base, geometry.size);
+        let children: Vec<AnyElement> = eval
+            .paint_order(id)
+            .into_iter()
+            .filter_map(|child| self.render_item(child, scene_rect.origin, child_clip))
+            .collect();
+        Some(el.children(children).into_any_element())
+    }
+
+    /// The item's own drawing, by type.
+    fn decorate(&self, id: ItemId, base: Div, size: Vec2) -> Div {
+        let eval = self.eval;
+        let Some(item) = eval.document().item(id) else {
+            return base;
+        };
+        let text = |prop: &str| eval.text(id, prop).unwrap_or_default();
+        match item.type_name.as_str() {
+            "Rectangle" => {
+                let radius = eval
+                    .number(id, "radius")
+                    .unwrap_or(0.)
+                    .clamp(0., size.x.min(size.y) / 2.);
+                let border = eval.number(id, "border.width").unwrap_or(0.).max(0.);
+                let base = match eval.gradient(id) {
+                    Some((horizontal, stops)) => {
+                        let (first, last) = (stops[0], stops[stops.len() - 1]);
+                        base.bg(linear_gradient(
+                            if horizontal { 90. } else { 180. },
+                            linear_color_stop(hsla(first.1), first.0 as f32),
+                            linear_color_stop(hsla(last.1), last.0 as f32),
+                        ))
+                    }
+                    None => base.bg(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0xffffff)))),
+                };
+                base.rounded(f(radius)).when(border > 0., |el| {
+                    el.border(f(border)).border_color(hsla(
+                        eval.color(id, "border.color")
+                            .unwrap_or(Rgba::rgb(0x000000)),
+                    ))
+                })
+            }
+            "Text" => self.text(id, base),
+            "Image" => self.image(id, base, size),
+            "Button" => base
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0xe0e0e0))
+                .text_size(px(14.))
+                .text_color(rgb(0x26282a))
+                .when(!eval.bool(id, "enabled").unwrap_or(true), |el| {
+                    el.text_color(rgb(0xa0a0a0))
+                })
+                .child(text("text")),
+            "TextField" => {
+                let value = text("text");
+                let (label, color) = if value.is_empty() {
+                    (text("placeholderText"), rgb(0x909090))
+                } else {
+                    (value, rgb(0x202020))
+                };
+                base.flex()
+                    .items_center()
+                    .px(px(10.))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(rgb(0xbdbebf))
+                    .text_size(px(14.))
+                    .text_color(color)
+                    .whitespace_nowrap()
+                    .child(label)
+            }
+            // Item and the positioners and layouts draw nothing themselves.
+            _ => base,
+        }
+    }
+
+    fn text(&self, id: ItemId, base: Div) -> Div {
+        let eval = self.eval;
+        let font = eval.font(id);
+        let text = eval.text(id, "text").unwrap_or_default();
+        let h_align = eval
+            .enum_name(id, "horizontalAlignment")
+            .unwrap_or_default();
+        let v_align = eval.enum_name(id, "verticalAlignment").unwrap_or_default();
+        let elide = eval.enum_name(id, "elide").unwrap_or_default();
+        let wraps = eval.wraps(id);
+        let line = div()
+            .w_full()
+            .text_align(match h_align.as_str() {
+                "AlignHCenter" => TextAlign::Center,
+                "AlignRight" => TextAlign::Right,
+                _ => TextAlign::Left,
+            })
+            .when(!wraps, |el| el.whitespace_nowrap())
+            .when(elide != "ElideNone" && !elide.is_empty(), |el| {
+                let el = el.overflow_hidden().whitespace_nowrap();
+                match elide.as_str() {
+                    "ElideLeft" => el.text_ellipsis_start(),
+                    "ElideMiddle" => el.text_ellipsis_middle(),
+                    _ => el.text_ellipsis(),
+                }
+            })
+            .child(text);
+        base.flex()
+            .flex_col()
+            .map(|el| match v_align.as_str() {
+                "AlignVCenter" => el.justify_center(),
+                "AlignBottom" => el.justify_end(),
+                _ => el.justify_start(),
+            })
+            .text_size(f(font.pixel_size))
+            .line_height(f(font.line_height()))
+            .when_some(font.family.clone(), |el, family| el.font_family(family))
+            .when(font.bold, |el| el.font_weight(FontWeight::BOLD))
+            .when(font.italic, |el| el.italic())
+            .text_color(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0x000000))))
+            .child(line)
+    }
+
+    /// Where an Image's `source` is on disk, if it can be found.
+    fn image_path(&self, source: &str) -> Option<PathBuf> {
+        if source.is_empty() || source.starts_with("http:") || source.starts_with("https:") {
+            return None;
+        }
+        let path = source
+            .strip_prefix("file://")
+            .or_else(|| source.strip_prefix("qrc:/"))
+            .or_else(|| source.strip_prefix("qrc:"))
+            .unwrap_or(source);
+        let path = Path::new(path);
+        let path = if path.is_absolute() && source.starts_with("file:") {
+            path.to_path_buf()
+        } else {
+            let relative = path.strip_prefix("/").unwrap_or(path);
+            self.base_dir.as_ref()?.join(relative)
+        };
+        path.is_file().then_some(path)
+    }
+
+    fn image(&self, id: ItemId, base: Div, size: Vec2) -> Div {
+        let eval = self.eval;
+        let source = eval.text(id, "source").unwrap_or_default();
+        let fit = match eval.enum_name(id, "fillMode").as_deref() {
+            Some("PreserveAspectFit") => ObjectFit::Contain,
+            Some("PreserveAspectCrop") => ObjectFit::Cover,
+            Some("Pad") => ObjectFit::None,
+            _ => ObjectFit::Fill,
+        };
+        let name: SharedString = Path::new(&source)
+            .file_name()
+            .map_or("Image".into(), |n| n.to_string_lossy().into_owned())
+            .into();
+        let placeholder = move || {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .bg(rgb(0xd8d8d8))
+                .border_1()
+                .border_color(rgb(0xb0b0b0))
+                .text_size(px(10.))
+                .text_color(rgb(0x606060))
+                .whitespace_nowrap()
+                // Too small to read the file name: just the grey box.
+                .when(size.x >= 48. && size.y >= 16., |el| el.child(name.clone()))
+        };
+        match self.image_path(&source) {
+            Some(path) => {
+                let fallback = placeholder.clone();
+                base.child(
+                    img(path)
+                        .size_full()
+                        .object_fit(fit)
+                        .with_fallback(move || fallback().into_any_element()),
+                )
+            }
+            None => base.child(placeholder()),
+        }
+    }
+}

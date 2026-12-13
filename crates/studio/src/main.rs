@@ -5,6 +5,7 @@ mod commands;
 mod document;
 mod files;
 mod panels;
+mod render;
 mod selection;
 mod text_field;
 mod theme;

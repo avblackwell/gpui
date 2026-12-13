@@ -5,7 +5,8 @@ A Qt Design Studio-style editor built on [GPUI](https://crates.io/crates/gpui) 0
 The window shows a sample scene from the shared document model:
 
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
-- **2D canvas** (center): the design surface. Click to select, drag to move, Escape cancels a drag.
+- **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
+  select, drag to move, Escape cancels a drag.
 - **Timeline** (bottom of center): placeholder keyframe tracks and playhead.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
@@ -41,6 +42,30 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   States the editor cannot edit yet (such as `AnchorChanges`) open as text, with a note in
   the status bar.
 
+## The canvas
+
+The canvas evaluates the scene the way QtQuick does, so a file looks the same here as when it
+runs:
+
+- **Items**: Rectangle (color, gradient, border, radius), Text (font family, size, bold, italic,
+  color, horizontal and vertical alignment, wrapping, eliding), Image (`source` relative to the
+  file, fill modes), Item, and simple stand-ins for Button and TextField.
+- **Opacity, visibility and clipping** apply to whole subtrees, and children paint in `z` order.
+- **Bindings** are evaluated for a small JavaScript subset: literals, `qsTr()` and friends,
+  `"%1".arg()`, ids and property references (`parent.width`, `root.busy`, custom `property`
+  declarations), arithmetic, comparisons, `&&` `||` `?:`, color names, `Qt.rgba()`,
+  `Qt.lighter()`/`darker()` and `Math.*`. Anything else evaluates to the type's default, and
+  binding loops are cut.
+- **Geometry** follows anchors (`fill`, `centerIn`, edges, centers, margins and offsets),
+  positioners (`Row`, `Column`, `Grid`) and layouts (`RowLayout`, `ColumnLayout`, `GridLayout`
+  with `Layout.fillWidth`, preferred, minimum and maximum sizes, and alignment). Text and
+  positioners without a size take their content's size.
+- The active state's overrides are used, so switching states shows that state.
+
+Anchors, `Layout.*` and gradients are read from the file and drawn, but cannot be edited in the
+property editor yet. Dragging an item that a layout or anchors place changes its `x`/`y` but
+not where it is drawn, as in Qt. `examples/dashboard/dashboard.qml` shows most of the above.
+
 ## Running
 
 ```sh
@@ -64,6 +89,7 @@ crates/scene/src/          the document model, no GPUI dependency
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
   types.rs         TypeRegistry: built-in types, their properties and defaults
   value.rs         PropValue, PropKind, parsing and display
+  eval/            Evaluator: bindings (expr.rs), anchors and layouts (layout.rs), colors
   qml/             the .qml format: parser, reader and writer
   sample.rs        the sample "Screen01" scene
 
@@ -76,6 +102,7 @@ crates/studio/src/
   files.rs         new, open, save and save as, and the "save changes?" prompt
   actions.rs       editor actions and key bindings
   text_field.rs    single-line text field with its own typing undo
+  render.rs        draws the evaluated scene as GPUI elements; text measuring
   theme.rs         shared colors and sizes
   panels/          navigator, canvas, properties, timeline
 ```
@@ -86,5 +113,6 @@ crates/studio/src/
 cargo test --workspace
 ```
 
-`crates/scene/tests/undo.rs` applies random op sequences, undoes them all and checks the
+`crates/scene/tests/eval.rs` checks bindings, anchors, positioners and layouts on small QML
+files. `crates/scene/tests/undo.rs` applies random op sequences, undoes them all and checks the
 document matches the start, then redoes them all and checks it matches the end.

@@ -10,6 +10,7 @@
 //! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
 
 mod document;
+pub mod eval;
 mod history;
 mod id;
 mod op;
@@ -19,6 +20,7 @@ mod types;
 mod value;
 
 pub use document::{Item, SceneDocument, State};
+pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ItemId, StateId};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
