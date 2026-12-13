@@ -13,9 +13,9 @@ use crate::document::is_valid_name;
 use crate::eval::{Gradient, GradientStop};
 use crate::{
     Animation, AnimationKind, Connection, ConnectionId, ConnectionTarget, CustomProperty,
-    DesignEffect, Easing,
-    Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument, State, StateId,
-    StateMatch, Subtree, Timeline, TimelineId, Transition, TransitionId, TypeRegistry,
+    DesignEffect, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument,
+    State, StateId, StateMatch, Subtree, Timeline, TimelineId, Transition, TransitionId,
+    TypeRegistry,
 };
 
 /// An item as read, before names and ids are settled.

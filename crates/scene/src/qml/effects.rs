@@ -112,9 +112,7 @@ pub(crate) fn read_effect(object: &Object<'_>) -> Option<DesignEffect> {
                     match node {
                         Node::Blank => {}
                         Node::Member(member) => match &member.kind {
-                            MemberKind::Object(object) => {
-                                effect.shadows.push(read_shadow(object)?)
-                            }
+                            MemberKind::Object(object) => effect.shadows.push(read_shadow(object)?),
                             _ => return None,
                         },
                         Node::Comment { .. } => return None,
@@ -134,7 +132,10 @@ pub(crate) fn write_effect(effect: &DesignEffect, depth: usize) -> String {
     let defaults = DesignEffect::default();
     let mut lines = Vec::new();
     if effect.layer_blur != defaults.layer_blur {
-        lines.push(format!("layerBlurRadius: {}", format_number(effect.layer_blur)));
+        lines.push(format!(
+            "layerBlurRadius: {}",
+            format_number(effect.layer_blur)
+        ));
     }
     if !effect.layer_blur_visible {
         lines.push("layerBlurVisible: false".to_string());
@@ -178,9 +179,17 @@ pub(crate) fn write_effect(effect: &DesignEffect, depth: usize) -> String {
             if !shadow.inner && !shadow.show_behind {
                 parts.push("showBehind: false".into());
             }
-            let comma = if i + 1 < effect.shadows.len() { "," } else { "" };
+            let comma = if i + 1 < effect.shadows.len() {
+                ","
+            } else {
+                ""
+            };
             if parts.is_empty() {
-                out.push_str(&format!("{}{} {{}}{comma}\n", pad(depth + 2), shadow.type_name()));
+                out.push_str(&format!(
+                    "{}{} {{}}{comma}\n",
+                    pad(depth + 2),
+                    shadow.type_name()
+                ));
             } else {
                 out.push_str(&format!("{}{} {{\n", pad(depth + 2), shadow.type_name()));
                 for part in parts {

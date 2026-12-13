@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use crate::annotation::{Annotation, FileAnnotation};
-use crate::effect::DesignEffect;
 use crate::document::{is_valid_name, EditorFlags, Item, SceneDocument, State};
+use crate::effect::DesignEffect;
 use crate::value::Expr;
 use crate::{
     Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline, TimelineId,
@@ -815,11 +815,11 @@ impl SceneDocument {
             Op::SetDesignEffect { id, effect } => {
                 self.check_item(*id)?;
                 let bad = effect.as_ref().is_some_and(|e| {
-                    let numbers = [e.layer_blur, e.background_blur]
-                        .into_iter()
-                        .chain(e.shadows.iter().flat_map(|s| {
-                            [s.blur, s.offset_x, s.offset_y, s.spread]
-                        }));
+                    let numbers = [e.layer_blur, e.background_blur].into_iter().chain(
+                        e.shadows
+                            .iter()
+                            .flat_map(|s| [s.blur, s.offset_x, s.offset_y, s.spread]),
+                    );
                     numbers.into_iter().any(|n| !n.is_finite())
                         || e.layer_blur < 0.
                         || e.background_blur < 0.

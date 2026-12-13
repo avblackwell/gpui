@@ -16,8 +16,8 @@
 //! loads with the same ids.
 
 mod connections;
-mod effects;
 mod designer;
+mod effects;
 mod read;
 mod syntax;
 mod timeline;

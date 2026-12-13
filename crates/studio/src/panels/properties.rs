@@ -15,6 +15,8 @@ use scene::{
 };
 
 use super::{small_button, track_drag};
+use crate::assets::{self, Asset, AssetKind};
+use crate::color_picker::ColorPicker;
 use crate::document::{DocEvent, Document};
 use crate::layout_commands::{self as layout, Align, AlignTo, Anchor, Anchors, Distribute, Side};
 use crate::selection::Selection;
@@ -43,6 +45,8 @@ struct Fields {
     /// of shadows changes.
     effect: HashMap<String, Entity<TextField>>,
     effect_shape: Option<usize>,
+    /// The property whose binding is being typed, and its field.
+    binding: Option<(&'static str, Entity<TextField>)>,
     _effect_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -66,6 +70,14 @@ enum Menu {
     DefaultTarget,
     /// The item behind a background blur.
     BackgroundLayer,
+    /// The values of an enum property.
+    Enum(&'static str),
+    /// Project images (and a file browser) for a URL property.
+    Url(&'static str),
+    /// Project and system font families.
+    Font(&'static str),
+    /// Set Binding, Reset, Insert Keyframe and Export as Alias for one property.
+    Actions(&'static str),
 }
 
 pub struct Properties {
@@ -77,6 +89,8 @@ pub struct Properties {
     /// What Fill, Center and new anchors attach to: `parent` or a sibling's id.
     default_target: String,
     align_to: AlignTo,
+    color_picker: Entity<ColorPicker>,
+    color_picker_at: Point<Pixels>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -152,15 +166,19 @@ impl Properties {
             }
             this.menu = None;
         });
+        let color_picker = cx.new(|_| ColorPicker::new(document.clone()));
+        let picker_observe = cx.observe(&color_picker, |_, _, cx| cx.notify());
         Self {
-            document,
+            document: document.clone(),
             selection,
             fields: None,
             scrub: None,
             menu: None,
             default_target: "parent".into(),
             align_to: AlignTo::Selection,
-            _subscriptions: vec![subscription, observe],
+            color_picker,
+            color_picker_at: Point::default(),
+            _subscriptions: vec![subscription, observe, picker_observe],
         }
     }
 
@@ -322,6 +340,7 @@ impl Properties {
             spacing,
             effect: HashMap::new(),
             effect_shape: None,
+            binding: None,
             _effect_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         });
@@ -407,7 +426,18 @@ impl Properties {
         if ids.len() > 1 && text.trim().is_empty() {
             return;
         }
-        let parsed = spec.kind.parse(text);
+        // A bound property keeps taking expressions: text that is not a plain value
+        // becomes its new binding.
+        let bound = ids.iter().all(|id| {
+            matches!(
+                self.document.read(cx).resolve(*id, prop),
+                Some(PropValue::Binding(_))
+            )
+        });
+        let parsed = spec.kind.parse(text).or_else(|| {
+            (bound && !text.trim().is_empty())
+                .then(|| PropValue::Binding(scene::Expr::new(text.trim())))
+        });
         self.document.update(cx, |doc, cx| match parsed {
             Some(value) if ids.len() == 1 => {
                 let _ = doc.set_prop(ids[0], prop, Some(value), cx);
@@ -594,48 +624,72 @@ impl Properties {
                     this.set_all(&ids, prop, PropValue::Bool(!on), cx);
                 }))
             }
-            (PropKind::Enum(names), value) => {
+            (PropKind::Enum(_), value) => {
                 let current = value
                     .as_ref()
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                let next = names
-                    .iter()
-                    .position(|name| *name == current)
-                    .map_or(names[0], |ix| names[(ix + 1) % names.len()]);
                 let shown = if mixed { "mixed".to_string() } else { current };
-                let ids = ids.to_vec();
-                clickable_value(prop, format!("{shown}  ▸")).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.set_all(&ids, prop, PropValue::Enum(next.into()), cx);
+                clickable_value(prop, format!("{shown}  ▾")).on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.menu = Some((event.position(), Menu::Enum(prop)));
+                        cx.notify();
                     },
                 ))
             }
             _ => {
-                let field = self
+                let binding = self
                     .fields
                     .as_ref()
-                    .and_then(|fields| fields.props.get(prop))
-                    .map(|(field, _)| field.clone());
-                let swatch = value
-                    .as_ref()
-                    .filter(|_| !mixed)
-                    .and_then(|v| v.as_color())
-                    .map(|c| {
-                        div()
-                            .size(px(14.))
-                            .flex_none()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(theme::border())
-                            .bg(gpui::Hsla::from(gpui::Rgba {
-                                r: c.r,
-                                g: c.g,
-                                b: c.b,
-                                a: c.a,
-                            }))
-                    });
+                    .and_then(|fields| fields.binding.as_ref())
+                    .filter(|(p, _)| *p == prop)
+                    .map(|(_, field)| field.clone());
+                let field = binding.clone().or_else(|| {
+                    self.fields
+                        .as_ref()
+                        .and_then(|fields| fields.props.get(prop))
+                        .map(|(field, _)| field.clone())
+                });
+                let swatch = (spec.kind == PropKind::Color && binding.is_none()).then(|| {
+                    let color = value
+                        .as_ref()
+                        .filter(|_| !mixed)
+                        .and_then(|v| v.as_color())
+                        .unwrap_or(Rgba::rgb(0x808080));
+                    let picker_ids = ids.to_vec();
+                    swatch(color)
+                        .id(SharedString::from(format!("prop-swatch-{prop}")))
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                this.menu = None;
+                                this.color_picker_at = event.position();
+                                let ids = picker_ids.clone();
+                                this.color_picker
+                                    .update(cx, |picker, cx| picker.open(ids, prop, window, cx));
+                            }),
+                        )
+                });
+                let menu_kind = match spec.kind {
+                    PropKind::Url => Some(Menu::Url(prop)),
+                    _ if prop == "font.family" => Some(Menu::Font(prop)),
+                    _ => None,
+                };
+                let dropdown = menu_kind.filter(|_| binding.is_none()).map(|kind| {
+                    div()
+                        .id(SharedString::from(format!("prop-pick-{prop}")))
+                        .px_1()
+                        .cursor_pointer()
+                        .text_color(theme::text_muted())
+                        .hover(|s| s.text_color(theme::text()))
+                        .child("▾")
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu = Some((event.position(), kind));
+                            cx.notify();
+                        }))
+                });
+                let bound = matches!(value, Some(PropValue::Binding(_)));
                 div()
                     .id(SharedString::from(format!("prop-value-{prop}")))
                     .flex()
@@ -643,10 +697,28 @@ impl Properties {
                     .items_center()
                     .gap_1()
                     .h(px(18.))
+                    .when(bound || binding.is_some(), |el| {
+                        el.child(div().text_color(theme::accent()).child("ƒ"))
+                    })
                     .children(swatch)
                     .children(field)
+                    .children(dropdown)
             }
         };
+
+        // The property's actions: Set Binding, Reset, Insert Keyframe, Export as Alias.
+        let actions = div()
+            .id(SharedString::from(format!("prop-actions-{prop}")))
+            .w(px(12.))
+            .flex_none()
+            .cursor_pointer()
+            .text_color(theme::text_muted())
+            .hover(|style| style.text_color(theme::text()))
+            .child("⋯")
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                this.menu = Some((event.position(), Menu::Actions(prop)));
+                cx.notify();
+            }));
 
         let reset_ids = ids.to_vec();
         let reset = div()
@@ -704,6 +776,7 @@ impl Properties {
             .text_xs()
             .child(label)
             .child(editor)
+            .child(actions)
             .child(keyframe)
             .child(reset)
     }
@@ -1405,13 +1478,13 @@ impl Properties {
                     )),
                 )
                 .child(
-                    small_button("effects-add-inner", "+ Inner", true).on_click(
-                        cx.listener(move |this, _, _, cx| {
+                    small_button("effects-add-inner", "+ Inner", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
                             this.edit_effect(id, "Add inner shadow", cx, |e| {
                                 e.shadows.push(Shadow::new(true))
                             })
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1431,7 +1504,328 @@ impl Properties {
         section("Effects", rows).into_any_element()
     }
 
+    /// The project folder and its assets, if the document has been saved.
+    fn project_assets(&self, cx: &gpui::App) -> Option<(std::path::PathBuf, Vec<Asset>)> {
+        let path = self.document.read(cx).path()?.to_path_buf();
+        let root = path.parent()?.to_path_buf();
+        let assets = assets::scan(&root, Some(&path));
+        Some((root, assets))
+    }
+
+    /// Sets `prop` of the shown items to `value` as one undo step.
+    fn set_value(&mut self, prop: &'static str, value: Option<PropValue>, cx: &mut Context<Self>) {
+        let Some(ids) = self.fields.as_ref().map(|f| f.ids.clone()) else {
+            return;
+        };
+        let edits = ids
+            .iter()
+            .map(|id| (*id, prop.to_string(), value.clone()))
+            .collect();
+        let label = if value.is_some() {
+            format!("Set {prop}")
+        } else {
+            format!("Reset {prop}")
+        };
+        let _ = self
+            .document
+            .update(cx, |doc, cx| doc.set_props(label, edits, cx));
+        self.sync_fields(cx);
+    }
+
+    /// Starts typing a binding for `prop` in place of its value.
+    fn begin_binding(&mut self, prop: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else { return };
+        let id = fields.id();
+        let current = match self.document.read(cx).resolve(id, prop) {
+            Some(PropValue::Binding(expr)) => expr.source,
+            Some(value) => value.display(),
+            None => String::new(),
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextField::new(current, window, cx);
+            field.set_placeholder("expression, such as parent.width / 2");
+            field
+        });
+        let subscription = cx.subscribe(&field, move |this, _, event: &TextFieldEvent, cx| {
+            let TextFieldEvent::Commit(text) = event;
+            let text = text.trim().to_string();
+            if let Some(fields) = &mut this.fields {
+                fields.binding = None;
+            }
+            if !text.is_empty() {
+                this.set_value(prop, Some(PropValue::Binding(scene::Expr::new(text))), cx);
+            }
+            cx.notify();
+        });
+        window.focus(&gpui::Focusable::focus_handle(field.read(cx), cx), cx);
+        if let Some(fields) = &mut self.fields {
+            fields.binding = Some((prop, field));
+            fields._effect_subscriptions.push(subscription);
+        }
+        cx.notify();
+    }
+
+    /// Exports `prop` of the shown item as a property alias on the root, such as
+    /// `property alias buttonColor: button.color`.
+    fn export_property(&mut self, prop: &'static str, cx: &mut Context<Self>) {
+        let Some(id) = self.fields.as_ref().map(Fields::id) else {
+            return;
+        };
+        self.document.update(cx, |doc, cx| {
+            let scene = doc.scene();
+            let root = scene.root();
+            let Some(item) = scene.item(id) else { return };
+            let target = if id == root {
+                prop.to_string()
+            } else {
+                format!("{}.{prop}", item.name)
+            };
+            let mut props = scene.item(root).map_or(Vec::new(), |r| r.custom.clone());
+            if props.iter().any(|p| {
+                p.type_name == "alias" && p.value.as_ref().is_some_and(|v| v.source == target)
+            }) {
+                doc.report_error(format!("{target} is already exported"), cx);
+                return;
+            }
+            let mut name = alias_name(&item.name, prop);
+            let base = name.clone();
+            let mut n = 2;
+            while props.iter().any(|p| p.name == name) || scene.find_by_name(&name).is_some() {
+                name = format!("{base}{n}");
+                n += 1;
+            }
+            props.push(scene::CustomProperty::new(name, "alias", Some(&target)));
+            let _ = doc.transact(format!("Export {target}"), None, cx, |tx| {
+                tx.apply(Op::SetCustomProperties {
+                    id: root,
+                    properties: props,
+                })
+            });
+        });
+    }
+
+    /// Menus for property values and actions. `None` for the anchor and layer menus.
+    fn value_menu(&self, at: Menu, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let fields = self.fields.as_ref()?;
+        let ids = fields.ids.clone();
+        let id = ids[0];
+        let single = ids.len() == 1;
+        let doc = self.document.read(cx);
+        let mut menu = div()
+            .id("properties-menu")
+            .min_w(px(160.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .py_1()
+            .bg(theme::panel_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_md()
+            .text_xs()
+            .text_color(theme::text())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        let item = |ix: usize, label: String, enabled: bool| {
+            div()
+                .id(("value-menu-item", ix))
+                .px_2()
+                .py(px(3.))
+                .whitespace_nowrap()
+                .text_color(if enabled {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .when(enabled, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(theme::selection()))
+                })
+                .child(label)
+        };
+        let checked = |on: bool, label: &str| format!("{}{label}", if on { "✓ " } else { "   " });
+        match at {
+            Menu::Enum(prop) => {
+                let names = doc
+                    .scene()
+                    .type_info(id)
+                    .and_then(|info| info.prop(prop))
+                    .and_then(|spec| match spec.kind {
+                        PropKind::Enum(names) => Some(names),
+                        _ => None,
+                    })?;
+                let current = doc
+                    .resolve(id, prop)
+                    .and_then(|v| v.as_str().map(str::to_string));
+                for (ix, name) in names.iter().enumerate() {
+                    let on = current.as_deref() == Some(*name);
+                    menu = menu.child(item(ix, checked(on, name), true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            this.set_value(prop, Some(PropValue::Enum((*name).into())), cx);
+                        },
+                    )));
+                }
+            }
+            Menu::Url(prop) => {
+                let current = doc.resolve(id, prop).map(|v| v.display());
+                let project = self.project_assets(cx);
+                let images: Vec<String> = project
+                    .as_ref()
+                    .map(|(_, assets)| {
+                        assets
+                            .iter()
+                            .filter(|a| a.kind == AssetKind::Image)
+                            .map(|a| a.relative.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if images.is_empty() {
+                    menu = menu.child(item(0, "No images in the project folder".into(), false));
+                }
+                for (ix, path) in images.into_iter().enumerate() {
+                    let on = current.as_deref() == Some(path.as_str());
+                    menu = menu.child(item(ix + 1, checked(on, &path), true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            this.set_value(prop, Some(PropValue::Url(path.clone())), cx);
+                        }),
+                    ));
+                }
+                let root = project.map(|(root, _)| root);
+                menu =
+                    menu.child(div().my_1().h(px(1.)).bg(theme::border()))
+                        .child(item(10_000, "Browse...".into(), root.is_some()).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                let Some(root) = root.clone() else { return };
+                                let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: Some("Choose".into()),
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(Ok(Some(paths))) = prompt.await {
+                                        this.update(cx, |this, cx| {
+                                            match assets::import(&root, &paths) {
+                                                Ok(imported) => {
+                                                    if let Some(asset) = imported.last() {
+                                                        let path = asset.relative.clone();
+                                                        this.set_value(
+                                                            prop,
+                                                            Some(PropValue::Url(path)),
+                                                            cx,
+                                                        );
+                                                    }
+                                                }
+                                                Err(err) => this.document.update(cx, |doc, cx| {
+                                                    doc.report_error(
+                                                        format!("Could not add the file: {err}"),
+                                                        cx,
+                                                    )
+                                                }),
+                                            }
+                                        })
+                                        .ok();
+                                    }
+                                })
+                                .detach();
+                            }),
+                        ));
+            }
+            Menu::Font(prop) => {
+                let current = doc.resolve(id, prop).map(|v| v.display());
+                let mut families: Vec<String> = self
+                    .project_assets(cx)
+                    .map(|(_, assets)| assets.into_iter().filter_map(|a| a.family).collect())
+                    .unwrap_or_default();
+                let project_count = families.len();
+                let mut system = cx.text_system().all_font_names();
+                system.sort();
+                system.dedup();
+                families.extend(system.into_iter().filter(|f| !f.starts_with('.')));
+                for (ix, family) in families.into_iter().enumerate() {
+                    if ix == project_count && project_count > 0 {
+                        menu = menu.child(div().my_1().h(px(1.)).bg(theme::border()));
+                    }
+                    let on = current.as_deref() == Some(family.as_str());
+                    menu = menu.child(
+                        item(ix, checked(on, &family), true)
+                            .font_family(SharedString::from(family.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.set_value(prop, Some(PropValue::String(family.clone())), cx);
+                            })),
+                    );
+                }
+            }
+            Menu::Actions(prop) => {
+                let is_set = ids.iter().any(|id| doc.is_set(*id, prop));
+                let bound = matches!(doc.resolve(id, prop), Some(PropValue::Binding(_)));
+                menu = menu
+                    .child(
+                        item(
+                            0,
+                            if bound {
+                                "Edit Binding..."
+                            } else {
+                                "Set Binding..."
+                            }
+                            .into(),
+                            true,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.menu = None;
+                                this.begin_binding(prop, window, cx);
+                            },
+                        )),
+                    )
+                    .child(item(1, "Reset".into(), is_set).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            if is_set {
+                                this.set_value(prop, None, cx);
+                            }
+                        },
+                    )))
+                    .child(
+                        item(2, "Insert Keyframe".into(), single).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.menu = None;
+                                if single {
+                                    crate::timeline_commands::insert_keyframe(
+                                        &this.document,
+                                        id,
+                                        prop,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                    )
+                    .child(item(3, "Export Property as Alias".into(), single).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.menu = None;
+                            if single {
+                                this.export_property(prop, cx);
+                            }
+                            cx.notify();
+                        }),
+                    ));
+            }
+            _ => return None,
+        }
+        Some(menu)
+    }
+
     fn menu(&self, at: Menu, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(menu) = self.value_menu(at, cx) {
+            return menu;
+        }
         let Some(id) = self.fields.as_ref().map(Fields::id) else {
             return div().id("properties-menu");
         };
@@ -1468,6 +1862,7 @@ impl Properties {
                     .item(id)
                     .and_then(|item| item.effect.as_ref())
                     .and_then(|e| e.background_layer.clone()),
+                _ => None,
             };
             let checked = checked_none || current.as_deref() == Some(target.as_str());
             // A new target starts at its default line; the same kind of target keeps the
@@ -1477,7 +1872,7 @@ impl Properties {
                     .side(side)
                     .filter(|a| (a.target == "parent") == (target == "parent"))
                     .map_or(side.default_line(&target), |a| a.line),
-                Menu::DefaultTarget | Menu::BackgroundLayer => Side::Left,
+                _ => Side::Left,
             };
             menu = menu.child(
                 div()
@@ -1514,6 +1909,7 @@ impl Properties {
                                     cx,
                                 );
                             }
+                            _ => {}
                         }
                         cx.notify();
                     })),
@@ -1593,6 +1989,20 @@ fn swatch(color: Rgba) -> gpui::Div {
             b: color.b,
             a: color.a,
         }))
+}
+
+/// The alias name for exporting `prop` of `item`: `button` and `font.family` give
+/// `buttonFontFamily`.
+fn alias_name(item: &str, prop: &str) -> String {
+    let mut out = item.to_string();
+    for part in prop.split('.') {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
 }
 
 /// The Fill or Center target when one is set, else the default target.
@@ -1849,6 +2259,17 @@ impl Render for Properties {
                     .children(sections),
             )
             .children(menu)
+            .when(self.color_picker.read(cx).is_open(), |el| {
+                el.child(
+                    deferred(
+                        anchored()
+                            .position(self.color_picker_at)
+                            .snap_to_window()
+                            .child(self.color_picker.clone()),
+                    )
+                    .with_priority(2),
+                )
+            })
             .when(self.scrub.is_some(), |el| {
                 el.child(track_drag(
                     cx.entity(),
@@ -1861,6 +2282,12 @@ impl Render for Properties {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn alias_names_join_item_and_property() {
+        assert_eq!(super::alias_name("button", "width"), "buttonWidth");
+        assert_eq!(super::alias_name("label", "font.family"), "labelFontFamily");
+    }
+
     use super::*;
 
     #[test]
@@ -1874,6 +2301,9 @@ mod tests {
         assert!(set_effect_value(&mut effect, "s1.blur", "3").is_none());
         assert!(set_effect_value(&mut effect, "s0.spread", "wide").is_none());
         assert_eq!(effect.shadows[0].blur, 12.5);
-        assert_eq!(effect_value(&effect, "s0.color").as_deref(), Some("#80ff0000"));
+        assert_eq!(
+            effect_value(&effect, "s0.color").as_deref(),
+            Some("#80ff0000")
+        );
     }
 }
