@@ -362,6 +362,8 @@ pub struct Evaluator<'a> {
     busy: RefCell<HashSet<(ItemId, &'static str, String)>>,
     /// Heights of each window's or page's `menuBar`, `header` and `footer`.
     bars: RefCell<HashMap<ItemId, [f64; 3]>>,
+    /// Names declared in code kept as text, see [`SceneDocument::kept_names`].
+    kept: std::cell::OnceCell<HashSet<String>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -390,6 +392,7 @@ impl<'a> Evaluator<'a> {
             arranged: RefCell::default(),
             busy: RefCell::default(),
             bars: RefCell::default(),
+            kept: std::cell::OnceCell::new(),
         }
     }
 
@@ -842,6 +845,10 @@ impl<'a> Evaluator<'a> {
             || self.doc.global(name).is_some()
             || self.doc.has_global_prefix(name)
             || self.doc.script_imports().iter().any(|(_, q)| q == name)
+            || self
+                .kept
+                .get_or_init(|| self.doc.kept_names())
+                .contains(name)
     }
 
     /// Whether `name` is something `item.name` can read.
