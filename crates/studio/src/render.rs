@@ -145,6 +145,28 @@ impl SceneRenderer<'_> {
         self.render_item(root, Vec2::default(), None)
     }
 
+    /// One item and its children drawn on their own, with the item's top left corner at
+    /// the element's origin, clipped to the item. For previews of a single item.
+    pub fn render_alone(&mut self, id: ItemId) -> Option<AnyElement> {
+        let geometry = self.eval.geometry(id);
+        let element = self.render_item(id, Vec2::default(), None)?;
+        Some(
+            div()
+                .relative()
+                .overflow_hidden()
+                .w(self.f(geometry.size.x))
+                .h(self.f(geometry.size.y))
+                .child(
+                    div()
+                        .absolute()
+                        .left(self.f(-geometry.origin.x))
+                        .top(self.f(-geometry.origin.y))
+                        .child(element),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_item(
         &mut self,
         id: ItemId,
