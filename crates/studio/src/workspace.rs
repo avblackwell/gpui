@@ -335,6 +335,11 @@ impl Workspace {
         &self.components
     }
 
+    #[cfg(test)]
+    pub fn output(&self) -> &Entity<crate::output::OutputLog> {
+        &self.output
+    }
+
     /// Runs a new, open or save flow, unless one is already running. Text typed into a
     /// property field but not yet entered is committed first, so it is saved (or counts
     /// as an unsaved change).
@@ -892,6 +897,17 @@ impl Render for Workspace {
                         )
                     });
                     cx.open_url(&url);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ImportDesign, window, cx| {
+                    crate::files::import_design(
+                        this.document.clone(),
+                        this.output.clone(),
+                        window,
+                        cx,
+                    )
+                    .detach();
                 }),
             )
             .on_action(

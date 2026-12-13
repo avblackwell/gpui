@@ -3,6 +3,7 @@
 mod actions;
 mod annotation_editor;
 mod assets;
+mod bridge_import;
 mod code;
 mod color_picker;
 mod commands;
