@@ -6,6 +6,7 @@ mod document;
 mod files;
 mod panels;
 mod selection;
+mod state_commands;
 mod text_field;
 mod theme;
 mod workspace;

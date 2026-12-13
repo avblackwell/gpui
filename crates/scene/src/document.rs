@@ -2,7 +2,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::qml::QmlSource;
-use crate::{value::Expr, ItemId, PropName, PropValue, StateId, TypeInfo, TypeName, TypeRegistry};
+use crate::{
+    value::Expr, ItemId, PropName, PropValue, StateId, Transition, TransitionId, TypeInfo,
+    TypeName, TypeRegistry,
+};
 
 /// One item in the scene, such as a Rectangle or a Text.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +47,12 @@ impl Item {
 pub struct State {
     pub id: StateId,
     pub name: String,
+    /// A condition that applies the state automatically. The first state whose `when` is
+    /// true wins.
     pub when: Option<Expr>,
+    /// The state this one builds on: its overrides apply too, unless this state overrides
+    /// the same property.
+    pub extend: Option<StateId>,
     pub overrides: BTreeMap<(ItemId, PropName), PropValue>,
 }
 
@@ -54,6 +62,7 @@ impl State {
             id: StateId::new(),
             name: name.into(),
             when: None,
+            extend: None,
             overrides: BTreeMap::new(),
         }
     }
@@ -69,6 +78,11 @@ pub struct SceneDocument {
     pub(crate) root: ItemId,
     /// Ordered. The base state is implicit (`None` wherever a state is optional).
     pub(crate) states: Vec<State>,
+    /// The state the scene starts in, written as the root's `state` property. `None` is
+    /// base.
+    pub(crate) default_state: Option<StateId>,
+    /// Ordered, like QML's `transitions` list.
+    pub(crate) transitions: Vec<Transition>,
     pub(crate) types: Arc<TypeRegistry>,
     /// Bumped once per committed edit, undo or redo.
     pub(crate) revision: u64,
@@ -80,7 +94,11 @@ pub struct SceneDocument {
 /// layout are ignored.
 impl PartialEq for SceneDocument {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root && self.items == other.items && self.states == other.states
+        self.root == other.root
+            && self.items == other.items
+            && self.states == other.states
+            && self.default_state == other.default_state
+            && self.transitions == other.transitions
     }
 }
 
@@ -107,6 +125,8 @@ impl SceneDocument {
             items: HashMap::from([(id, root)]),
             root: id,
             states: Vec::new(),
+            default_state: None,
+            transitions: Vec::new(),
             types,
             revision: 0,
             qml: Arc::default(),
@@ -161,8 +181,106 @@ impl SceneDocument {
         self.states.iter().find(|state| state.id == id)
     }
 
-    pub(crate) fn state_index(&self, id: StateId) -> Option<usize> {
+    pub fn state_index(&self, id: StateId) -> Option<usize> {
         self.states.iter().position(|state| state.id == id)
+    }
+
+    pub fn find_state(&self, name: &str) -> Option<&State> {
+        self.states.iter().find(|state| state.name == name)
+    }
+
+    /// The state the scene starts in. `None` is base.
+    pub fn default_state(&self) -> Option<StateId> {
+        self.default_state
+    }
+
+    /// `state` and the states it extends, nearest first. Stops at a cycle, which
+    /// validation never lets in.
+    pub fn state_chain(&self, state: Option<StateId>) -> Vec<StateId> {
+        let mut chain = Vec::new();
+        let mut current = state;
+        while let Some(id) = current {
+            if chain.contains(&id) || self.state(id).is_none() {
+                break;
+            }
+            chain.push(id);
+            current = self.state(id).and_then(|state| state.extend);
+        }
+        chain
+    }
+
+    /// The states that extend `id` directly.
+    pub fn extended_by(&self, id: StateId) -> impl Iterator<Item = &State> {
+        self.states
+            .iter()
+            .filter(move |state| state.extend == Some(id))
+    }
+
+    /// A state name not yet in use: `base`, or `base` followed by a number.
+    pub fn unique_state_name(&self, base: &str) -> String {
+        if self.find_state(base).is_none() {
+            return base.to_string();
+        }
+        let stem = base.trim_end_matches(|c: char| c.is_ascii_digit());
+        (1..)
+            .map(|n| format!("{stem}{n}"))
+            .find(|name| self.find_state(name).is_none())
+            .expect("unbounded range")
+    }
+
+    pub fn transitions(&self) -> &[Transition] {
+        &self.transitions
+    }
+
+    pub fn transition(&self, id: TransitionId) -> Option<&Transition> {
+        self.transitions.iter().find(|t| t.id == id)
+    }
+
+    pub fn transition_index(&self, id: TransitionId) -> Option<usize> {
+        self.transitions.iter().position(|t| t.id == id)
+    }
+
+    /// Whether `name` is used as a QML id by an item or a transition.
+    pub fn name_in_use(&self, name: &str) -> bool {
+        self.find_by_name(name).is_some()
+            || self
+                .transitions
+                .iter()
+                .any(|t| t.name.as_deref() == Some(name))
+    }
+
+    /// Every property any state overrides, as (item, property) in tree order: what a new
+    /// transition animates.
+    pub fn changed_properties(&self, states: &[StateId]) -> Vec<(ItemId, PropName)> {
+        let order: HashMap<ItemId, usize> = self
+            .flatten()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, _))| (id, index))
+            .collect();
+        let mut out: Vec<(ItemId, PropName)> = Vec::new();
+        for state in &self.states {
+            if !states.is_empty() && !states.contains(&state.id) {
+                continue;
+            }
+            for key in state.overrides.keys() {
+                if self.contains(key.0) && !out.contains(key) {
+                    out.push(key.clone());
+                }
+            }
+        }
+        let props_rank = |(id, prop): &(ItemId, PropName)| {
+            self.type_info(*id)
+                .and_then(|info| info.props.iter().position(|spec| spec.name == prop))
+                .unwrap_or(usize::MAX)
+        };
+        out.sort_by_key(|key| {
+            (
+                order.get(&key.0).copied().unwrap_or(usize::MAX),
+                props_rank(key),
+            )
+        });
+        out
     }
 
     /// Index of `id` among its parent's children.
@@ -215,8 +333,9 @@ impl SceneDocument {
     /// This is the only path panels use to read property values.
     pub fn resolve(&self, id: ItemId, prop: &str, state: Option<StateId>) -> Option<PropValue> {
         let item = self.item(id)?;
-        if let Some(state) = state.and_then(|state| self.state(state)) {
-            if let Some(value) = state.overrides.get(&(id, prop.to_string())) {
+        let key = (id, prop.to_string());
+        for state in self.state_chain(state) {
+            if let Some(value) = self.state(state).and_then(|s| s.overrides.get(&key)) {
                 return Some(value.clone());
             }
         }
@@ -224,6 +343,25 @@ impl SceneDocument {
             return Some(value.clone());
         }
         Some(self.types.get(&item.type_name)?.prop(prop)?.default.clone())
+    }
+
+    /// The state the value shown in `state` comes from when it is inherited from a state
+    /// that `state` extends, rather than set in `state` itself or taken from base.
+    pub fn inherited_from(
+        &self,
+        id: ItemId,
+        prop: &str,
+        state: Option<StateId>,
+    ) -> Option<StateId> {
+        let key = (id, prop.to_string());
+        self.state_chain(state)
+            .into_iter()
+            .skip(1)
+            .find(|s| {
+                self.state(*s)
+                    .is_some_and(|s| s.overrides.contains_key(&key))
+            })
+            .filter(|_| !self.is_set(id, prop, state))
     }
 
     /// Whether the property is set in this editing context (base or a state), rather than
@@ -259,7 +397,7 @@ impl SceneDocument {
         }
         (1..)
             .map(|n| format!("{base}{n}"))
-            .find(|name| self.find_by_name(name).is_none())
+            .find(|name| !self.name_in_use(name))
             .expect("unbounded range")
     }
 }

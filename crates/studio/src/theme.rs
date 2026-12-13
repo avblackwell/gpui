@@ -29,6 +29,20 @@ pub fn accent() -> Hsla {
 pub fn selection() -> Hsla {
     rgb(0x1d4f6e).into()
 }
+/// Values a state inherits from the state it extends.
+pub fn inherited() -> Hsla {
+    rgb(0x7fb8d8).into()
+}
+/// Transition bars.
+pub fn bar() -> Hsla {
+    rgb(0x3f7f3f).into()
+}
+pub fn bar_selected() -> Hsla {
+    rgb(0x5fbf5f).into()
+}
+pub fn default_marker() -> Hsla {
+    rgb(0xf2c14e).into()
+}
 pub fn field_bg() -> Hsla {
     rgb(0x1a1a1a).into()
 }
@@ -39,4 +53,4 @@ pub const PANEL_HEADER_HEIGHT: Pixels = px(26.);
 pub const ROW_HEIGHT: Pixels = px(22.);
 pub const NAVIGATOR_WIDTH: Pixels = px(260.);
 pub const PROPERTIES_WIDTH: Pixels = px(300.);
-pub const TIMELINE_HEIGHT: Pixels = px(200.);
+pub const TIMELINE_HEIGHT: Pixels = px(240.);

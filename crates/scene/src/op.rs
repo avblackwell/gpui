@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use crate::document::{is_valid_name, Item, SceneDocument, State};
-use crate::{ItemId, PropName, PropValue, StateId};
+use crate::value::Expr;
+use crate::{ItemId, PropName, PropValue, StateId, Transition, TransitionId};
 
 /// A detached item together with its descendants and the state overrides that refer to
 /// them, so a removed subtree can be put back exactly.
@@ -65,8 +66,39 @@ pub enum Op {
         state: State,
         index: usize,
     },
+    /// Removes a state. Fails while another state extends it, it is the default state or
+    /// a transition names it: clear those first.
     RemoveState {
         id: StateId,
+    },
+    /// Changes a state's name, `when` condition and the state it extends. Overrides are
+    /// edited with [`Op::SetProp`].
+    EditState {
+        id: StateId,
+        name: String,
+        when: Option<Expr>,
+        extend: Option<StateId>,
+    },
+    /// Moves a state to `index` in the list, which matters for `when`: the first true
+    /// state wins.
+    MoveState {
+        id: StateId,
+        index: usize,
+    },
+    /// Sets the state the scene starts in. `None` is base.
+    SetDefaultState {
+        state: Option<StateId>,
+    },
+    AddTransition {
+        transition: Transition,
+        index: usize,
+    },
+    RemoveTransition {
+        id: TransitionId,
+    },
+    /// Replaces the transition with the same id.
+    SetTransition {
+        transition: Transition,
     },
 }
 
@@ -74,6 +106,11 @@ pub enum Op {
 pub enum OpError {
     MissingItem(ItemId),
     MissingState(StateId),
+    MissingTransition(TransitionId),
+    /// A state cannot be removed while something refers to it.
+    StateInUse(String),
+    /// A state cannot extend itself, directly or through others.
+    ExtendCycle,
     /// The root item cannot be removed or moved.
     RootItem,
     /// A move would put an item inside itself.
@@ -101,6 +138,13 @@ impl fmt::Display for OpError {
         match self {
             OpError::MissingItem(id) => write!(f, "no item {id:?}"),
             OpError::MissingState(id) => write!(f, "no state {id:?}"),
+            OpError::MissingTransition(id) => write!(f, "no transition {id:?}"),
+            OpError::StateInUse(name) => write!(
+                f,
+                "the state \"{name}\" is the default state, extended by another state or \
+                 used by a transition"
+            ),
+            OpError::ExtendCycle => write!(f, "a state cannot extend itself"),
             OpError::RootItem => write!(f, "the root item cannot be removed or moved"),
             OpError::Cycle => write!(f, "an item cannot be moved inside itself"),
             OpError::DuplicateId => write!(f, "an id is already in use"),
@@ -133,19 +177,25 @@ pub struct Changes {
     pub touched: BTreeSet<ItemId>,
     /// The tree shape changed: rows in the navigator need rebuilding.
     pub structure_changed: bool,
-    /// States were added or removed.
+    /// States were added, removed, edited or reordered, or the default state changed.
     pub states_changed: bool,
+    /// Transitions were added, removed or edited.
+    pub transitions_changed: bool,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.touched.is_empty() && !self.structure_changed && !self.states_changed
+        self.touched.is_empty()
+            && !self.structure_changed
+            && !self.states_changed
+            && !self.transitions_changed
     }
 
     pub fn extend(&mut self, other: Changes) {
         self.touched.extend(other.touched);
         self.structure_changed |= other.structure_changed;
         self.states_changed |= other.states_changed;
+        self.transitions_changed |= other.transitions_changed;
     }
 
     /// Records what `op` touches. Call it for both an op and its inverse, so a removal
@@ -177,7 +227,13 @@ impl Changes {
                     .extend(state.overrides.keys().map(|(id, _)| *id));
                 self.states_changed = true;
             }
-            Op::RemoveState { .. } => self.states_changed = true,
+            Op::RemoveState { .. }
+            | Op::EditState { .. }
+            | Op::MoveState { .. }
+            | Op::SetDefaultState { .. } => self.states_changed = true,
+            Op::AddTransition { .. } | Op::RemoveTransition { .. } | Op::SetTransition { .. } => {
+                self.transitions_changed = true
+            }
         }
     }
 }
@@ -294,12 +350,69 @@ impl SceneDocument {
         if !is_valid_name(name) {
             return Err(OpError::InvalidName(name.to_string()));
         }
+        if self
+            .transitions
+            .iter()
+            .any(|t| t.name.as_deref() == Some(name))
+        {
+            return Err(OpError::DuplicateName(name.to_string()));
+        }
         match self.find_by_name(name) {
             Some(existing) if Some(existing.id) != except => {
                 Err(OpError::DuplicateName(name.to_string()))
             }
             _ => Ok(()),
         }
+    }
+
+    fn check_state_name(&self, name: &str, except: Option<StateId>) -> Result<(), OpError> {
+        if name.trim().is_empty() || name.contains(',') || name == "*" {
+            return Err(OpError::InvalidName(name.to_string()));
+        }
+        match self.find_state(name) {
+            Some(existing) if Some(existing.id) != except => {
+                Err(OpError::DuplicateName(name.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `state` extending `extend` would make a cycle.
+    fn check_extend(&self, state: StateId, extend: Option<StateId>) -> Result<(), OpError> {
+        let Some(extend) = extend else { return Ok(()) };
+        self.state(extend).ok_or(OpError::MissingState(extend))?;
+        if self.state_chain(Some(extend)).contains(&state) {
+            return Err(OpError::ExtendCycle);
+        }
+        Ok(())
+    }
+
+    fn check_transition(
+        &self,
+        transition: &Transition,
+        except: Option<TransitionId>,
+    ) -> Result<(), OpError> {
+        if let Some(name) = &transition.name {
+            if !is_valid_name(name) {
+                return Err(OpError::InvalidName(name.clone()));
+            }
+            let taken = self.find_by_name(name).is_some()
+                || self
+                    .transitions
+                    .iter()
+                    .any(|t| t.name.as_deref() == Some(name) && Some(t.id) != except);
+            if taken {
+                return Err(OpError::DuplicateName(name.clone()));
+            }
+        }
+        for state in transition
+            .from
+            .named_states()
+            .chain(transition.to.named_states())
+        {
+            self.state(state).ok_or(OpError::MissingState(state))?;
+        }
+        Ok(())
     }
 
     fn validate(&self, op: &Op) -> Result<(), OpError> {
@@ -419,11 +532,9 @@ impl SceneDocument {
                 if self.state(state.id).is_some() {
                     return Err(OpError::DuplicateId);
                 }
-                if state.name.trim().is_empty() {
-                    return Err(OpError::InvalidName(state.name.clone()));
-                }
-                if self.states.iter().any(|s| s.name == state.name) {
-                    return Err(OpError::DuplicateName(state.name.clone()));
+                self.check_state_name(&state.name, None)?;
+                if let Some(extend) = state.extend {
+                    self.state(extend).ok_or(OpError::MissingState(extend))?;
                 }
                 for ((id, prop), value) in &state.overrides {
                     let item = self.check_item(*id)?;
@@ -432,8 +543,59 @@ impl SceneDocument {
                 Ok(())
             }
             Op::RemoveState { id } => {
-                self.state(*id).ok_or(OpError::MissingState(*id))?;
+                let state = self.state(*id).ok_or(OpError::MissingState(*id))?;
+                let in_use = self.default_state == Some(*id)
+                    || self.extended_by(*id).next().is_some()
+                    || self.transitions.iter().any(|t| t.refers_to_state(*id));
+                if in_use {
+                    return Err(OpError::StateInUse(state.name.clone()));
+                }
                 Ok(())
+            }
+            Op::EditState {
+                id, name, extend, ..
+            } => {
+                self.state(*id).ok_or(OpError::MissingState(*id))?;
+                self.check_state_name(name, Some(*id))?;
+                self.check_extend(*id, *extend)
+            }
+            Op::MoveState { id, index } => {
+                self.state(*id).ok_or(OpError::MissingState(*id))?;
+                if *index >= self.states.len() {
+                    return Err(OpError::IndexOutOfRange {
+                        index: *index,
+                        len: self.states.len(),
+                    });
+                }
+                Ok(())
+            }
+            Op::SetDefaultState { state } => {
+                if let Some(state) = state {
+                    self.state(*state).ok_or(OpError::MissingState(*state))?;
+                }
+                Ok(())
+            }
+            Op::AddTransition { transition, index } => {
+                if *index > self.transitions.len() {
+                    return Err(OpError::IndexOutOfRange {
+                        index: *index,
+                        len: self.transitions.len(),
+                    });
+                }
+                if self.transition(transition.id).is_some() {
+                    return Err(OpError::DuplicateId);
+                }
+                self.check_transition(transition, None)
+            }
+            Op::RemoveTransition { id } => {
+                self.transition(*id)
+                    .ok_or(OpError::MissingTransition(*id))?;
+                Ok(())
+            }
+            Op::SetTransition { transition } => {
+                self.transition(transition.id)
+                    .ok_or(OpError::MissingTransition(transition.id))?;
+                self.check_transition(transition, Some(transition.id))
             }
         }
     }
@@ -559,6 +721,46 @@ impl SceneDocument {
                 let index = self.state_index(id).unwrap();
                 let state = self.states.remove(index);
                 Op::AddState { state, index }
+            }
+            Op::EditState {
+                id,
+                name,
+                when,
+                extend,
+            } => {
+                let ix = self.state_index(id).unwrap();
+                let state = &mut self.states[ix];
+                Op::EditState {
+                    id,
+                    name: std::mem::replace(&mut state.name, name),
+                    when: std::mem::replace(&mut state.when, when),
+                    extend: std::mem::replace(&mut state.extend, extend),
+                }
+            }
+            Op::MoveState { id, index } => {
+                let old = self.state_index(id).unwrap();
+                let state = self.states.remove(old);
+                self.states.insert(index, state);
+                Op::MoveState { id, index: old }
+            }
+            Op::SetDefaultState { state } => Op::SetDefaultState {
+                state: std::mem::replace(&mut self.default_state, state),
+            },
+            Op::AddTransition { transition, index } => {
+                let id = transition.id;
+                self.transitions.insert(index, transition);
+                Op::RemoveTransition { id }
+            }
+            Op::RemoveTransition { id } => {
+                let index = self.transition_index(id).unwrap();
+                let transition = self.transitions.remove(index);
+                Op::AddTransition { transition, index }
+            }
+            Op::SetTransition { transition } => {
+                let index = self.transition_index(transition.id).unwrap();
+                Op::SetTransition {
+                    transition: std::mem::replace(&mut self.transitions[index], transition),
+                }
             }
         }
     }

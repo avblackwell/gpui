@@ -103,6 +103,7 @@ impl Document {
                 touched,
                 structure_changed: true,
                 states_changed: true,
+                transitions_changed: true,
             },
             cx,
         );
@@ -157,6 +158,12 @@ impl Document {
     /// The value shown for `prop` in the current editing context.
     pub fn resolve(&self, id: ItemId, prop: &str) -> Option<PropValue> {
         self.scene.resolve(id, prop, self.active_state)
+    }
+
+    /// The state a value shown in the current editing context is inherited from, when the
+    /// active state extends another state that sets it.
+    pub fn inherited_from(&self, id: ItemId, prop: &str) -> Option<StateId> {
+        self.scene.inherited_from(id, prop, self.active_state)
     }
 
     /// Whether `prop` is set in the current editing context rather than inherited.

@@ -15,14 +15,16 @@ mod id;
 mod op;
 mod qml;
 pub mod sample;
+mod transition;
 mod types;
 mod value;
 
 pub use document::{Item, SceneDocument, State};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
-pub use id::{ItemId, StateId};
+pub use id::{ItemId, StateId, TransitionId};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
 pub use qml::{LoadError, Loaded, FILE_EXTENSION};
+pub use transition::{Animation, AnimationKind, Easing, StateMatch, Transition};
 pub use types::{PropSpec, TypeInfo, TypeRegistry};
 pub use value::{Expr, PropKind, PropValue, Rect, Rgba, Vec2};
 

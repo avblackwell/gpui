@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::syntax::{self, Member, MemberKind, Node, Object, Value};
-use super::{parse_value, unquote, Entry, ItemLayout, LoadError, Loaded, QmlSource};
+use super::{
+    parse_value, unquote, DefaultStateSource, Entry, ItemLayout, LoadError, Loaded, QmlSource,
+};
 use crate::document::is_valid_name;
 use crate::{
-    Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument, State, StateId, Subtree,
-    TypeRegistry,
+    Animation, AnimationKind, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue,
+    SceneDocument, State, StateId, StateMatch, Subtree, Transition, TransitionId, TypeRegistry,
 };
 
 /// An item as read, before names and ids are settled.
@@ -19,8 +21,10 @@ struct Draft<'a> {
     props: Vec<(PropName, String)>,
     entries: Vec<DraftEntry<'a>>,
     children: Vec<Draft<'a>>,
-    /// The root's `states` member.
+    /// The root's `states`, `state` and `transitions` members.
     states: Option<&'a Member<'a>>,
+    default_state: Option<&'a Member<'a>>,
+    transitions: Option<&'a Member<'a>>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -62,6 +66,7 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
         header: Some(file.header.to_string()),
         footer: Some(file.footer.to_string()),
         items: HashMap::new(),
+        ..Default::default()
     };
     let mut warnings = Vec::new();
     let root_name = root.name.clone().expect("assigned");
@@ -86,27 +91,100 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
         insert(child, root.id, &mut doc, &mut source, &id_of)?;
     }
 
+    let mut states_ok = true;
     if let Some(member) = states_member {
         match read_states(member, &doc, &id_of) {
             Some(states) => {
-                for (index, state) in states.into_iter().enumerate() {
+                // Add them all, then link `extend`, so a state may extend a later one.
+                let mut extends = Vec::new();
+                for (index, (mut state, extend)) in states.into_iter().enumerate() {
+                    state.extend = None;
+                    extends.push((state.id, extend));
                     doc.apply(Op::AddState { state, index })?;
+                }
+                let mut linked = true;
+                for (id, extend) in extends {
+                    let Some(extend) = extend else { continue };
+                    let state = doc.state(id).expect("added above").clone();
+                    let edit = doc.find_state(&extend).map(|base| Op::EditState {
+                        id,
+                        name: state.name,
+                        when: state.when,
+                        extend: Some(base.id),
+                    });
+                    if !edit.is_some_and(|edit| doc.apply(edit).is_ok()) {
+                        linked = false;
+                    }
+                }
+                if !linked {
+                    doc.states.clear();
+                    states_ok = false;
+                }
+            }
+            None => states_ok = false,
+        }
+        if !states_ok {
+            preserve(&mut source, root.id, Entry::States, member);
+            warnings.push(format!(
+                "Line {}: the states use features the editor cannot edit yet, so they are \
+                 kept as text and not listed.",
+                line_of(text, member.text)
+            ));
+        }
+    }
+
+    if let Some(member) = root.default_state {
+        let read = match &member.kind {
+            MemberKind::Property {
+                value: Value::Expr(raw),
+                ..
+            } => unquote(raw.trim()),
+            _ => None,
+        };
+        let state = match read.as_deref() {
+            Some("") => Some(None),
+            Some(name) if states_ok => doc.find_state(name).map(|state| Some(state.id)),
+            _ => None,
+        };
+        match state {
+            Some(state) => {
+                doc.default_state = state;
+                source.default_state = Some(DefaultStateSource {
+                    state,
+                    text: format!("{}{}", member.text, member.trailing),
+                    column: member.column,
+                });
+            }
+            None => {
+                preserve(&mut source, root.id, Entry::DefaultState, member);
+                source.default_state_preserved = true;
+            }
+        }
+    }
+
+    if let Some(member) = root.transitions {
+        let state_of = |name: &str| doc.find_state(name).map(|state| state.id);
+        match read_transitions(member, &doc, states_ok, &state_of, &id_of) {
+            Some(transitions) => {
+                source.single_transition = matches!(
+                    member.kind,
+                    MemberKind::Property {
+                        value: Value::Object(_),
+                        ..
+                    }
+                );
+                for (index, (transition, raw, column)) in transitions.into_iter().enumerate() {
+                    source
+                        .transitions
+                        .insert(transition.id, (transition.clone(), raw, column));
+                    doc.apply(Op::AddTransition { transition, index })?;
                 }
             }
             None => {
-                // Keep the whole list as text in the `states` place.
-                let layout = source.items.get_mut(&root.id).expect("inserted above");
-                for entry in &mut layout.entries {
-                    if matches!(entry, Entry::States) {
-                        *entry = Entry::Text {
-                            text: format!("{}{}", member.text, member.trailing),
-                            column: member.column,
-                        };
-                    }
-                }
+                preserve(&mut source, root.id, Entry::Transitions, member);
                 warnings.push(format!(
-                    "Line {}: the states use features the editor cannot edit yet, so they are \
-                     kept as text and not listed.",
+                    "Line {}: the transitions use features the editor cannot edit yet, so \
+                     they are kept as text and not listed.",
                     line_of(text, member.text)
                 ));
             }
@@ -249,6 +327,8 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         entries: Vec::new(),
         children: Vec::new(),
         states: None,
+        default_state: None,
+        transitions: None,
         id: ItemId::new(),
         implicit: false,
     };
@@ -284,6 +364,20 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
             MemberKind::Property { name: "states", .. } if is_root && draft.states.is_none() => {
                 draft.states = Some(member);
                 draft.entries.push(DraftEntry::Done(Entry::States));
+                draft.entries.extend(trailing_entry(member));
+            }
+            MemberKind::Property { name: "state", .. }
+                if is_root && draft.default_state.is_none() =>
+            {
+                draft.default_state = Some(member);
+                draft.entries.push(DraftEntry::Done(Entry::DefaultState));
+            }
+            MemberKind::Property {
+                name: "transitions",
+                ..
+            } if is_root && draft.transitions.is_none() => {
+                draft.transitions = Some(member);
+                draft.entries.push(DraftEntry::Done(Entry::Transitions));
                 draft.entries.extend(trailing_entry(member));
             }
             MemberKind::Property {
@@ -400,12 +494,13 @@ fn collect_ids(draft: &Draft<'_>, ids: &mut HashMap<String, ItemId>) {
     }
 }
 
-/// The root's states, or `None` if they use anything the model cannot hold.
+/// The root's states with the name of the state each extends, or `None` if they use
+/// anything the model cannot hold.
 fn read_states(
     member: &Member<'_>,
     doc: &SceneDocument,
     id_of: &impl Fn(&str) -> Option<ItemId>,
-) -> Option<Vec<State>> {
+) -> Option<Vec<(State, Option<String>)>> {
     let MemberKind::Property { value, .. } = &member.kind else {
         return None;
     };
@@ -433,6 +528,7 @@ fn read_states(
         }
         let mut name = None;
         let mut when = None;
+        let mut extend = None;
         let mut overrides = BTreeMap::new();
         for node in &object.nodes {
             let member = match node {
@@ -449,6 +545,10 @@ fn read_states(
                     name: "when",
                     value: Value::Expr(raw),
                 } if when.is_none() => when = Some(Expr::new(dedent(raw, member.column))),
+                MemberKind::Property {
+                    name: "extend",
+                    value: Value::Expr(raw),
+                } if extend.is_none() => extend = Some(unquote(raw.trim())?),
                 MemberKind::Object(changes) if changes.type_name == "PropertyChanges" => {
                     read_changes(changes, doc, id_of, &mut overrides)?;
                 }
@@ -459,12 +559,17 @@ fn read_states(
         if !names.insert(name.clone()) {
             return None;
         }
-        states.push(State {
-            id: StateId::from_qml_name(&name),
-            name,
-            when,
-            overrides,
-        });
+        let extend = extend.filter(|extend| !extend.is_empty());
+        states.push((
+            State {
+                id: StateId::from_qml_name(&name),
+                name,
+                when,
+                extend: None,
+                overrides,
+            },
+            extend,
+        ));
     }
     Some(states)
 }
@@ -517,4 +622,282 @@ fn read_changes(
         }
     }
     Some(())
+}
+
+/// Turns the root's `entry` place back into `member`'s text, for content the model could
+/// not take in.
+fn preserve(source: &mut QmlSource, root: ItemId, entry: Entry, member: &Member<'_>) {
+    let layout = source.items.get_mut(&root).expect("root layout exists");
+    for slot in &mut layout.entries {
+        if std::mem::discriminant(slot) == std::mem::discriminant(&entry) {
+            *slot = Entry::Text {
+                text: format!("{}{}", member.text, member.trailing),
+                column: member.column,
+            };
+        }
+    }
+}
+
+/// The root's transitions with each one's source text and column, or `None` if they use
+/// anything the model cannot hold.
+fn read_transitions(
+    member: &Member<'_>,
+    doc: &SceneDocument,
+    states_ok: bool,
+    state_of: &impl Fn(&str) -> Option<StateId>,
+    id_of: &impl Fn(&str) -> Option<ItemId>,
+) -> Option<Vec<(Transition, String, usize)>> {
+    let MemberKind::Property { value, .. } = &member.kind else {
+        return None;
+    };
+    let members: Vec<&Member<'_>> = match value {
+        Value::Object(_) => vec![member],
+        Value::Array(nodes) => nodes
+            .iter()
+            .filter(|node| !matches!(node, Node::Blank))
+            .map(|node| match node {
+                Node::Member(member @ Member { trailing: "", .. }) => Some(member),
+                _ => None,
+            })
+            .collect::<Option<_>>()?,
+        Value::Expr(_) => return None,
+    };
+    let mut out = Vec::new();
+    let mut names = HashSet::new();
+    for (index, member) in members.into_iter().enumerate() {
+        let (object, text) = match &member.kind {
+            MemberKind::Object(object) => (object, member.text),
+            MemberKind::Property {
+                name,
+                value: Value::Object(object),
+            } => {
+                // `transitions: Transition { ... }`: the object's text starts after the name.
+                let start = member.text.find(object.type_name).unwrap_or(name.len());
+                (object, &member.text[start..])
+            }
+            _ => return None,
+        };
+        if object.type_name != "Transition" {
+            return None;
+        }
+        let mut transition = Transition::new(None);
+        for node in &object.nodes {
+            let inner = match node {
+                Node::Blank => continue,
+                Node::Member(inner) if inner.trailing.is_empty() => inner,
+                _ => return None,
+            };
+            match &inner.kind {
+                MemberKind::Property {
+                    name: "id",
+                    value: Value::Expr(raw),
+                } if transition.name.is_none() => {
+                    let name = raw.trim().to_string();
+                    if !is_valid_name(&name) || doc.find_by_name(&name).is_some() {
+                        return None;
+                    }
+                    if !names.insert(name.clone()) {
+                        return None;
+                    }
+                    transition.name = Some(name);
+                }
+                MemberKind::Property {
+                    name: field @ ("from" | "to"),
+                    value: Value::Expr(raw),
+                } => {
+                    let matched = read_state_match(&unquote(raw.trim())?, states_ok, state_of)?;
+                    if *field == "from" {
+                        transition.from = matched;
+                    } else {
+                        transition.to = matched;
+                    }
+                }
+                MemberKind::Property {
+                    name: "reversible",
+                    value: Value::Expr(raw),
+                } => {
+                    transition.reversible = match raw.trim() {
+                        "true" => true,
+                        "false" => false,
+                        _ => return None,
+                    }
+                }
+                MemberKind::Object(animation) => {
+                    read_animation(animation, 0, id_of, &mut transition.animations)?;
+                }
+                _ => return None,
+            }
+        }
+        transition.id = TransitionId::from_qml(transition.name.as_deref(), index);
+        out.push((transition, text.to_string(), member.column));
+    }
+    Some(out)
+}
+
+/// `"*"`, `""` (base) or a comma-separated list of state names.
+fn read_state_match(
+    text: &str,
+    states_ok: bool,
+    state_of: &impl Fn(&str) -> Option<StateId>,
+) -> Option<StateMatch> {
+    if text.trim() == "*" {
+        return Some(StateMatch::Any);
+    }
+    let mut states = Vec::new();
+    for name in text.split(',').map(str::trim) {
+        let state = if name.is_empty() {
+            None
+        } else if states_ok {
+            Some(state_of(name)?)
+        } else {
+            return None;
+        };
+        if !states.contains(&state) {
+            states.push(state);
+        }
+    }
+    Some(StateMatch::States(states))
+}
+
+/// Reads an animation starting `start` ms into the transition into `out`, flattening
+/// parallel and sequential groups and pauses into delays. Returns when it ends.
+fn read_animation(
+    object: &Object<'_>,
+    start: u32,
+    id_of: &impl Fn(&str) -> Option<ItemId>,
+    out: &mut Vec<Animation>,
+) -> Option<u32> {
+    let members = || {
+        object
+            .nodes
+            .iter()
+            .filter(|node| !matches!(node, Node::Blank))
+            .map(|node| match node {
+                Node::Member(member) if member.trailing.is_empty() => Some(member),
+                _ => None,
+            })
+    };
+    match object.type_name {
+        "ParallelAnimation" | "SequentialAnimation" => {
+            let sequential = object.type_name == "SequentialAnimation";
+            let mut end = start;
+            for member in members() {
+                let MemberKind::Object(child) = &member?.kind else {
+                    return None;
+                };
+                let child_start = if sequential { end } else { start };
+                end = end.max(read_animation(child, child_start, id_of, out)?);
+            }
+            Some(end)
+        }
+        "PauseAnimation" => {
+            let mut duration = None;
+            for member in members() {
+                match &member?.kind {
+                    MemberKind::Property {
+                        name: "duration",
+                        value: Value::Expr(raw),
+                    } if duration.is_none() => duration = Some(raw.trim().parse::<u32>().ok()?),
+                    _ => return None,
+                }
+            }
+            Some(start.saturating_add(duration.unwrap_or(Animation::DEFAULT_DURATION)))
+        }
+        name => {
+            let kind = AnimationKind::from_qml_name(name)?;
+            let mut target = None;
+            let mut properties: Option<Vec<String>> = None;
+            let mut duration = None;
+            let mut easing = None;
+            let mut read_easing = |name: &str, raw: &str| -> Option<()> {
+                if easing.is_some() {
+                    return None;
+                }
+                easing = Some(match name {
+                    "type" => Easing::Type(raw.trim().strip_prefix("Easing.")?.to_string()),
+                    "bezierCurve" => Easing::Bezier(read_numbers(raw)?),
+                    _ => return None,
+                });
+                Some(())
+            };
+            for member in members() {
+                match &member?.kind {
+                    MemberKind::Property {
+                        name: "target",
+                        value: Value::Expr(raw),
+                    } if target.is_none() => target = Some(id_of(raw.trim())?),
+                    MemberKind::Property {
+                        name: "targets",
+                        value: Value::Expr(raw),
+                    } if target.is_none() => {
+                        let inner = raw.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+                        target = Some(id_of(inner)?);
+                    }
+                    MemberKind::Property {
+                        name: "property" | "properties",
+                        value: Value::Expr(raw),
+                    } if properties.is_none() => {
+                        let names: Vec<String> = unquote(raw.trim())?
+                            .split(',')
+                            .map(|name| name.trim().to_string())
+                            .collect();
+                        if names.iter().any(String::is_empty) {
+                            return None;
+                        }
+                        properties = Some(names);
+                    }
+                    MemberKind::Property {
+                        name: "duration",
+                        value: Value::Expr(raw),
+                    } if duration.is_none() => duration = Some(raw.trim().parse::<u32>().ok()?),
+                    MemberKind::Property {
+                        name,
+                        value: Value::Expr(raw),
+                    } if name.starts_with("easing.") => read_easing(&name["easing.".len()..], raw)?,
+                    MemberKind::Group {
+                        name: "easing",
+                        nodes,
+                    } => {
+                        for node in nodes {
+                            match node {
+                                Node::Blank => {}
+                                Node::Member(Member {
+                                    kind:
+                                        MemberKind::Property {
+                                            name,
+                                            value: Value::Expr(raw),
+                                        },
+                                    trailing: "",
+                                    ..
+                                }) => read_easing(name, raw)?,
+                                _ => return None,
+                            }
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            let duration = duration.unwrap_or(Animation::DEFAULT_DURATION);
+            for property in properties.unwrap_or_else(|| vec![String::new()]) {
+                out.push(Animation {
+                    kind,
+                    target,
+                    property,
+                    delay: start,
+                    duration,
+                    easing: easing.clone().unwrap_or_default(),
+                });
+            }
+            Some(start.saturating_add(duration))
+        }
+    }
+}
+
+/// `[0.25, 0.1, 0.25, 1, 1, 1]`.
+fn read_numbers(raw: &str) -> Option<Vec<f64>> {
+    let inner = raw.trim().strip_prefix('[')?.strip_suffix(']')?;
+    inner
+        .split(',')
+        .map(|n| n.trim().parse::<f64>().ok().filter(|n| n.is_finite()))
+        .collect()
 }
