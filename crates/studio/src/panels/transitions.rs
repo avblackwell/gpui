@@ -87,12 +87,14 @@ impl TransitionsView {
 
     /// The selected transition, falling back to the first when it is gone.
     fn current(&mut self, cx: &Context<Self>) -> Option<TransitionId> {
-        let scene = self.document.read(cx).scene();
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let group = doc.state_group();
         if self
             .selected
-            .is_none_or(|id| scene.transition(id).is_none())
+            .is_none_or(|id| scene.transition(id).is_none_or(|t| t.group != group))
         {
-            self.selected = scene.transitions().first().map(|t| t.id);
+            self.selected = scene.transitions_in(group).next().map(|t| t.id);
             self.selected_bar = None;
         }
         let count = self
@@ -327,10 +329,11 @@ impl TransitionsView {
     // Rendering.
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let scene = self.document.read(cx).scene();
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let group = doc.state_group();
         let rows: Vec<AnyElement> = scene
-            .transitions()
-            .iter()
+            .transitions_in(group)
             .enumerate()
             .map(|(ix, t)| {
                 let id = t.id;
@@ -406,7 +409,7 @@ impl TransitionsView {
                     .flex_1()
                     .overflow_y_scroll()
                     .children(rows)
-                    .when(scene.transitions().is_empty(), |list| {
+                    .when(scene.transitions_in(group).next().is_none(), |list| {
                         list.child(
                             div()
                                 .p_2()
@@ -778,8 +781,7 @@ impl Render for TransitionsView {
             .document
             .read(cx)
             .scene()
-            .states()
-            .iter()
+            .states_in(transition.group)
             .map(|s| (s.id, s.name.clone()))
             .collect();
         let missing = {

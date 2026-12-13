@@ -341,6 +341,19 @@ impl TypeRegistry {
         for info in crate::logic_helper::types() {
             registry.register(info);
         }
+        registry.register(TypeInfo {
+            name: crate::document::STATE_GROUP,
+            module: QUICK,
+            container: false,
+            visual: false,
+            props: vec![PropSpec {
+                name: "state",
+                label: "Current state",
+                group: "State Group",
+                kind: PropKind::String,
+                default: PropValue::String(String::new()),
+            }],
+        });
         registry
     }
 }

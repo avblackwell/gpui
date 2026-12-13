@@ -111,8 +111,17 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     let states_member = root.states;
     source.items.insert(root.id, layout(&root, &doc, &id_of));
     let children = std::mem::take(&mut root.children);
+    let mut groups = Vec::new();
     for child in children {
-        insert(child, root.id, &mut doc, &mut source, &id_of, &mut pending)?;
+        insert(
+            child,
+            root.id,
+            &mut doc,
+            &mut source,
+            &id_of,
+            &mut pending,
+            &mut groups,
+        )?;
     }
     // Connections last, once every item they may target exists.
     for (owner, connections) in pending {
@@ -318,6 +327,20 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
         }
     }
 
+    for (group, states_member, transitions_member) in groups {
+        read_group(
+            group,
+            states_member,
+            transitions_member,
+            text,
+            &mut doc,
+            &mut source,
+            &id_of,
+            &timeline_names,
+            &mut warnings,
+        )?;
+    }
+
     doc.qml = Arc::new(source);
     // Editor flags from the Designer block, by depth-first item index.
     let designer = super::designer::read(file.footer);
@@ -371,16 +394,117 @@ fn line_of(text: &str, part: &str) -> usize {
     text[..offset].matches('\n').count() + 1
 }
 
+/// Reads a `StateGroup`'s states and transitions into the document, in its group. What
+/// the model cannot hold is kept as text, as for the root's.
+#[allow(clippy::too_many_arguments)]
+fn read_group(
+    group: ItemId,
+    states_member: Option<&Member<'_>>,
+    transitions_member: Option<&Member<'_>>,
+    text: &str,
+    doc: &mut SceneDocument,
+    source: &mut QmlSource,
+    id_of: &impl Fn(&str) -> Option<ItemId>,
+    timeline_names: &HashMap<String, bool>,
+    warnings: &mut Vec<String>,
+) -> Result<(), LoadError> {
+    let group_name = doc.item(group).map(|i| i.name.clone()).unwrap_or_default();
+    let mut states_ok = true;
+    if let Some(member) = states_member {
+        let mut changes = Vec::new();
+        let read = read_states(member, doc, id_of, timeline_names, &mut changes).filter(|_| {
+            // Timeline bindings are only read for the root's states.
+            changes
+                .iter()
+                .all(|(_, c)| c.frames.is_empty() && c.enabled.is_empty() && c.running.is_empty())
+        });
+        match read {
+            Some(states) => {
+                let mut extends = Vec::new();
+                for (mut state, extend) in states {
+                    // Ids follow from names, which only need to be unique in the group.
+                    state.id = StateId::from_qml_name(&format!("{group_name}/{}", state.name));
+                    state.group = Some(group);
+                    state.extend = None;
+                    extends.push((state.id, extend));
+                    let index = doc.states.len();
+                    doc.apply(Op::AddState { state, index })?;
+                }
+                for (id, extend) in extends {
+                    let Some(extend) = extend else { continue };
+                    let state = doc.state(id).expect("added above").clone();
+                    let edit = doc
+                        .find_state_in(Some(group), &extend)
+                        .map(|base| Op::EditState {
+                            id,
+                            name: state.name,
+                            when: state.when,
+                            extend: Some(base.id),
+                        });
+                    if !edit.is_some_and(|edit| doc.apply(edit).is_ok()) {
+                        states_ok = false;
+                    }
+                }
+                if !states_ok {
+                    doc.states.retain(|s| s.group != Some(group));
+                }
+            }
+            None => states_ok = false,
+        }
+        if !states_ok {
+            preserve(source, group, Entry::States, member);
+            warnings.push(format!(
+                "Line {}: the states of {group_name} use features the editor cannot edit yet, \
+                 so they are kept as text and not listed.",
+                line_of(text, member.text)
+            ));
+        }
+    }
+    if let Some(member) = transitions_member {
+        let state_of = |name: &str| doc.find_state_in(Some(group), name).map(|state| state.id);
+        match read_transitions(member, doc, states_ok, &state_of, id_of) {
+            Some(transitions) => {
+                for (mut transition, raw, column) in transitions {
+                    transition.group = Some(group);
+                    source
+                        .transitions
+                        .insert(transition.id, (transition.clone(), raw, column));
+                    let index = doc.transitions.len();
+                    doc.apply(Op::AddTransition { transition, index })?;
+                }
+            }
+            None => {
+                preserve(source, group, Entry::Transitions, member);
+                warnings.push(format!(
+                    "Line {}: the transitions of {group_name} use features the editor cannot \
+                     edit yet, so they are kept as text and not listed.",
+                    line_of(text, member.text)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 type Pending = Vec<(ItemId, Vec<(Connection, String, usize)>)>;
 
-fn insert(
-    mut draft: Draft<'_>,
+/// A `StateGroup` item with its `states` and `transitions` members, read once every item
+/// exists.
+type GroupMembers<'a> = (ItemId, Option<&'a Member<'a>>, Option<&'a Member<'a>>);
+
+#[allow(clippy::too_many_arguments)]
+fn insert<'a>(
+    mut draft: Draft<'a>,
     parent: ItemId,
     doc: &mut SceneDocument,
     source: &mut QmlSource,
     id_of: &impl Fn(&str) -> Option<ItemId>,
     pending: &mut Pending,
+    groups: &mut Vec<GroupMembers<'a>>,
 ) -> Result<(), LoadError> {
+    if draft.states.is_some() || draft.transitions.is_some() {
+        groups.push((draft.id, draft.states, draft.transitions));
+    }
     let mut item = Item::new(draft.type_name, draft.name.clone().expect("assigned"));
     item.id = draft.id;
     item.custom = draft.custom.clone();
@@ -403,7 +527,7 @@ fn insert(
     })?;
     source.items.insert(draft.id, layout(&draft, doc, id_of));
     for child in std::mem::take(&mut draft.children) {
-        insert(child, draft.id, doc, source, id_of, pending)?;
+        insert(child, draft.id, doc, source, id_of, pending, groups)?;
     }
     Ok(())
 }
@@ -490,6 +614,7 @@ fn trailing_entry(member: &Member<'_>) -> Option<DraftEntry<'static>> {
 
 fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Draft<'a> {
     let info = types.get(object.type_name).expect("callers check the type");
+    let is_group = object.type_name == crate::document::STATE_GROUP;
     let mut draft = Draft {
         type_name: object.type_name,
         name: None,
@@ -588,7 +713,9 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 draft.entries.push(DraftEntry::Done(Entry::Id));
                 draft.entries.extend(trailing_entry(member));
             }
-            MemberKind::Property { name: "states", .. } if is_root && draft.states.is_none() => {
+            MemberKind::Property { name: "states", .. }
+                if (is_root || is_group) && draft.states.is_none() =>
+            {
                 draft.states = Some(member);
                 draft.entries.push(DraftEntry::Done(Entry::States));
                 draft.entries.extend(trailing_entry(member));
@@ -602,7 +729,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
             MemberKind::Property {
                 name: "transitions",
                 ..
-            } if is_root && draft.transitions.is_none() => {
+            } if (is_root || is_group) && draft.transitions.is_none() => {
                 draft.transitions = Some(member);
                 draft.entries.push(DraftEntry::Done(Entry::Transitions));
                 draft.entries.extend(trailing_entry(member));
@@ -938,6 +1065,7 @@ fn read_states(
                 when,
                 extend: None,
                 overrides,
+                group: None,
             },
             extend,
         ));

@@ -32,7 +32,7 @@ mod types;
 mod value;
 
 pub use annotation::{Annotation, Comment, FileAnnotation, ReviewStatus};
-pub use document::{EditorFlags, Item, SceneDocument, State};
+pub use document::{EditorFlags, Item, SceneDocument, State, STATE_GROUP};
 pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,
     Handle, SPLINE, STEP,

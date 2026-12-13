@@ -1212,8 +1212,8 @@ impl Timeline {
             .document
             .read(cx)
             .scene()
-            .states()
-            .iter()
+            // Timelines are bound to the root's own states.
+            .states_in(None)
             .map(|s| (s.id, s.name.clone()))
             .collect();
 

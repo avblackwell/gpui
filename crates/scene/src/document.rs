@@ -67,6 +67,9 @@ impl Item {
     }
 }
 
+/// The type of an independent set of states with its own transitions.
+pub const STATE_GROUP: &str = "StateGroup";
+
 /// A named state whose overrides replace base values while it is active, like QML's
 /// `State { PropertyChanges { ... } }`.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +83,8 @@ pub struct State {
     /// the same property.
     pub extend: Option<StateId>,
     pub overrides: BTreeMap<(ItemId, PropName), PropValue>,
+    /// The `StateGroup` item the state belongs to; `None` for the root's own states.
+    pub group: Option<ItemId>,
 }
 
 impl State {
@@ -90,6 +95,15 @@ impl State {
             when: None,
             extend: None,
             overrides: BTreeMap::new(),
+            group: None,
+        }
+    }
+
+    /// A new state in `group`.
+    pub fn in_group(name: impl Into<String>, group: Option<ItemId>) -> Self {
+        Self {
+            group,
+            ..Self::new(name)
         }
     }
 }
@@ -278,8 +292,40 @@ impl SceneDocument {
         self.states.iter().position(|state| state.id == id)
     }
 
+    /// The root's state called `name`.
     pub fn find_state(&self, name: &str) -> Option<&State> {
-        self.states.iter().find(|state| state.name == name)
+        self.find_state_in(None, name)
+    }
+
+    /// The state called `name` in `group`, or among the root's states for `None`.
+    pub fn find_state_in(&self, group: Option<ItemId>, name: &str) -> Option<&State> {
+        self.states
+            .iter()
+            .find(|state| state.group == group && state.name == name)
+    }
+
+    /// The states of `group`, or the root's own for `None`, in order.
+    pub fn states_in(&self, group: Option<ItemId>) -> impl Iterator<Item = &State> {
+        self.states.iter().filter(move |state| state.group == group)
+    }
+
+    /// The transitions of `group`, or the root's own for `None`, in order.
+    pub fn transitions_in(&self, group: Option<ItemId>) -> impl Iterator<Item = &Transition> {
+        self.transitions
+            .iter()
+            .filter(move |transition| transition.group == group)
+    }
+
+    /// The `StateGroup` items, in tree order.
+    pub fn state_groups(&self) -> Vec<ItemId> {
+        self.flatten()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                self.item(*id)
+                    .is_some_and(|item| item.type_name == STATE_GROUP)
+            })
+            .collect()
     }
 
     /// The state the scene starts in. `None` is base.
@@ -309,15 +355,16 @@ impl SceneDocument {
             .filter(move |state| state.extend == Some(id))
     }
 
-    /// A state name not yet in use: `base`, or `base` followed by a number.
+    /// A state name not yet in use in any group: `base`, or `base` followed by a number.
     pub fn unique_state_name(&self, base: &str) -> String {
-        if self.find_state(base).is_none() {
+        let used = |name: &str| self.states.iter().any(|state| state.name == name);
+        if !used(base) {
             return base.to_string();
         }
         let stem = base.trim_end_matches(|c: char| c.is_ascii_digit());
         (1..)
             .map(|n| format!("{stem}{n}"))
-            .find(|name| self.find_state(name).is_none())
+            .find(|name| !used(name))
             .expect("unbounded range")
     }
 

@@ -125,9 +125,21 @@ pub fn delete_selection(document: &Entity<Document>, cx: &mut App) {
             ),
             _ => format!("Delete {} items", ids.len()),
         };
+        // State groups take their states and transitions with them.
+        let mut ops = Vec::new();
+        for id in &ids {
+            for group in scene.subtree_ids(*id) {
+                if scene
+                    .item(group)
+                    .is_some_and(|i| i.type_name == scene::STATE_GROUP)
+                {
+                    ops.extend(crate::state_commands::clear_group_ops(scene, group));
+                }
+            }
+        }
+        ops.extend(ids.iter().map(|id| Op::RemoveItem { id: *id }));
         let _ = doc.transact(label, Some(Vec::new()), cx, |tx| {
-            ids.iter()
-                .try_for_each(|id| tx.apply(Op::RemoveItem { id: *id }))
+            ops.into_iter().try_for_each(|op| tx.apply(op))
         });
     });
 }

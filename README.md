@@ -188,6 +188,11 @@ The window shows a sample scene from the shared document model:
   one undo step. The effect's properties are all editable; the canvas shows its shadow or
   glow, colorization and brightness, and blur and masks show in Live Preview. Remove
   Effect shows the item again. Items placed by a layout must be wrapped first.
+- **State groups**: the bar above the States view switches between the root's own
+  states (Default) and each `StateGroup`, an independent set of states with its own
+  transitions. + Group adds one; Delete Group removes it with its states and transitions.
+  States, the Transitions view and the toolbar's state chips follow the shown group, and
+  a group's ☆ sets its `state` property. Groups may reuse state names from other groups.
 - **Context help** (F1, Help › Context Help): opens the Qt documentation for the
   property under the pointer in Properties (its entry on the type's page, or on Item's
   page for x, width, anchors and the like), the type name at the cursor in Code, or the
