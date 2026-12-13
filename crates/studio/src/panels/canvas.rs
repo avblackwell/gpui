@@ -1088,6 +1088,16 @@ impl Render for Canvas {
         } else {
             Vec::new()
         };
+        // Marks such as translation test results.
+        let marks = document.marks();
+        let mark_outlines: Vec<Div> = self
+            .boxes
+            .iter()
+            .filter_map(|b| {
+                let color = marks.get(&b.id)?;
+                Some(outline(b, crate::color_picker::hsla(*color), true))
+            })
+            .collect();
         let outlines: Vec<Div> = self
             .boxes
             .iter()
@@ -1160,6 +1170,7 @@ impl Render for Canvas {
             )
             .children(scene)
             .children(bounds_outlines)
+            .children(mark_outlines)
             .children(outlines)
             .children(rotated)
             .children(guides)

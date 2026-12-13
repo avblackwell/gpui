@@ -142,6 +142,15 @@ The window shows a sample scene from the shared document model:
   binds a property to `Collection.colors.name` and imports `Generated.DesignSystem`. Tokens
   are kept in the project's `Generated/DesignSystem` folder: `tokens.json`, plus a generated
   `qmldir` and a QML singleton per collection whose `currentTheme` picks the mode.
+- **Translations**: the Translations view lists the open file's strings marked with
+  `qsTr("…")` or `qsTrId("…")`, with a field per language. Add languages by code (`fi`,
+  `pt_BR`), click a language under Preview to show it on the canvas, Import or Export
+  translation JSON (Qt Design Studio's `translatables` format), and Generate `.ts` files
+  (`i18n/qml_<language>.ts`, one context per QML file in the project) for Qt Linguist and
+  `lrelease`. Run test outlines each string on the canvas in green, red (a translation is
+  missing) or orange (a translation is wider than its Text item), and writes
+  `translation_report_<file>.json` to the project folder. In Properties, ⋯ › Mark for
+  Translation wraps a text in `qsTr`. Translations are kept in `i18n/translations.json`.
 - **Value editors** (Properties): the color swatch opens a color picker with a
   saturation and value square, hue and alpha bars, a hex field, standard swatches and the
   colors you used last. Choices such as Fill mode open a list. Image sources and
@@ -296,6 +305,7 @@ crates/studio/src/
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, close, save and save as, and the "save changes?" prompts
   design_tokens.rs design token collections: model, generated QML, the project's token store
+  translations.rs  translation model: JSON, .ts files, language preview, the test
   templates.rs     project presets and file templates, and writing them to disk
   new_dialog.rs    the New Project and New File dialogs
   welcome.rs       the Welcome page; recent.rs keeps its recent projects
@@ -314,7 +324,8 @@ crates/studio/src/
   code/            the Code view: text buffer, QML highlighting, the editor element, completion,
                    UI file rules, live preview, and syncing with the design (view.rs)
   panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,
-                   connections, files (Projects, File System, Open Documents), tokens
+                   connections, files (Projects, File System, Open Documents), tokens,
+                   translations
 ```
 
 ## Tests

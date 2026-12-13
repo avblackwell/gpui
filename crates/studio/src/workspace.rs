@@ -48,10 +48,12 @@ use crate::panels::{
     timeline::Timeline,
     tokens::TokensView,
     transitions::TransitionsView,
+    translations::TranslationsView,
 };
 use crate::recent::{self, RecentProjects};
 use crate::selection::Selection;
 use crate::theme;
+use crate::translations::TranslationStore;
 use crate::welcome::Welcome;
 
 pub struct Workspace {
@@ -87,6 +89,7 @@ impl Workspace {
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let tokens = cx.new(|cx| TokenStore::new(document.clone(), cx));
+        let translations = cx.new(|cx| TranslationStore::new(document.clone(), cx));
         let properties =
             cx.new(|cx| Properties::new(document.clone(), selection.clone(), tokens.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
@@ -174,6 +177,8 @@ impl Workspace {
         let file_system = cx.new(|cx| FileSystemView::new(document.clone(), cx));
         let open_documents = cx.new(|cx| OpenDocumentsView::new(document.clone(), cx));
         let tokens_view = cx.new(|cx| TokensView::new(tokens.clone(), document.clone(), cx));
+        let translations_view =
+            cx.new(|cx| TranslationsView::new(translations.clone(), document.clone(), window, cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -190,6 +195,7 @@ impl Workspace {
             (ViewId::FileSystem, file_system.into()),
             (ViewId::OpenDocuments, open_documents.into()),
             (ViewId::DesignTokens, tokens_view.into()),
+            (ViewId::Translations, translations_view.into()),
         ]
         .into_iter()
         .collect();

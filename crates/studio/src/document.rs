@@ -80,8 +80,14 @@ pub struct Document {
     current: usize,
     /// Counts the times another file was put in place, for views that reset per file.
     file_serial: u64,
-    /// Values bindings read by dotted name: the project's design tokens.
+    /// Values bindings read by name, by where they come from (design tokens, the previewed
+    /// translation), and all of them together.
+    global_parts:
+        std::collections::BTreeMap<&'static str, std::collections::HashMap<String, PropValue>>,
     globals: std::sync::Arc<std::collections::HashMap<String, PropValue>>,
+    /// Outlines drawn around items on the canvas, such as translation test results. Editor
+    /// state for the current file; cleared when another file is shown.
+    marks: std::collections::HashMap<ItemId, scene::Rgba>,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -126,7 +132,9 @@ impl Document {
             open: vec![None],
             current: 0,
             file_serial: 0,
+            global_parts: Default::default(),
             globals: Default::default(),
+            marks: Default::default(),
         }
         .with_first_timeline()
     }
@@ -179,15 +187,25 @@ impl Document {
             .collect()
     }
 
-    /// Sets the values bindings read by dotted name, such as design tokens, and redraws.
+    /// Sets the values from `source` that bindings read by name, such as design tokens,
+    /// and redraws.
     pub fn set_globals(
         &mut self,
-        globals: std::sync::Arc<std::collections::HashMap<String, PropValue>>,
+        source: &'static str,
+        values: std::collections::HashMap<String, PropValue>,
         cx: &mut Context<Self>,
     ) {
-        if *self.globals == *globals {
+        if self.global_parts.get(source) == Some(&values) {
             return;
         }
+        self.global_parts.insert(source, values);
+        let globals: std::sync::Arc<std::collections::HashMap<String, PropValue>> =
+            std::sync::Arc::new(
+                self.global_parts
+                    .values()
+                    .flat_map(|part| part.iter().map(|(k, v)| (k.clone(), v.clone())))
+                    .collect(),
+            );
         self.globals = globals.clone();
         self.scene.set_globals(globals);
         let touched = self.scene.items().map(|item| item.id).collect();
@@ -198,6 +216,20 @@ impl Document {
             },
             cx,
         );
+    }
+
+    /// Outlines items on the canvas in the given colors; an empty map clears them.
+    pub fn set_marks(
+        &mut self,
+        marks: std::collections::HashMap<ItemId, scene::Rgba>,
+        cx: &mut Context<Self>,
+    ) {
+        self.marks = marks;
+        cx.notify();
+    }
+
+    pub fn marks(&self) -> &std::collections::HashMap<ItemId, scene::Rgba> {
+        &self.marks
     }
 
     /// Changes whenever another file is put in place: opened, switched to or closed.
@@ -329,6 +361,7 @@ impl Document {
         self.recording = false;
         self.last_error = None;
         self.file_serial += 1;
+        self.marks.clear();
         self.scene.set_globals(self.globals.clone());
         self.selection.update(cx, |s, cx| s.set(selection, cx));
         self.emit_changed(

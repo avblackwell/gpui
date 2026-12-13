@@ -450,9 +450,9 @@ impl TokenStore {
     }
 
     fn publish(&self, cx: &mut gpui::Context<Self>) {
-        let values = std::sync::Arc::new(self.set.resolve());
+        let values = self.set.resolve();
         self.document
-            .update(cx, |doc, cx| doc.set_globals(values, cx));
+            .update(cx, |doc, cx| doc.set_globals("tokens", values, cx));
     }
 
     /// Changes the tokens, saves them and updates the canvas. Without a saved file there is

@@ -12,6 +12,7 @@ pub mod states;
 pub mod timeline;
 pub mod tokens;
 pub mod transitions;
+pub mod translations;
 
 use gpui::{div, prelude::*, Div, FontWeight, SharedString};
 
