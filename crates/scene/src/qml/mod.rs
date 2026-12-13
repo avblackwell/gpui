@@ -196,6 +196,20 @@ impl SceneDocument {
         !self.qml.default_state_preserved
     }
 
+    /// Whether the document imports `module`, either in the file's header or through an
+    /// [`Op::AddImport`](crate::Op::AddImport). New documents import `QtQuick` and
+    /// `QtQuick.Controls`.
+    pub fn has_import(&self, module: &str) -> bool {
+        self.imports.iter().any(|m| m == module)
+            || header_imports(self.qml.header.as_deref().unwrap_or(write::DEFAULT_HEADER))
+                .any(|m| m == module)
+    }
+
+    /// Modules imported by edits since the file was read, in the order they are written.
+    pub fn added_imports(&self) -> &[String] {
+        &self.imports
+    }
+
     /// Reads a QML file with the built-in types.
     pub fn from_qml(text: &str) -> Result<Loaded, LoadError> {
         Self::from_qml_with_types(text, Arc::new(TypeRegistry::builtin()))
@@ -373,6 +387,30 @@ pub(crate) fn unquote(raw: &str) -> Option<String> {
             c => out.push(c),
         }
     }
+}
+
+/// The modules a header imports, such as `QtQuick` for `import QtQuick 2.15`. Directory and
+/// JavaScript imports (quoted) are skipped, and so are lines inside block comments.
+fn header_imports(header: &str) -> impl Iterator<Item = &str> {
+    let mut in_comment = false;
+    header.lines().filter_map(move |line| {
+        let line = line.trim();
+        if in_comment {
+            in_comment = !line.contains("*/");
+            return None;
+        }
+        if line.starts_with("/*") && !line.contains("*/") {
+            in_comment = true;
+            return None;
+        }
+        let rest = line.strip_prefix("import")?;
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
+        let module = rest.split_whitespace().next()?;
+        let module = module.trim_end_matches(';');
+        (!module.starts_with('"')).then_some(module)
+    })
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! The root view: toolbar on top, the four panels in the middle, status bar at the bottom.
+//! The root view: toolbar on top, the panels in the middle (Components above the
+//! Navigator on the left), status bar at the bottom.
 //!
 //! The workspace creates the shared `Document` and `Selection` entities and hands each
 //! panel a handle. It handles the editor-wide actions, such as undo and redo, and new,
@@ -20,8 +21,9 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    canvas::Canvas, curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
-    states::StatesView, timeline::Timeline, transitions::TransitionsView,
+    canvas::Canvas, components::Components, curves::CurvesView, navigator::Navigator,
+    properties::Properties, small_button, states::StatesView, timeline::Timeline,
+    transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -37,6 +39,7 @@ enum BottomTab {
 pub struct Workspace {
     document: Entity<Document>,
     focus_handle: FocusHandle,
+    components: Entity<Components>,
     navigator: Entity<Navigator>,
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
@@ -105,6 +108,7 @@ impl Workspace {
 
         Self {
             focus_handle: cx.focus_handle(),
+            components: cx.new(|cx| Components::new(document.clone(), window, cx)),
             navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
@@ -123,6 +127,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn document(&self) -> &Entity<Document> {
         &self.document
+    }
+
+    #[cfg(test)]
+    pub fn components(&self) -> &Entity<Components> {
+        &self.components
     }
 
     /// Runs a new, open or save flow, unless one is already running. Text typed into a
@@ -441,7 +450,17 @@ impl Render for Workspace {
                     .flex_none()
                     .border_r_1()
                     .border_color(theme::border())
-                    .child(self.navigator.clone()),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .border_b_1()
+                            .border_color(theme::border())
+                            .child(self.components.clone()),
+                    )
+                    .child(div().flex_1().min_h_0().child(self.navigator.clone())),
             )
             .child(center)
             .child(

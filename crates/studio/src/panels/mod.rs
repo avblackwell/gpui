@@ -1,6 +1,7 @@
 //! The docked panels of the editor, plus shared helpers.
 
 pub mod canvas;
+pub mod components;
 pub mod curves;
 pub mod navigator;
 pub mod properties;

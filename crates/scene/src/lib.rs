@@ -9,6 +9,7 @@
 //!
 //! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
 
+pub mod catalog;
 mod document;
 mod easing;
 pub mod eval;

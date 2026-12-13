@@ -9,7 +9,7 @@ use crate::{
 };
 
 pub(super) const INDENT: &str = "    ";
-const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
+pub(super) const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
 
 pub(super) fn write(doc: &SceneDocument) -> String {
     let mut writer = Writer {
@@ -22,16 +22,54 @@ pub(super) fn write(doc: &SceneDocument) -> String {
             .collect(),
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
+    let header = with_added_imports(header, doc.added_imports());
     if doc.timelines().is_empty() {
-        writer.out.push_str(header);
+        writer.out.push_str(&header);
     } else {
-        writer.out.push_str(&tl::with_import(header));
+        writer.out.push_str(&tl::with_import(&header));
     }
     writer.item(doc.root(), 0);
     writer
         .out
         .push_str(doc.qml.footer.as_deref().unwrap_or("\n"));
     writer.out
+}
+
+/// The header with `added` imports inserted after its last import line, or at its end if it
+/// has none.
+fn with_added_imports<'a>(header: &'a str, added: &[String]) -> std::borrow::Cow<'a, str> {
+    if added.is_empty() {
+        return header.into();
+    }
+    let lines: String = added.iter().map(|m| format!("import {m}\n")).collect();
+    let mut offset = 0;
+    let mut insert_at = None;
+    for line in header.split_inclusive('\n') {
+        offset += line.len();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("import ") || trimmed.starts_with("import\t") {
+            insert_at = Some(offset);
+        }
+    }
+    let mut out = header.to_string();
+    match insert_at {
+        Some(at) => {
+            if !out[..at].ends_with('\n') {
+                out.insert(at, '\n');
+                out.insert_str(at + 1, &lines);
+            } else {
+                out.insert_str(at, &lines);
+            }
+        }
+        None => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&lines);
+            out.push('\n');
+        }
+    }
+    out.into()
 }
 
 /// Items something points at by name: state targets and item references. They need their

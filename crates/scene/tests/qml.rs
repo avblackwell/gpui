@@ -183,9 +183,8 @@ Rectangle {
         anchors.top: parent.top
         Behavior on height { NumberAnimation { duration: 200 } }
     }
-    MouseArea {
-        anchors.fill: parent
-        onClicked: root.submitted(name.text)
+    TapHandler {
+        onTapped: root.submitted(name.text)
     }
     Text {
         text: qsTr("Welcome")
@@ -272,7 +271,7 @@ fn edits_change_only_their_lines() {
     set(&mut doc, "text1", "x", PropValue::Number(24.));
     let header = doc.find_by_name("header").unwrap().id;
     let root = doc.root();
-    // Moving the header after the text swaps the two child places; the MouseArea between
+    // Moving the header after the text swaps the two child places; the TapHandler between
     // them stays where it was.
     doc.apply(Op::MoveItem {
         id: header,
@@ -347,7 +346,7 @@ fn removed_and_new_content() {
     .unwrap();
     let text = doc.to_qml();
     // Children fill the child places in order: the text takes the header's place and the
-    // new image the text's, so the MouseArea stays between them. `Controls.TextField` is
+    // new image the text's, so the TapHandler stays between them. `Controls.TextField` is
     // not a registered type, so it is kept as text. The state that changed the header
     // loses its changes but stays.
     assert!(

@@ -4,6 +4,11 @@ A Qt Design Studio-style editor built on [GPUI](https://crates.io/crates/gpui) 0
 
 The window shows a sample scene from the shared document model:
 
+- **Components** (top left): the library of built-in QML types, grouped like Qt Design Studio
+  (Basic, Positioner, Layout, Controls, Containers, Views, Instancers). Type to search. Drag a
+  component onto a navigator row to add it inside that item (or after it, if the item is not a
+  container), or double-click it to add it to the selection. Each add is one undo step, and
+  adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
 - **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
   select, drag to move, Escape cancels a drag.
@@ -58,8 +63,8 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 
 - **New** (ctrl/cmd-N), **Open** (ctrl/cmd-O), **Save** (ctrl/cmd-S), **Save As**
   (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.qml` opens a file at start.
-- The editor edits items of its built-in types (`Item`, `Rectangle`, `Text`, `Image`, `Row`,
-  `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text,
+- The editor edits items of the types in the Components library (from QtQuick, Qt Quick
+  Layouts and Qt Quick Controls), their `id`, literal property values, bindings as text,
   the root's `states` (with `when` and `extend`), default `state` and `transitions`, and its
   `Timeline` objects (QtQuick.Timeline: keyframe groups, timeline animations and the
   `PropertyChanges` that bind them to states).

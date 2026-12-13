@@ -128,6 +128,7 @@ impl Document {
                 states_changed: true,
                 transitions_changed: true,
                 timelines_changed: true,
+                imports_changed: true,
             },
             cx,
         );

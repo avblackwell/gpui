@@ -3,6 +3,9 @@
 //!
 //! Hit testing uses the evaluated geometry from the last render, not GPUI hitboxes, and
 //! respects clipping and z-order.
+//!
+//! Dropping a component from the library adds it inside the topmost container under the
+//! pointer (or the root), with its top-left corner at the drop point.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,7 +16,9 @@ use gpui::{
 };
 use scene::{Evaluator, ItemId, Op, PropValue};
 
+use super::components::DraggedComponent;
 use super::{panel_header, track_drag};
+use crate::commands;
 use crate::document::Document;
 use crate::render::{GpuiMeasure, ItemBox, SceneRenderer};
 use crate::selection::Selection;
@@ -76,6 +81,49 @@ impl Canvas {
             .rev()
             .find(|b| b.contains(local))
             .map(|b| b.id)
+    }
+
+    /// Where a component dropped at `position` goes: the topmost item under the pointer
+    /// that is a container, or the root, and the drop point in that item's coordinates.
+    fn drop_target(&self, position: Point<Pixels>, cx: &gpui::App) -> (ItemId, Point<f64>) {
+        let origin = self.origin.get();
+        let local = (
+            f64::from(f32::from(position.x - origin.x)),
+            f64::from(f32::from(position.y - origin.y)),
+        );
+        let scene = self.document.read(cx).scene();
+        let mut target = self.hit_test(position).unwrap_or(scene.root());
+        while target != scene.root() && !scene.type_info(target).is_some_and(|info| info.container)
+        {
+            target = scene
+                .item(target)
+                .and_then(|item| item.parent)
+                .unwrap_or(scene.root());
+        }
+        // The root's box is the screen, at the scene origin, even if it was not drawn.
+        let corner = self
+            .boxes
+            .iter()
+            .find(|b| b.id == target)
+            .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        (target, Point::new(local.0 - corner.0, local.1 - corner.1))
+    }
+
+    fn drop_component(
+        &mut self,
+        dragged: &DraggedComponent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let (parent, at) = self.drop_target(window.mouse_position(), cx);
+        let index = self
+            .document
+            .read(cx)
+            .scene()
+            .item(parent)
+            .map_or(0, |item| item.children.len());
+        commands::insert_component(&self.document, dragged.type_name, parent, index, at, cx);
     }
 
     fn on_mouse_down(
@@ -268,6 +316,11 @@ impl Render for Canvas {
                     .overflow_hidden()
                     .bg(theme::canvas_bg())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .drag_over::<DraggedComponent>(|surface, _, _, _| {
+                        surface.border_2().border_color(theme::accent())
+                    })
+                    .on_drop(cx.listener(Self::drop_component))
+                    .debug_selector(|| "canvas-surface".into())
                     .child(screen)
                     .when(self.drag.is_some(), |el| {
                         el.child(track_drag(

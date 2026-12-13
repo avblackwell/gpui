@@ -111,6 +111,14 @@ pub enum Op {
     SetTimeline {
         timeline: Timeline,
     },
+    /// Imports a module, such as `QtQuick.Layouts`, that the file does not import yet.
+    AddImport {
+        module: String,
+    },
+    /// Removes an import added by [`Op::AddImport`]. Imports read from the file stay.
+    RemoveImport {
+        module: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +151,10 @@ pub enum OpError {
         prop: String,
     },
     InvalidSubtree,
+    /// The module is already imported.
+    DuplicateImport(String),
+    /// No import of the module was added by an edit.
+    MissingImport(String),
 }
 
 impl fmt::Display for OpError {
@@ -176,6 +188,8 @@ impl fmt::Display for OpError {
             }
             OpError::WrongKind { prop } => write!(f, "wrong kind of value for {prop}"),
             OpError::InvalidSubtree => write!(f, "inconsistent subtree"),
+            OpError::DuplicateImport(module) => write!(f, "{module} is already imported"),
+            OpError::MissingImport(module) => write!(f, "no added import of {module}"),
         }
     }
 }
@@ -196,6 +210,8 @@ pub struct Changes {
     pub transitions_changed: bool,
     /// Timelines were added, removed or edited.
     pub timelines_changed: bool,
+    /// Imports were added or removed.
+    pub imports_changed: bool,
 }
 
 impl Changes {
@@ -205,6 +221,7 @@ impl Changes {
             && !self.states_changed
             && !self.transitions_changed
             && !self.timelines_changed
+            && !self.imports_changed
     }
 
     pub fn extend(&mut self, other: Changes) {
@@ -213,6 +230,7 @@ impl Changes {
         self.states_changed |= other.states_changed;
         self.transitions_changed |= other.transitions_changed;
         self.timelines_changed |= other.timelines_changed;
+        self.imports_changed |= other.imports_changed;
     }
 
     /// Records what `op` touches. Call it for both an op and its inverse, so a removal
@@ -257,6 +275,7 @@ impl Changes {
                 self.timelines_changed = true
             }
             Op::RemoveTimeline { .. } => self.timelines_changed = true,
+            Op::AddImport { .. } | Op::RemoveImport { .. } => self.imports_changed = true,
         }
     }
 }
@@ -675,6 +694,21 @@ impl SceneDocument {
                     .ok_or(OpError::MissingTimeline(timeline.id))?;
                 self.check_timeline(timeline)
             }
+            Op::AddImport { module } => {
+                if !is_valid_module(module) {
+                    return Err(OpError::InvalidName(module.clone()));
+                }
+                if self.has_import(module) {
+                    return Err(OpError::DuplicateImport(module.clone()));
+                }
+                Ok(())
+            }
+            Op::RemoveImport { module } => {
+                if !self.imports.contains(module) {
+                    return Err(OpError::MissingImport(module.clone()));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -856,6 +890,27 @@ impl SceneDocument {
                     timeline: std::mem::replace(&mut self.timelines[index], timeline),
                 }
             }
+            Op::AddImport { module } => {
+                // Kept sorted, so undo restores the same list whatever the order.
+                let index = self.imports.partition_point(|m| *m < module);
+                self.imports.insert(index, module.clone());
+                Op::RemoveImport { module }
+            }
+            Op::RemoveImport { module } => {
+                self.imports.retain(|m| *m != module);
+                Op::AddImport { module }
+            }
         }
     }
+}
+
+/// A dotted module name such as `QtQuick.Controls`.
+fn is_valid_module(module: &str) -> bool {
+    !module.is_empty()
+        && module.split('.').all(|part| {
+            part.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
 }
