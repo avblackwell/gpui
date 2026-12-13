@@ -504,11 +504,16 @@ impl SceneDocument {
         }
     }
 
-    fn check_state_name(&self, name: &str, except: Option<StateId>) -> Result<(), OpError> {
+    fn check_state_name(
+        &self,
+        name: &str,
+        group: Option<ItemId>,
+        except: Option<StateId>,
+    ) -> Result<(), OpError> {
         if name.trim().is_empty() || name.contains(',') || name == "*" {
             return Err(OpError::InvalidName(name.to_string()));
         }
-        match self.find_state(name) {
+        match self.find_state_in(group, name) {
             Some(existing) if Some(existing.id) != except => {
                 Err(OpError::DuplicateName(name.to_string()))
             }
@@ -656,6 +661,15 @@ impl SceneDocument {
                 if *id == self.root {
                     return Err(OpError::RootItem);
                 }
+                // A state group goes only once its states and transitions are gone.
+                let removed = self.subtree_ids(*id);
+                let grouped = |group: Option<ItemId>| group.is_some_and(|g| removed.contains(&g));
+                if let Some(state) = self.states.iter().find(|s| grouped(s.group)) {
+                    return Err(OpError::StateInUse(state.name.clone()));
+                }
+                if self.transitions.iter().any(|t| grouped(t.group)) {
+                    return Err(OpError::StateInUse("a transition".into()));
+                }
                 Ok(())
             }
             Op::MoveItem {
@@ -703,7 +717,10 @@ impl SceneDocument {
                 if self.state(state.id).is_some() {
                     return Err(OpError::DuplicateId);
                 }
-                self.check_state_name(&state.name, None)?;
+                if let Some(group) = state.group {
+                    self.check_item(group)?;
+                }
+                self.check_state_name(&state.name, state.group, None)?;
                 if let Some(extend) = state.extend {
                     self.state(extend).ok_or(OpError::MissingState(extend))?;
                 }
@@ -727,8 +744,8 @@ impl SceneDocument {
             Op::EditState {
                 id, name, extend, ..
             } => {
-                self.state(*id).ok_or(OpError::MissingState(*id))?;
-                self.check_state_name(name, Some(*id))?;
+                let group = self.state(*id).ok_or(OpError::MissingState(*id))?.group;
+                self.check_state_name(name, group, Some(*id))?;
                 self.check_extend(*id, *extend)
             }
             Op::MoveState { id, index } => {

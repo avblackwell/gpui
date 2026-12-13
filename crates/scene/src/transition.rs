@@ -185,6 +185,8 @@ pub struct Transition {
     pub to: StateMatch,
     pub reversible: bool,
     pub animations: Vec<Animation>,
+    /// The `StateGroup` item the transition belongs to; `None` for the root's own.
+    pub group: Option<crate::ItemId>,
 }
 
 impl Transition {
@@ -196,6 +198,7 @@ impl Transition {
             to: StateMatch::Any,
             reversible: false,
             animations: Vec::new(),
+            group: None,
         }
     }
 

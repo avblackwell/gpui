@@ -63,6 +63,9 @@ pub struct Document {
     active_state: Option<StateId>,
     /// The last edit that failed, for the status bar.
     last_error: Option<String>,
+    /// The state group the States and Transitions views show: `None` for the root's own
+    /// states, or a `StateGroup` item.
+    state_group: Option<ItemId>,
     /// Every message shown in the status bar, counted, so the Output view can log each
     /// one even when the same text repeats.
     errors_reported: usize,
@@ -130,6 +133,7 @@ impl Document {
             selection,
             active_state: None,
             last_error: None,
+            state_group: None,
             errors_reported: 0,
             load_warnings: HashMap::new(),
             path: None,
@@ -389,6 +393,7 @@ impl Document {
         };
         self.recording = false;
         self.last_error = None;
+        self.state_group = None;
         self.file_serial += 1;
         self.marks.clear();
         self.scene.set_globals(self.globals.clone());
@@ -487,6 +492,34 @@ impl Document {
 
     pub fn active_state(&self) -> Option<StateId> {
         self.active_state
+    }
+
+    /// The state group being edited: `None` for the root's own states.
+    pub fn state_group(&self) -> Option<ItemId> {
+        self.state_group
+    }
+
+    /// Shows `group`'s states and transitions, leaving a state of another group.
+    pub fn set_state_group(&mut self, group: Option<ItemId>, cx: &mut Context<Self>) {
+        if self.state_group == group {
+            return;
+        }
+        self.state_group = group;
+        let outside = self
+            .active_state
+            .and_then(|s| self.scene.state(s))
+            .is_some_and(|s| s.group != group);
+        if outside {
+            self.set_active_state(None, cx);
+        }
+        // The States and Transitions views list another group now.
+        self.emit_changed(
+            Changes {
+                states_changed: true,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     pub fn set_active_state(&mut self, state: Option<StateId>, cx: &mut Context<Self>) {
@@ -812,6 +845,7 @@ impl Document {
 
     fn fail(&mut self, err: OpError, cx: &mut Context<Self>) -> OpError {
         self.last_error = Some(err.to_string());
+        self.errors_reported += 1;
         cx.notify();
         err
     }
@@ -907,6 +941,9 @@ impl Document {
                 .is_some_and(|state| self.scene.state(state).is_none())
         {
             self.active_state = None;
+        }
+        if changes.structure_changed && self.state_group.is_some_and(|g| !self.scene.contains(g)) {
+            self.state_group = None;
         }
         if changes.timelines_changed && self.timeline().is_none() {
             let first = self.scene.timelines().first();

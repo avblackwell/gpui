@@ -4,7 +4,7 @@
 
 use gpui::{App, Entity};
 use scene::{
-    Animation, Expr, Op, OpError, SceneDocument, State, StateId, StateMatch, Transition,
+    Animation, Expr, Op, OpError, PropValue, SceneDocument, State, StateId, StateMatch, Transition,
     TransitionId,
 };
 
@@ -13,7 +13,7 @@ use crate::document::Document;
 /// Adds a state after the others, with no changes yet, and starts editing in it.
 pub fn add_state(document: &Entity<Document>, cx: &mut App) {
     document.update(cx, |doc, cx| {
-        let state = State::new(doc.scene().unique_state_name("state1"));
+        let state = State::in_group(doc.scene().unique_state_name("state1"), doc.state_group());
         let id = state.id;
         let index = doc.scene().states().len();
         let added = doc.transact(format!("Add state {}", state.name), None, cx, |tx| {
@@ -59,6 +59,18 @@ pub fn remove_state(document: &Entity<Document>, id: StateId, cx: &mut App) {
         let _ = doc.transact(format!("Delete state {}", state.name), None, cx, |tx| {
             if tx.doc().default_state() == Some(id) {
                 tx.apply(Op::SetDefaultState { state: None })?;
+            }
+            // A group that starts in this state starts in base instead.
+            if let Some(group) = state.group {
+                let current = tx.doc().item(group).and_then(|g| g.props.get("state"));
+                if current == Some(&PropValue::String(state.name.clone())) {
+                    tx.apply(Op::SetProp {
+                        id: group,
+                        state: None,
+                        prop: "state".into(),
+                        value: None,
+                    })?;
+                }
             }
             let children: Vec<State> = tx.doc().extended_by(id).cloned().collect();
             for child in children {
@@ -127,6 +139,84 @@ pub fn when_from_text(text: &str) -> Option<Expr> {
     (!text.is_empty()).then(|| Expr::new(text))
 }
 
+/// Adds an empty state group to the root and shows it.
+pub fn add_state_group(document: &Entity<Document>, cx: &mut App) {
+    document.update(cx, |doc, cx| {
+        let scene = doc.scene();
+        let root = scene.root();
+        let index = scene.item(root).map_or(0, |r| r.children.len());
+        let group = scene::Item::new(scene::STATE_GROUP, scene.unique_name("stateGroup"));
+        let id = group.id;
+        let added = doc.transact("Add state group", None, cx, |tx| {
+            tx.apply(Op::InsertItem {
+                subtree: scene::Subtree::single(group),
+                parent: root,
+                index,
+            })
+        });
+        if added.is_ok() {
+            doc.set_state_group(Some(id), cx);
+        }
+    });
+}
+
+/// The edits that empty a state group of its transitions and states, states extending
+/// others last to go first.
+pub fn clear_group_ops(scene: &SceneDocument, group: scene::ItemId) -> Vec<Op> {
+    let mut ops: Vec<Op> = scene
+        .transitions_in(Some(group))
+        .map(|t| Op::RemoveTransition { id: t.id })
+        .collect();
+    let mut left: Vec<&State> = scene.states_in(Some(group)).collect();
+    while !left.is_empty() {
+        // States nothing left extends can go now.
+        let (free, kept): (Vec<&State>, Vec<&State>) = left
+            .iter()
+            .partition(|s| !left.iter().any(|other| other.extend == Some(s.id)));
+        if free.is_empty() {
+            break;
+        }
+        ops.extend(free.iter().map(|s| Op::RemoveState { id: s.id }));
+        left = kept;
+    }
+    ops
+}
+
+/// Removes a state group with its states and transitions, in one undo step.
+pub fn remove_state_group(document: &Entity<Document>, group: scene::ItemId, cx: &mut App) {
+    document.update(cx, |doc, cx| {
+        let mut ops = clear_group_ops(doc.scene(), group);
+        ops.push(Op::RemoveItem { id: group });
+        let _ = doc.transact("Delete state group", None, cx, |tx| {
+            ops.into_iter().try_for_each(|op| tx.apply(op))
+        });
+    });
+}
+
+/// Makes a state group start in `state`, or in base with `None`, by its `state` property.
+pub fn set_group_default(
+    document: &Entity<Document>,
+    group: scene::ItemId,
+    state: Option<StateId>,
+    cx: &mut App,
+) {
+    document.update(cx, |doc, cx| {
+        let name = state
+            .and_then(|id| doc.scene().state(id))
+            .map(|s| s.name.clone());
+        let value = name.clone().map(PropValue::String);
+        let label = format!("Set default state to {}", name.as_deref().unwrap_or("Base"));
+        let _ = doc.transact(label, None, cx, |tx| {
+            tx.apply(Op::SetProp {
+                id: group,
+                state: None,
+                prop: "state".into(),
+                value,
+            })
+        });
+    });
+}
+
 /// Makes `state` (or base, with `None`) the state the scene starts in.
 pub fn set_default_state(document: &Entity<Document>, state: Option<StateId>, cx: &mut App) {
     document.update(cx, |doc, cx| {
@@ -155,16 +245,24 @@ pub fn set_default_state(document: &Entity<Document>, state: Option<StateId>, cx
 pub fn move_state(document: &Entity<Document>, id: StateId, delta: isize, cx: &mut App) {
     document.update(cx, |doc, cx| {
         let scene = doc.scene();
-        let Some(index) = scene.state_index(id) else {
+        let Some(state) = scene.state(id) else {
             return;
         };
-        let Some(new_index) = index
+        // Swap places with the neighbor in the same group.
+        let group: Vec<StateId> = scene.states_in(state.group).map(|s| s.id).collect();
+        let Some(position) = group.iter().position(|s| *s == id) else {
+            return;
+        };
+        let Some(neighbor) = position
             .checked_add_signed(delta)
-            .filter(|ix| *ix < scene.states().len())
+            .and_then(|ix| group.get(ix))
         else {
             return;
         };
-        let name = scene.states()[index].name.clone();
+        let Some(new_index) = scene.state_index(*neighbor) else {
+            return;
+        };
+        let name = state.name.clone();
         let _ = doc.transact(format!("Move state {name}"), None, cx, |tx| {
             tx.apply(Op::MoveState {
                 id,
@@ -176,9 +274,9 @@ pub fn move_state(document: &Entity<Document>, id: StateId, delta: isize, cx: &m
 
 /// The states `id` may extend: any other state that does not already build on `id`.
 pub fn extend_candidates(scene: &SceneDocument, id: StateId) -> Vec<(StateId, String)> {
+    let group = scene.state(id).and_then(|s| s.group);
     scene
-        .states()
-        .iter()
+        .states_in(group)
         .filter(|state| !scene.state_chain(Some(state.id)).contains(&id))
         .map(|state| (state.id, state.name.clone()))
         .collect()
@@ -195,7 +293,8 @@ pub fn changed_animations(scene: &SceneDocument, transition: &Transition) -> Vec
     let any =
         matches!(transition.from, StateMatch::Any) || matches!(transition.to, StateMatch::Any);
     if any {
-        states.clear();
+        // Every state of the transition's group counts.
+        states = scene.states_in(transition.group).map(|s| s.id).collect();
     }
     // States inherit the changes of the states they extend.
     let mut all = Vec::new();
@@ -219,6 +318,7 @@ pub fn add_transition(document: &Entity<Document>, cx: &mut App) -> Option<Trans
     document.update(cx, |doc, cx| {
         let scene = doc.scene();
         let mut transition = Transition::new(Some(scene.unique_name("transition")));
+        transition.group = doc.state_group();
         transition.animations = changed_animations(scene, &transition);
         let id = transition.id;
         let index = scene.transitions().len();
@@ -345,5 +445,63 @@ mod tests {
         let cycle = cx.update(|cx| edit_state(&document, pressed, |s| s.extend = Some(added), cx));
         assert_eq!(cycle, Err(OpError::ExtendCycle));
         assert!(document.read_with(cx, |doc, _| doc.last_error().is_some()));
+    }
+
+    #[gpui::test]
+    fn state_groups_keep_their_own_states(cx: &mut TestAppContext) {
+        let document = setup(cx);
+        let root_states = document.read_with(cx, |doc, _| doc.scene().states().len());
+        cx.update(|cx| add_state_group(&document, cx));
+        let group = document.read_with(cx, |doc, _| {
+            let group = doc.state_group().expect("the new group is shown");
+            assert_eq!(doc.scene().states_in(Some(group)).count(), 0);
+            group
+        });
+        cx.update(|cx| {
+            add_state(&document, cx);
+            add_state(&document, cx);
+            add_transition(&document, cx).unwrap();
+        });
+        let (first, second) = document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let states: Vec<StateId> = scene.states_in(Some(group)).map(|s| s.id).collect();
+            assert_eq!(states.len(), 2);
+            assert_eq!(scene.states_in(None).count(), root_states);
+            assert_eq!(scene.transitions_in(Some(group)).count(), 1);
+            assert_eq!(doc.active_state(), Some(states[1]));
+            (states[0], states[1])
+        });
+        // Moving stays inside the group; the default is the group's `state` property.
+        cx.update(|cx| {
+            move_state(&document, second, -1, cx);
+            set_group_default(&document, group, Some(first), cx);
+        });
+        document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let order: Vec<StateId> = scene.states_in(Some(group)).map(|s| s.id).collect();
+            assert_eq!(order, vec![second, first]);
+            let name = scene.state(first).unwrap().name.clone();
+            assert_eq!(
+                scene.item(group).unwrap().props.get("state"),
+                Some(&PropValue::String(name))
+            );
+            assert!(scene.to_qml().contains("StateGroup {"));
+        });
+        // Showing the root's states leaves the group's state.
+        document.update(cx, |doc, cx| doc.set_state_group(None, cx));
+        document.read_with(cx, |doc, _| assert_eq!(doc.active_state(), None));
+
+        cx.update(|cx| remove_state_group(&document, group, cx));
+        document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            assert!(!scene.contains(group));
+            assert!(scene.state(first).is_none());
+            assert_eq!(scene.transitions().len(), 0);
+        });
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            assert!(doc.scene().contains(group));
+            assert_eq!(doc.scene().states_in(Some(group)).count(), 2);
+        });
     }
 }

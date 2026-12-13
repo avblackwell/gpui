@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, IntoElement, Render,
     SharedString, Subscription, Window,
 };
-use scene::StateId;
+use scene::{ItemId, StateId};
 
 use super::small_button;
 use crate::document::{DocEvent, Document};
@@ -224,12 +224,64 @@ impl StatesView {
             .child(text)
     }
 
+    /// The state groups: the root's own states, each StateGroup, adding a group and
+    /// deleting the shown one.
+    fn groups_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let current = doc.state_group();
+        let mut groups: Vec<(Option<ItemId>, String)> = vec![(None, "Default".into())];
+        groups.extend(
+            scene
+                .state_groups()
+                .into_iter()
+                .filter_map(|id| Some((Some(id), scene.item(id)?.name.clone()))),
+        );
+        let mut bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(theme::ROW_HEIGHT)
+            .border_b_1()
+            .border_color(theme::border())
+            .text_xs()
+            .child(div().text_color(theme::text_muted()).child("State group"));
+        for (ix, (group, name)) in groups.into_iter().enumerate() {
+            bar = bar.child(
+                small_button(("state-group", ix), name, true)
+                    .when(group == current, |b| b.bg(theme::selection()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.document
+                            .update(cx, |doc, cx| doc.set_state_group(group, cx))
+                    })),
+            );
+        }
+        bar =
+            bar.child(small_button("state-group-add", "+ Group", true).on_click(
+                cx.listener(|this, _, _, cx| commands::add_state_group(&this.document, cx)),
+            ));
+        if let Some(group) = current {
+            bar = bar.child(div().flex_1()).child(
+                small_button("state-group-remove", "Delete Group", true).on_click(cx.listener(
+                    move |this, _, _, cx| commands::remove_state_group(&this.document, group, cx),
+                )),
+            );
+        }
+        bar.into_any_element()
+    }
+
     fn base_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let doc = self.document.read(cx);
         let scene = doc.scene();
         let active = doc.active_state().is_none();
-        let is_default = scene.default_state().is_none();
-        let editable = scene.default_state_editable();
+        let group = doc.state_group();
+        let is_default = match group {
+            None => scene.default_state().is_none(),
+            Some(_) => group_default(scene, group).is_none(),
+        };
+        let editable = group.is_some() || scene.default_state_editable();
         Self::card_frame("state-card-base", active)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.document
@@ -244,7 +296,12 @@ impl StatesView {
                         Self::star("state-default-base", is_default, editable).on_click(
                             cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                commands::set_default_state(&this.document, None, cx);
+                                match this.document.read(cx).state_group() {
+                                    Some(group) => {
+                                        commands::set_group_default(&this.document, group, None, cx)
+                                    }
+                                    None => commands::set_default_state(&this.document, None, cx),
+                                }
                             }),
                         ),
                     )
@@ -269,9 +326,13 @@ impl StatesView {
         let state = scene.state(id)?;
         let fields = self.fields.get(&id)?;
         let active = doc.active_state() == Some(id);
-        let is_default = scene.default_state() == Some(id);
-        let editable = scene.default_state_editable();
-        let count = scene.states().len();
+        let group = state.group;
+        let is_default = match group {
+            None => scene.default_state() == Some(id),
+            Some(_) => group_default(scene, group) == Some(id),
+        };
+        let editable = group.is_some() || scene.default_state_editable();
+        let count = scene.states_in(group).count();
         let own = state.overrides.len();
         let inherited = scene
             .state_chain(Some(id))
@@ -395,7 +456,15 @@ impl StatesView {
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 let target = (!is_default).then_some(id);
-                                commands::set_default_state(&this.document, target, cx);
+                                match group {
+                                    Some(group) => commands::set_group_default(
+                                        &this.document,
+                                        group,
+                                        target,
+                                        cx,
+                                    ),
+                                    None => commands::set_default_state(&this.document, target, cx),
+                                }
                             }),
                         ))
                         .child(Self::field_box(fields.name.clone())),
@@ -425,14 +494,13 @@ impl Render for StatesView {
         {
             self.choosing_extend = None;
         }
-        let ids: Vec<StateId> = self
-            .document
-            .read(cx)
+        let doc = self.document.read(cx);
+        let ids: Vec<StateId> = doc
             .scene()
-            .states()
-            .iter()
+            .states_in(doc.state_group())
             .map(|s| s.id)
             .collect();
+        let groups_bar = self.groups_bar(cx);
         let mut cards = vec![self.base_card(cx)];
         for (index, id) in ids.into_iter().enumerate() {
             cards.extend(self.state_card(index, id, cx));
@@ -455,18 +523,37 @@ impl Render for StatesView {
             .on_click(cx.listener(|this, _, _, cx| commands::add_state(&this.document, cx)));
 
         div()
-            .id("states-view")
+            .flex()
+            .flex_col()
             .size_full()
             .bg(theme::panel_bg())
-            .overflow_x_scroll()
+            .child(groups_bar)
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .p_2()
-                    .children(cards)
-                    .child(add.h(px(120.))),
+                    .id("states-view")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .p_2()
+                            .children(cards)
+                            .child(add.h(px(120.))),
+                    ),
             )
+    }
+}
+
+/// The state a StateGroup starts in, by its `state` property.
+fn group_default(scene: &scene::SceneDocument, group: Option<ItemId>) -> Option<StateId> {
+    let group = group?;
+    match scene.item(group)?.props.get("state") {
+        Some(scene::PropValue::String(name)) if !name.is_empty() => {
+            scene.find_state_in(Some(group), name).map(|s| s.id)
+        }
+        _ => None,
     }
 }

@@ -216,9 +216,9 @@ impl<'d> Writer<'d> {
                     self.item(child, inner);
                     self.out.push('\n');
                 }
-                Out::States => self.states(inner),
+                Out::States => self.states(inner, Self::group_of(doc, id)),
                 Out::DefaultState => self.default_state(inner),
-                Out::Transitions => self.transitions(inner),
+                Out::Transitions => self.transitions(inner, Self::group_of(doc, id)),
                 Out::Timeline(id) => self.timeline(id, inner),
                 Out::Custom(name, entry) => self.custom(item, name, entry, inner),
                 Out::Connection(id) => self.connection(item, id, inner),
@@ -424,6 +424,11 @@ impl<'d> Writer<'d> {
     /// children placed in the model's order and new content added.
     fn plan<'a>(&self, item: &'a Item, layout: Option<&'a ItemLayout>) -> Vec<Out<'a>> {
         let is_root = item.id == self.doc.root();
+        // The root and each StateGroup own states and transitions.
+        let group = Self::group_of(self.doc, item.id);
+        let owns_states = is_root || item.type_name == crate::document::STATE_GROUP;
+        let has_states_in = self.doc.states_in(group).next().is_some();
+        let has_transitions_in = self.doc.transitions_in(group).next().is_some();
         let needs_id = self.referenced.contains(&item.id)
             || layout.and_then(|l| l.implicit_name.as_ref()) != Some(&item.name);
         let mut children = item.children.iter().copied();
@@ -479,7 +484,7 @@ impl<'d> Writer<'d> {
                 }
                 Entry::States => {
                     has_states = true;
-                    if is_root && !self.doc.states().is_empty() {
+                    if owns_states && has_states_in {
                         plan.push(Out::States);
                     }
                 }
@@ -491,7 +496,7 @@ impl<'d> Writer<'d> {
                 }
                 Entry::Transitions => {
                     has_transitions = true;
-                    if is_root && !self.doc.transitions().is_empty() {
+                    if owns_states && has_transitions_in {
                         plan.push(Out::Transitions);
                     }
                 }
@@ -693,10 +698,10 @@ impl<'d> Writer<'d> {
                 }
             }
         }
-        if is_root && !has_states && !self.doc.states().is_empty() {
+        if owns_states && !has_states && has_states_in {
             plan.push(Out::States);
         }
-        if is_root && !has_transitions && !self.doc.transitions().is_empty() {
+        if owns_states && !has_transitions && has_transitions_in {
             plan.push(Out::Transitions);
         }
         plan
@@ -740,11 +745,16 @@ impl<'d> Writer<'d> {
         }
     }
 
-    fn transitions(&mut self, depth: usize) {
+    /// The state group an item's states belong to: `None` for the root's own.
+    fn group_of(doc: &SceneDocument, id: ItemId) -> Option<ItemId> {
+        (id != doc.root()).then_some(id)
+    }
+
+    fn transitions(&mut self, depth: usize, group: Option<ItemId>) {
         let doc = self.doc;
-        let transitions = doc.transitions();
-        if doc.qml.single_transition && transitions.len() == 1 {
-            let transition = &transitions[0];
+        let transitions: Vec<&Transition> = doc.transitions_in(group).collect();
+        if group.is_none() && doc.qml.single_transition && transitions.len() == 1 {
+            let transition = transitions[0];
             self.indent(depth);
             self.out.push_str("transitions: ");
             match doc.qml.transitions.get(&transition.id) {
@@ -780,7 +790,7 @@ impl<'d> Writer<'d> {
         for (index, transition) in transitions.iter().enumerate() {
             let d = depth + 1;
             match doc.qml.transitions.get(&transition.id) {
-                Some((read, text, column)) if read == transition && self.names_unchanged(read) => {
+                Some((read, text, column)) if read == *transition && self.names_unchanged(read) => {
                     self.text_block(d, text, *column);
                     // text_block ends with a newline; the separator goes before it.
                     self.out.pop();
@@ -805,8 +815,13 @@ impl<'d> Writer<'d> {
             .named_states()
             .chain(transition.to.named_states())
             .all(|id| {
-                doc.state(id)
-                    .is_some_and(|state| scene_state_id(&state.name) == id)
+                doc.state(id).is_some_and(|state| {
+                    let qml_name = match state.group.and_then(|g| doc.item(g)) {
+                        Some(group) => format!("{}/{}", group.name, state.name),
+                        None => state.name.clone(),
+                    };
+                    scene_state_id(&qml_name) == id
+                })
             });
         let targets_ok = transition.animations.iter().all(|animation| {
             animation.target.is_none_or(|target| {
@@ -907,7 +922,7 @@ impl<'d> Writer<'d> {
         }
     }
 
-    fn states(&mut self, depth: usize) {
+    fn states(&mut self, depth: usize, group: Option<ItemId>) {
         let doc = self.doc;
         let order: HashMap<ItemId, usize> = doc
             .flatten()
@@ -917,7 +932,7 @@ impl<'d> Writer<'d> {
             .collect();
         self.indent(depth);
         self.out.push_str("states: [\n");
-        let states = doc.states();
+        let states: Vec<&crate::State> = doc.states_in(group).collect();
         for (index, state) in states.iter().enumerate() {
             let d = depth + 1;
             self.indent(d);

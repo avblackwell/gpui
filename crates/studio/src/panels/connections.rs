@@ -808,7 +808,13 @@ impl ConnectionsView {
                     }
                 }));
                 let mut states: Vec<String> = vec![String::new()];
-                states.extend(self.scene(cx).states().iter().map(|s| s.name.clone()));
+                // A StateGroup target lists its own states; anything else the root's.
+                let scene = self.scene(cx);
+                let group = scene
+                    .find_by_name(target)
+                    .filter(|item| item.type_name == scene::STATE_GROUP)
+                    .map(|item| item.id);
+                states.extend(scene.states_in(group).map(|s| s.name.clone()));
                 let options = states
                     .iter()
                     .map(|s| {

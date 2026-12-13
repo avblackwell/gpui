@@ -559,8 +559,7 @@ impl Workspace {
         };
         let state_list: Vec<_> = doc
             .scene()
-            .states()
-            .iter()
+            .states_in(doc.state_group())
             .map(|s| (s.id, s.name.clone()))
             .collect();
         let mut states = vec![state_chip("base", "Base".into(), None, cx).into_any_element()];
@@ -983,8 +982,12 @@ impl Render for Workspace {
 fn view_title(view: ViewId, document: &Entity<Document>, cx: &App) -> SharedString {
     let scene = document.read(cx).scene();
     let count = match view {
-        ViewId::States => Some(scene.states().len() + 1),
-        ViewId::Transitions => Some(scene.transitions().len()),
+        ViewId::States => Some(scene.states_in(document.read(cx).state_group()).count() + 1),
+        ViewId::Transitions => Some(
+            scene
+                .transitions_in(document.read(cx).state_group())
+                .count(),
+        ),
         ViewId::Timeline => Some(scene.timelines().len()).filter(|n| *n > 0),
         ViewId::Connections => Some(scene.connections().len()).filter(|n| *n > 0),
         ViewId::OpenDocuments => Some(document.read(cx).open_files().len()).filter(|n| *n > 1),
