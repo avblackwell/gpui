@@ -22,7 +22,7 @@ pub struct Source {
 
 /// The engine's own helpers: objects with bindings and change handlers, timers, the
 /// clock, `console` and a few of `Qt`'s functions.
-const PRELUDE: &str = r#"
+pub(crate) const PRELUDE: &str = r#"
 var __states = [];
 var __timers = [];
 var __log = [];

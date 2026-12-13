@@ -136,6 +136,11 @@ impl TextMeasure for GpuiMeasure<'_> {
         })
     }
 
+    fn call_script(&self, file: &str, function: &str, args: &[scene::Value]) -> Option<scene::Value> {
+        let file = file.trim_start_matches("qrc:/").trim_start_matches("file://");
+        crate::scripts::call(&self.base_dir.as_deref()?.join(file), function, args)
+    }
+
     fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2 {
         let line_height = font.line_height();
         if text.is_empty() {

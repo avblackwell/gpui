@@ -440,6 +440,11 @@ impl SceneDocument {
                 .any(|m| m == module)
     }
 
+    /// The file's `import "file.js" as Name` lines, as `(file, Name)`.
+    pub fn script_imports(&self) -> Vec<(String, String)> {
+        crate::placeholder::script_imports(self.qml.header.as_deref().unwrap_or(""))
+    }
+
     /// Modules imported by edits since the file was read, in the order they are written.
     pub fn added_imports(&self) -> &[String] {
         &self.imports
