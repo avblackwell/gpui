@@ -173,6 +173,8 @@ pub enum Cmd {
         contours: Vec<Contour>,
         color: Rgba,
         at: Affine,
+        /// Overlaps stay filled (glyph outlines), rather than alternating even-odd.
+        nonzero: bool,
     },
     Stroke {
         contours: Vec<Contour>,
@@ -291,7 +293,7 @@ fn own_look(
                 .number(id, "radius")
                 .unwrap_or(0.)
                 .clamp(0., w.min(h) / 2.);
-            let border = eval.number(id, "border.width").unwrap_or(0.).max(0.);
+            let border = eval.border_width(id);
             let shape = vec![rect_contour(w, h, radius, 0.)];
             match eval.gradient_geometry(id) {
                 Some((geometry, stops)) => out.push(Cmd::Raster {
@@ -311,6 +313,7 @@ fn own_look(
                         contours: shape,
                         color: with_alpha(color, opacity),
                         at,
+                        nonzero: false,
                     });
                 }
             }
@@ -336,6 +339,7 @@ fn own_look(
                     contours: paint.outline.fill.clone(),
                     color: with_alpha(color, opacity),
                     at,
+                    nonzero: false,
                 }),
                 Some(Fill::Gradient(geometry, stops)) => out.push(Cmd::Raster {
                     key: hash_of(format!("{geometry:?}{stops:?}{:?}", paint.outline.fill)),
@@ -388,6 +392,7 @@ fn own_look(
                 contours: vec![rect_contour(w, h, 2., 0.)],
                 color: with_alpha(Rgba::rgb(0xe0e0e0), opacity),
                 at,
+                nonzero: false,
             });
             let text = eval.text(id, "text").unwrap_or_default();
             if !text.is_empty() {
@@ -476,8 +481,14 @@ fn paint(cmd: &Cmd, to_canvas: Affine, window: &mut Window) {
             contours,
             color,
             at,
+            nonzero,
         } => {
             let mut builder = PathBuilder::fill();
+            if *nonzero {
+                builder = builder.with_style(PathStyle::Fill(FillOptions {
+                    fill_rule: FillRule::NonZero,
+                }));
+            }
             for contour in contours {
                 contour_path(&mut builder, contour);
             }
@@ -885,9 +896,17 @@ fn units_per_em(family: &str, weight: u16, italic: bool) -> Option<f64> {
 }
 
 fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
+    for fill in text_fills(text, window) {
+        paint(&fill, to_canvas, window);
+    }
+}
+
+/// The glyphs and decorations of `text` as filled outlines in the item's coordinates,
+/// one [`Cmd::Fill`] per color.
+pub fn text_fills(text: &TextCmd, window: &mut Window) -> Vec<Cmd> {
     let content = &text.styled.text;
     if content.is_empty() {
-        return;
+        return Vec::new();
     }
     let size = text.font.pixel_size;
     let line_height = text.font.line_height();
@@ -974,7 +993,7 @@ fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
         wrap,
         None,
     ) else {
-        return;
+        return Vec::new();
     };
     // Visual lines: each paragraph split at its wrap boundaries.
     struct Visual {
@@ -1026,8 +1045,7 @@ fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
         "AlignBottom" => text.size.y - count * line_height,
         _ => 0.,
     };
-    let map = text.at.then(to_canvas);
-    let mut by_color: Vec<(Rgba, PathBuilder)> = Vec::new();
+    let mut by_color: Vec<(Rgba, Vec<Contour>)> = Vec::new();
     let mut decorations = Vec::new();
     for (i, line) in visual.iter().enumerate() {
         let left = match text.h_align.as_str() {
@@ -1055,15 +1073,10 @@ fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
                 .iter()
                 .find(|(range, _)| range.contains(&index))
                 .map_or(text.color, |(_, c)| *c);
-            let builder = match by_color.iter_mut().find(|(c, _)| *c == color) {
+            let outlines = match by_color.iter_mut().find(|(c, _)| *c == color) {
                 Some((_, b)) => b,
                 None => {
-                    by_color.push((
-                        color,
-                        PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-                            fill_rule: FillRule::NonZero,
-                        })),
-                    ));
+                    by_color.push((color, Vec::new()));
                     &mut by_color.last_mut().expect("just pushed").1
                 }
             };
@@ -1076,7 +1089,7 @@ fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
                         .collect(),
                     closed: true,
                 };
-                contour_path(builder, &placed);
+                outlines.push(placed);
             }
         }
         let thickness = (size / 14.).max(1.);
@@ -1087,28 +1100,30 @@ fn paint_text(text: &TextCmd, to_canvas: Affine, window: &mut Window) {
             decorations.push((left, baseline - line.ascent * 0.3, line.width, thickness));
         }
     }
-    for (color, mut builder) in by_color {
-        builder.transform(map.to_gpui());
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, hsla(color));
-        }
-    }
+    let mut out: Vec<Cmd> = by_color
+        .into_iter()
+        .map(|(color, contours)| Cmd::Fill {
+            contours,
+            color,
+            at: text.at,
+            nonzero: true,
+        })
+        .collect();
     if !decorations.is_empty() {
-        let mut builder = PathBuilder::fill();
-        for (x, y, w, h) in decorations {
-            contour_path(
-                &mut builder,
-                &Contour {
+        out.push(Cmd::Fill {
+            contours: decorations
+                .into_iter()
+                .map(|(x, y, w, h)| Contour {
                     points: vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)],
                     closed: true,
-                },
-            );
-        }
-        builder.transform(map.to_gpui());
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, hsla(text.color));
-        }
+                })
+                .collect(),
+            color: text.color,
+            at: text.at,
+            nonzero: true,
+        });
     }
+    out
 }
 
 #[cfg(test)]
