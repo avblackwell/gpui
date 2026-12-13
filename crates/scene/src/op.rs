@@ -124,6 +124,11 @@ pub enum Op {
     RemoveImport {
         module: String,
     },
+    /// Replaces the file's header: the text before the root object, with its imports.
+    /// `None` is the header new files start with.
+    SetHeader {
+        header: Option<String>,
+    },
     /// Replaces an item's custom property declarations.
     SetCustomProperties {
         id: ItemId,
@@ -348,7 +353,9 @@ impl Changes {
                 self.timelines_changed = true
             }
             Op::RemoveTimeline { .. } => self.timelines_changed = true,
-            Op::AddImport { .. } | Op::RemoveImport { .. } => self.imports_changed = true,
+            Op::AddImport { .. } | Op::RemoveImport { .. } | Op::SetHeader { .. } => {
+                self.imports_changed = true
+            }
             Op::SetCustomProperties { id, .. } | Op::SetConnections { id, .. } => {
                 self.touched.insert(*id);
                 self.logic_changed = true;
@@ -822,6 +829,7 @@ impl SceneDocument {
                 }
                 Ok(())
             }
+            Op::SetHeader { .. } => Ok(()),
             Op::SetCustomProperties { id, properties } => {
                 let item = self.check_item(*id)?;
                 let info = self.types.get(&item.type_name);
@@ -1172,6 +1180,12 @@ impl SceneDocument {
                 self.imports.retain(|m| *m != module);
                 Op::AddImport { module }
             }
+            Op::SetHeader { header } => Op::SetHeader {
+                header: std::mem::replace(
+                    &mut std::sync::Arc::make_mut(&mut self.qml).header,
+                    header,
+                ),
+            },
             Op::SetCustomProperties { id, properties } => Op::SetCustomProperties {
                 id,
                 properties: std::mem::replace(

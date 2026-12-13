@@ -46,6 +46,10 @@ pub struct Components {
     search: Entity<TextField>,
     /// Groups the user folded. Ignored while searching, so every match shows.
     collapsed: HashSet<&'static str>,
+    /// Whether the Modules section is open. Folded at first, to leave the library room.
+    modules_open: bool,
+    /// Whether the Add Module list is open.
+    adding_module: bool,
 }
 
 impl Components {
@@ -61,7 +65,151 @@ impl Components {
             document,
             search,
             collapsed: HashSet::new(),
+            modules_open: false,
+            adding_module: false,
         }
+    }
+
+    /// Imports `module` into the file, as one undo step.
+    pub fn add_module(&mut self, module: String, cx: &mut Context<Self>) {
+        self.adding_module = false;
+        self.document.update(cx, |doc, cx| {
+            let _ = doc.transact(format!("Add module {module}"), None, cx, |tx| {
+                tx.apply(scene::Op::AddImport { module })
+            });
+        });
+        cx.notify();
+    }
+
+    /// Removes the import of `module`, unless something in the file needs it.
+    pub fn remove_module(&mut self, module: &str, cx: &mut Context<Self>) {
+        self.document
+            .update(cx, |doc, cx| match doc.scene().remove_module_ops(module) {
+                Ok(ops) => {
+                    let _ = doc.transact(format!("Remove module {module}"), None, cx, |tx| {
+                        ops.into_iter().try_for_each(|op| tx.apply(op))
+                    });
+                }
+                Err(scene::RemoveModuleError::InUse(users)) => doc.report_error(
+                    format!(
+                        "{module} cannot be removed: the file uses {}.",
+                        users.join(", ")
+                    ),
+                    cx,
+                ),
+                Err(scene::RemoveModuleError::NotImported) => {}
+            });
+    }
+
+    /// The Modules section: the file's imports, each removable, and Add Module.
+    fn modules(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scene = self.document.read(cx).scene();
+        let imported = scene.imported_modules();
+        let importable = scene.importable_modules();
+        let open = self.modules_open;
+        let header = div()
+            .id("components-modules")
+            .debug_selector(|| "components-modules".into())
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(theme::ROW_HEIGHT)
+            .px_2()
+            .text_xs()
+            .text_color(theme::text_muted())
+            .cursor_pointer()
+            .hover(|h| h.text_color(theme::text()))
+            .child(if open { "▾" } else { "▸" })
+            .child(format!("Modules ({})", imported.len()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.modules_open = !this.modules_open;
+                cx.notify();
+            }));
+        let mut section = div().flex().flex_col().flex_none().child(header);
+        if !open {
+            return section;
+        }
+        let chips = imported.into_iter().enumerate().map(|(ix, module)| {
+            let remove = module.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .rounded_sm()
+                .bg(theme::header_bg())
+                .text_xs()
+                .text_color(theme::text())
+                .child(module)
+                .child(
+                    div()
+                        .id(("remove-module", ix))
+                        .debug_selector(move || format!("remove-module-{ix}"))
+                        .text_color(theme::text_muted())
+                        .cursor_pointer()
+                        .hover(|b| b.text_color(theme::text()))
+                        .child("✕")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.remove_module(&remove, cx)),
+                        ),
+                )
+        });
+        let add = div()
+            .id("add-module")
+            .debug_selector(|| "add-module".into())
+            .px_1()
+            .rounded_sm()
+            .text_xs()
+            .text_color(theme::accent())
+            .cursor_pointer()
+            .hover(|b| b.bg(theme::header_bg()))
+            .child("+ Add Module")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.adding_module = !this.adding_module;
+                cx.notify();
+            }));
+        section = section.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .px_2()
+                .pb_1()
+                .children(chips)
+                .child(add),
+        );
+        if self.adding_module {
+            let rows = importable.into_iter().enumerate().map(|(ix, module)| {
+                let add = module.clone();
+                div()
+                    .id(("module-option", ix))
+                    .debug_selector(move || format!("module-option-{ix}"))
+                    .px_2()
+                    .h(theme::ROW_HEIGHT)
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme::text())
+                    .cursor_pointer()
+                    .hover(|b| b.bg(theme::selection()))
+                    .child(module)
+                    .on_click(cx.listener(move |this, _, _, cx| this.add_module(add.clone(), cx)))
+            });
+            section = section.child(
+                div()
+                    .id("module-options")
+                    .mx_2()
+                    .mb_1()
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(theme::text_muted())
+                    .bg(theme::field_bg())
+                    .children(rows),
+            );
+        }
+        section
     }
 
     #[cfg(test)]
@@ -157,6 +305,7 @@ impl Render for Components {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let searching = !self.search.read(cx).text().trim().is_empty();
         let groups = self.visible(cx);
+        let modules = self.modules(cx);
 
         let search_row = div()
             .flex()
@@ -245,6 +394,12 @@ impl Render for Components {
             .bg(theme::panel_bg())
             .child(search_row)
             .child(list)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme::header_bg())
+                    .child(modules),
+            )
     }
 }
 
@@ -287,6 +442,48 @@ mod tests {
         cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn modules_are_added_and_removed_from_the_modules_section(cx: &mut TestAppContext) {
+        let (_, document, cx) = setup(cx);
+        let click = |selector: String, cx: &mut VisualTestContext| {
+            let at = cx
+                .debug_bounds(Box::leak(selector.clone().into_boxed_str()))
+                .unwrap_or_else(|| panic!("no {selector}"))
+                .center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let imported = |cx: &mut VisualTestContext| {
+            document.read_with(cx, |doc, _| doc.scene().imported_modules())
+        };
+        let before = imported(cx);
+        // The first module offered (the list is sorted, and scrolls past a few).
+        let first = document.read_with(cx, |doc, _| doc.scene().importable_modules()[0].clone());
+        click("components-modules".into(), cx);
+        click("add-module".into(), cx);
+        click("module-option-0".into(), cx);
+        let mut expected = before.clone();
+        expected.push(first.clone());
+        assert_eq!(imported(cx), expected);
+        assert!(
+            cx.debug_bounds("module-option-0").is_none(),
+            "the list closes"
+        );
+        document.read_with(cx, |doc, _| {
+            assert!(doc.scene().to_qml().contains(&format!("import {first}\n")));
+            assert_eq!(
+                doc.undo_label(),
+                Some(format!("Add module {first}").as_str())
+            );
+        });
+        // Removing it takes the line out again.
+        click(format!("remove-module-{}", before.len()), cx);
+        assert_eq!(imported(cx), before);
+        // QtQuick is used by every item, so it stays, with an error instead.
+        click("remove-module-0".into(), cx);
+        assert_eq!(imported(cx), before);
     }
 
     #[gpui::test]
@@ -378,9 +575,17 @@ mod tests {
 
     #[gpui::test]
     fn adding_a_layout_imports_its_module_in_the_same_step(cx: &mut TestAppContext) {
-        let (_, document, cx) = setup(cx);
+        let (workspace, document, cx) = setup(cx);
         let start = document.read_with(cx, |doc, _| doc.scene().clone());
         assert!(!document.read_with(cx, |doc, _| doc.scene().has_import("QtQuick.Layouts")));
+        // Search, so the tile is in view.
+        let components = workspace.read_with(cx, |ws, _| ws.components().clone());
+        let field = components.read_with(cx, |c, _| c.search_field().clone());
+        field.update_in(cx, |field, window, cx| {
+            window.focus(&gpui::Focusable::focus_handle(field, cx), cx)
+        });
+        cx.simulate_input("RowLayout");
+        cx.run_until_parked();
 
         drag("component-RowLayout", "navigator-screen01", cx);
         document.read_with(cx, |doc, _| {

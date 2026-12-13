@@ -19,12 +19,14 @@ mod connections;
 mod designer;
 mod effects;
 mod fragment;
+mod modules;
 mod read;
 pub(crate) mod syntax;
 mod timeline;
 mod write;
 
 pub use fragment::{Fragment, SEVERAL_ITEMS};
+pub use modules::{RemoveModuleError, OFFERED_MODULES};
 pub(crate) use write::INDENT;
 
 use crate::list_model::ListElement;
@@ -96,7 +98,7 @@ impl From<OpError> for LoadError {
 }
 
 /// What a loaded file looked like beyond the model, so saving can write it back. Set when
-/// loading and never changed by edits.
+/// loading; only [`Op::SetHeader`](crate::Op::SetHeader) changes it afterwards.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct QmlSource {
     /// Imports, pragmas and comments before the root object. `None` for new documents.
@@ -552,7 +554,7 @@ pub(crate) fn unquote(raw: &str) -> Option<String> {
 
 /// The modules a header imports, such as `QtQuick` for `import QtQuick 2.15`. Directory and
 /// JavaScript imports (quoted) are skipped, and so are lines inside block comments.
-fn header_imports(header: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn header_imports(header: &str) -> impl Iterator<Item = &str> {
     let mut in_comment = false;
     header.lines().filter_map(move |line| {
         let line = line.trim();
