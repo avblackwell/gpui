@@ -11,7 +11,10 @@ gpui_platform.workspace = true
 env_logger.workspace = true
 scene = { path = "../scene" }
 unicode-segmentation = "1"
+ttf-parser = "0.25.1"
+imagesize = "0.15.0"
 
 [dev-dependencies]
 futures = "0.3"
 gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3.27.0"

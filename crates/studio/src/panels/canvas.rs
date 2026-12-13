@@ -13,7 +13,9 @@ use gpui::{
 };
 use scene::{Evaluator, ItemId, Op, PropValue};
 
+use super::assets::AssetDrag;
 use super::{panel_header, track_drag};
+use crate::commands;
 use crate::document::Document;
 use crate::render::{GpuiMeasure, ItemBox, SceneRenderer};
 use crate::selection::Selection;
@@ -63,6 +65,35 @@ impl Canvas {
             drag: None,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Adds the item for an asset dropped at the pointer: inside the topmost Item or
+    /// Rectangle under it (else the root), placed where it was dropped.
+    fn on_asset_drop(&mut self, drag: &AssetDrag, window: &mut Window, cx: &mut Context<Self>) {
+        let position = window.mouse_position();
+        let origin = self.origin.get();
+        let local = (
+            f64::from(f32::from(position.x - origin.x)),
+            f64::from(f32::from(position.y - origin.y)),
+        );
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let target = self
+            .boxes
+            .iter()
+            .rev()
+            .filter(|b| b.contains(local))
+            .find(|b| {
+                scene
+                    .item(b.id)
+                    .is_some_and(|item| matches!(item.type_name.as_str(), "Item" | "Rectangle"))
+            });
+        let (parent, x, y) = match target {
+            Some(b) => (b.id, local.0 - b.rect.origin.x, local.1 - b.rect.origin.y),
+            None => (scene.root(), local.0, local.1),
+        };
+        window.focus(&self.focus_handle, cx);
+        commands::add_asset_item(&self.document, &drag.0, Some(parent), Some((x, y)), cx);
     }
 
     fn hit_test(&self, position: Point<Pixels>) -> Option<ItemId> {
@@ -268,6 +299,7 @@ impl Render for Canvas {
                     .overflow_hidden()
                     .bg(theme::canvas_bg())
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_drop(cx.listener(Self::on_asset_drop))
                     .child(screen)
                     .when(self.drag.is_some(), |el| {
                         el.child(track_drag(
