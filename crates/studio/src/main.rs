@@ -60,6 +60,8 @@ mod timeline_commands;
 mod token_import;
 mod tour;
 mod translations;
+#[cfg(target_family = "wasm")]
+mod web_files;
 mod welcome;
 mod workspace;
 
@@ -114,6 +116,9 @@ fn run(app: gpui::Application, path: Option<std::path::PathBuf>) {
                 let workspace = cx.new(|cx| Workspace::new(path, window, cx));
                 // Focus the workspace so its key bindings (undo, redo, delete) work at once.
                 window.focus(&workspace.focus_handle(cx), cx);
+                // In the browser, reopen the file from the last visit and keep it saved.
+                #[cfg(target_family = "wasm")]
+                web_files::restore_and_autosave(workspace.read(cx).document().clone(), cx);
                 workspace
             },
         )

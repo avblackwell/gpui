@@ -389,7 +389,7 @@ impl Workspace {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_family = "wasm"))]
     pub fn document(&self) -> &Entity<Document> {
         &self.document
     }
