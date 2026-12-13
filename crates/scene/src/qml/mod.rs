@@ -31,7 +31,7 @@ pub use modules::{RemoveModuleError, OFFERED_MODULES};
 pub(crate) use write::INDENT;
 
 use crate::list_model::ListElement;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -454,6 +454,23 @@ impl SceneDocument {
                 .any(|m| m == module)
     }
 
+    /// Names that code the editor keeps as text declares: the ids of objects it does not
+    /// know (`QtObject { id: internal }`, `TapHandler { id: tap }`) and functions and
+    /// signals declared in items. Bindings may read them.
+    pub fn kept_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for layout in self.qml.items.values() {
+            for entry in &layout.entries {
+                let text = match entry {
+                    Entry::Text { text, .. } | Entry::Delegate { text, .. } => text,
+                    _ => continue,
+                };
+                declared_names(text, &mut names);
+            }
+        }
+        names
+    }
+
     /// The file's `import "file.js" as Name` lines, as `(file, Name)`.
     pub fn script_imports(&self) -> Vec<(String, String)> {
         crate::placeholder::script_imports(self.qml.header.as_deref().unwrap_or(""))
@@ -737,5 +754,43 @@ mod tests {
         }
         assert_eq!(format_number(480.), "480");
         assert_eq!(format_number(0.5), "0.5");
+    }
+}
+
+/// The `id: name`, `function name(` and `signal name` declarations in QML `text`.
+fn declared_names(text: &str, out: &mut HashSet<String>) {
+    let ident = |rest: &str| -> Option<String> {
+        let rest = rest.trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            .then(|| name.to_string())
+    };
+    let bytes = text.as_bytes();
+    for keyword in ["id", "function", "signal"] {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(keyword) {
+            let at = from + found;
+            from = at + keyword.len();
+            // A whole word.
+            let before = at.checked_sub(1).map(|i| bytes[i] as char);
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = &text[from..];
+            let rest = if keyword == "id" {
+                match rest.trim_start().strip_prefix(':') {
+                    Some(rest) => rest,
+                    None => continue,
+                }
+            } else if rest.starts_with(|c: char| c.is_whitespace()) {
+                rest
+            } else {
+                continue;
+            };
+            out.extend(ident(rest));
+        }
     }
 }
