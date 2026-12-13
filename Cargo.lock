@@ -5159,6 +5159,8 @@ dependencies = [
  "gpui_platform",
  "imagesize",
  "scene",
+ "serde",
+ "serde_json",
  "tempfile",
  "ttf-parser",
  "unicode-segmentation",

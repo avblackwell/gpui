@@ -4,6 +4,7 @@ mod actions;
 mod assets;
 mod code;
 mod commands;
+mod dock;
 mod document;
 mod easing_editor;
 mod files;
