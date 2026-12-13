@@ -58,6 +58,7 @@ pub fn menus() -> Vec<MenuSpec> {
                     None,
                     GenerateBuildFiles,
                 ),
+                cmd("Export for Design Player...", None, ExportForPlayer),
                 Separator,
                 cmd("Save", Some("ctrl-s"), Save),
                 cmd("Save As...", Some("ctrl-shift-s"), SaveAs),

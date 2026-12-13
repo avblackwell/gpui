@@ -1,10 +1,9 @@
-//! Run Project: the whole project started in the QML runtime from its files on disk, as
-//! Qt Design Studio's Run button does. Unlike Live Preview, which shows the open file as
-//! edited, this starts the project's `mainFile` (or the open file outside a project) with
-//! the project's import paths, and runs until stopped or closed.
+//! Run Project: the whole project started from its files on disk in the Design Player's
+//! window (see [`crate::player_window`]), as Qt Design Studio's Run button does. Unlike
+//! Live Preview, which shows the open file as edited, this starts the project's
+//! `mainFile` (or the open file outside a project), and runs until stopped or closed.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 
 /// What to start: the file and the folders to pass as import paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,87 +53,6 @@ pub fn target(path: &Path) -> Target {
             dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             imports: Vec::new(),
         },
-    }
-}
-
-#[derive(Default)]
-pub struct Runner {
-    child: Option<Child>,
-}
-
-impl Runner {
-    pub fn is_running(&mut self) -> bool {
-        match &mut self.child {
-            Some(child) => match child.try_wait() {
-                Ok(None) => true,
-                _ => {
-                    self.child = None;
-                    false
-                }
-            },
-            None => false,
-        }
-    }
-
-    /// Starts `target` in `runtime`, sending what it prints to `sink`.
-    pub fn start(
-        &mut self,
-        runtime: Option<PathBuf>,
-        target: &Target,
-        sink: crate::output::Sink,
-    ) -> Result<(), String> {
-        let runtime = runtime.ok_or_else(crate::code::preview::no_runtime_message)?;
-        if !target.file.is_file() {
-            return Err(format!(
-                "The project's main file {} does not exist.",
-                target.file.display()
-            ));
-        }
-        self.stop();
-        let mut command = Command::new(&runtime);
-        if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
-            command.env(
-                "QT_QUICK_CONTROLS_STYLE",
-                crate::controls_paint::current().name(),
-            );
-        }
-        for import in &target.imports {
-            command.arg("-I").arg(import);
-        }
-        let mut child = command
-            .arg(&target.file)
-            .current_dir(&target.dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Could not start {}: {e}", runtime.display()))?;
-        sink.lock().unwrap().push(crate::output::Line {
-            source: crate::output::Source::Preview,
-            error: false,
-            text: format!("Running {} {}", runtime.display(), target.file.display()),
-        });
-        if let Some(out) = child.stdout.take() {
-            crate::output::pipe(out, false, sink.clone());
-        }
-        if let Some(err) = child.stderr.take() {
-            crate::output::pipe(err, true, sink.clone());
-        }
-        self.child = Some(child);
-        Ok(())
-    }
-
-    pub fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            child.kill().ok();
-            child.wait().ok();
-        }
-    }
-}
-
-impl Drop for Runner {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -218,17 +136,6 @@ mod tests {
         let loose = tempfile::tempdir().unwrap();
         let file = loose.path().join("Loose.qml");
         assert_eq!(target(&file).file, file);
-        // A missing runtime or main file says so.
-        let mut runner = Runner::default();
-        let sink = crate::output::Sink::default();
-        assert!(runner
-            .start(None, &t, sink.clone())
-            .unwrap_err()
-            .contains("runtime"));
-        assert!(runner
-            .start(Some("qml".into()), &t, sink)
-            .unwrap_err()
-            .contains("does not exist"));
     }
 
     #[test]

@@ -300,7 +300,7 @@ pub fn is_raster(path: &Path) -> bool {
 
 /// The picture at `path`, decoded once and again when the file changes.
 pub fn picture(path: &Path) -> Option<Arc<Picture>> {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let modified = scene::files::modified(path);
     if let Some(found) = PICTURES.with(|cache| {
         cache
             .borrow()
@@ -323,7 +323,7 @@ pub fn picture(path: &Path) -> Option<Arc<Picture>> {
 
 fn decode(path: &Path) -> Option<Picture> {
     use image::AnimationDecoder;
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = scene::files::read(path).ok()?;
     let format = image::guess_format(&bytes).ok()?;
     let frames: Vec<image::Frame> = match format {
         image::ImageFormat::Gif => {

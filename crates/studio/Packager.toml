@@ -1,5 +1,5 @@
 # Installers for the desktop app, built with cargo-packager:
-#   cargo build --profile dist -p studio
+#   cargo build --profile dist -p studio -p player
 #   cargo packager -c crates/studio/Packager.toml --formats <format>
 # See packaging/README.md.
 
@@ -8,7 +8,7 @@ product-name = "Design Studio"
 identifier = "io.github.avblackwell.designstudio"
 version = "0.1.0"
 description = "A Qt Design Studio-style editor for 2D QML user interfaces, built on GPUI"
-long-description = "Design, lay out and animate Qt Quick user interfaces on a 2D canvas, edit their states, timelines and connections, and preview them in Qt's own QML runtime."
+long-description = "Design, lay out and animate Qt Quick user interfaces on a 2D canvas, edit their states, timelines and connections, and run them without Qt in the bundled Design Player."
 homepage = "https://github.com/avblackwell/gpui"
 publisher = "avblackwell"
 authors = ["avblackwell"]
@@ -27,6 +27,12 @@ icons = [
 [[binaries]]
 path = "studio"
 main = true
+
+# Runs designs (or bundles exported from Studio) with no Qt; Run and Live Preview use the
+# same player inside Studio.
+[[binaries]]
+path = "design-player"
+main = false
 
 [macos]
 minimum-system-version = "11.0"

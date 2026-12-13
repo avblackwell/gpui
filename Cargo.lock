@@ -749,6 +749,7 @@ dependencies = [
  "float16",
  "futures-concurrency",
  "futures-lite",
+ "getrandom 0.4.4",
  "hashbrown 0.17.2",
  "icu_calendar",
  "icu_normalizer",
@@ -777,6 +778,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "timezone_provider",
+ "web-time",
  "xsum",
 ]
 
@@ -4553,6 +4555,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "player"
+version = "0.1.0"
+dependencies = [
+ "boa_engine",
+ "env_logger",
+ "fontdb 0.23.0",
+ "getrandom 0.4.4",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "imagesize",
+ "js-sys",
+ "log",
+ "runtime",
+ "scene",
+ "serde_json",
+ "tempfile",
+ "ttf-parser",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5770,6 +5798,7 @@ dependencies = [
  "imagesize",
  "js-sys",
  "log",
+ "player",
  "runtime",
  "scene",
  "serde",
@@ -6022,6 +6051,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
+ "js-sys",
  "libc",
  "num-conv",
  "num_threads",

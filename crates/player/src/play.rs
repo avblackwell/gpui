@@ -9,6 +9,9 @@ use runtime::Runtime;
 use scene::{Evaluator, ItemId, SceneDocument, Value};
 use serde_json::json;
 
+use gpui::{div, prelude::*, px};
+use scene::eval::TextMeasure;
+
 use crate::render::ItemBox;
 
 /// How a pressed item takes the click.
@@ -858,22 +861,249 @@ impl Play {
         })
     }
 
+    /// The pointer went down at `point` (scene units), over items drawn in `boxes`: an
+    /// open ComboBox list takes it, else the topmost item that takes clicks.
+    pub fn pointer_down(&mut self, doc: &SceneDocument, boxes: &[ItemBox], point: (f64, f64)) {
+        if let Some((combo, entries, _)) = self.open_combo() {
+            let row = boxes.iter().find(|b| b.id == combo).and_then(|b| {
+                let r = b.rect;
+                combo_rows((r.origin.x, r.origin.y, r.size.x, r.size.y), entries.len())
+                    .iter()
+                    .position(|&(x, y, w, h)| {
+                        point.0 >= x && point.0 < x + w && point.1 >= y && point.1 < y + h
+                    })
+            });
+            self.pick_combo(row);
+            return;
+        }
+        let Some((id, target)) = self.target(doc, boxes, point) else {
+            return;
+        };
+        let (origin, size) = boxes
+            .iter()
+            .find(|b| b.id == id)
+            .map_or(((0., 0.), (0., 0.)), |b| {
+                (
+                    (b.rect.origin.x, b.rect.origin.y),
+                    (b.rect.size.x, b.rect.size.y),
+                )
+            });
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        self.press(id, target, local, size, point);
+    }
+
+    /// The pointer came up at `point`: the pressed item is clicked if it is still over it.
+    pub fn pointer_up(&mut self, doc: &SceneDocument, boxes: &[ItemBox], point: (f64, f64)) {
+        let Some(id) = self.pressed_item() else {
+            return;
+        };
+        let pressed = boxes.iter().find(|b| b.id == id);
+        let inside = pressed.is_some_and(|b| b.contains(point));
+        let origin = pressed.map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        self.release(doc, inside, (point.0 - origin.0, point.1 - origin.1));
+    }
+
+    /// The pointer moved to `point`: hover, a pressed item's moves and drags.
+    pub fn pointer_move(&mut self, doc: &SceneDocument, boxes: &[ItemBox], point: (f64, f64)) {
+        let local_of = |id: ItemId| {
+            let origin = boxes
+                .iter()
+                .find(|b| b.id == id)
+                .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+            (point.0 - origin.0, point.1 - origin.1)
+        };
+        self.pointer_moved(doc, boxes, point, local_of);
+    }
+
+    /// The wheel turned by `delta` scene units at `point`. Whether the design took it.
+    pub fn scroll(
+        &mut self,
+        doc: &SceneDocument,
+        boxes: &[ItemBox],
+        point: (f64, f64),
+        delta: (f64, f64),
+    ) -> bool {
+        let local_of = |id: ItemId| {
+            let origin = boxes
+                .iter()
+                .find(|b| b.id == id)
+                .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+            (point.0 - origin.0, point.1 - origin.1)
+        };
+        self.wheel(
+            doc,
+            boxes,
+            point,
+            delta,
+            local_of,
+            crate::render::view_extent,
+        )
+    }
+
+    /// A key from the window, as GPUI gives it.
+    pub fn keystroke(&mut self, doc: &SceneDocument, keystroke: &gpui::Keystroke, pressed: bool) {
+        let key = qt_key(&keystroke.key);
+        let text = keystroke.key_char.clone().unwrap_or_default();
+        let command = keystroke.modifiers.control || keystroke.modifiers.platform;
+        self.key(doc, &key, &text, command, pressed);
+    }
+
     /// The item the pointer is down on, if any.
     pub fn pressed_item(&self) -> Option<ItemId> {
         self.pressed.map(|(id, _)| id)
     }
 
-    /// What the design printed, for the Output view.
-    pub fn messages(&mut self) -> Vec<crate::output::Line> {
-        self.runtime
-            .take_messages()
-            .into_iter()
-            .map(|text| crate::output::Line {
-                source: crate::output::Source::Preview,
-                error: text.starts_with("error:"),
-                text: format!("Play: {text}"),
-            })
-            .collect()
+    /// What the design printed since last asked. Errors start with `error:`.
+    pub fn messages(&mut self) -> Vec<String> {
+        self.runtime.take_messages()
+    }
+}
+
+/// What a running design draws over itself: the focused text field's cursor and an open
+/// ComboBox's list.
+pub fn overlay(
+    play: &mut Play,
+    eval: &Evaluator,
+    measure: &dyn TextMeasure,
+    boxes: &[ItemBox],
+    zoom: f64,
+) -> Vec<gpui::AnyElement> {
+    let p = crate::controls_paint::palette(crate::controls_paint::current());
+    let at = |x: f64, y: f64, w: f64, h: f64| {
+        div()
+            .absolute()
+            .left(px((x * zoom) as f32))
+            .top(px((y * zoom) as f32))
+            .w(px((w * zoom) as f32))
+            .h(px((h * zoom) as f32))
+    };
+    let mut out = Vec::new();
+    if let Some((id, cursor)) = play.text_cursor(eval.document()) {
+        if let Some(b) = boxes.iter().find(|b| b.id == id) {
+            let text = play.runtime.value(id, "text").to_text();
+            let before: String = text.chars().take(cursor).collect();
+            let line = before.rsplit('\n').next().unwrap_or("");
+            let type_name = eval
+                .document()
+                .item(id)
+                .map(|item| item.type_name.clone())
+                .unwrap_or_default();
+            // Controls draw their text at 14 px, 10 px in, centred in the first line.
+            let control = matches!(type_name.as_str(), "TextField" | "TextArea");
+            let (font, left, top, height) = if control {
+                let font = scene::eval::Font {
+                    family: None,
+                    pixel_size: 14.,
+                    bold: false,
+                    italic: false,
+                };
+                let first = if type_name == "TextField" {
+                    b.rect.size.y
+                } else {
+                    b.rect.size.y.min(24.)
+                };
+                (font, 10., (first - 18.) / 2., 18.)
+            } else {
+                let font = eval.font(id);
+                let height = font.line_height();
+                (font, 0., 0., height)
+            };
+            let width = measure.measure(line, &font, None).x;
+            out.push(
+                at(
+                    b.rect.origin.x + left + width,
+                    b.rect.origin.y + top,
+                    0.,
+                    height,
+                )
+                .w(px(1.5))
+                .bg(crate::render::hsla(p.text))
+                .into_any_element(),
+            );
+        }
+    }
+    if let Some((id, entries, current)) = play.open_combo() {
+        if let Some(b) = boxes.iter().find(|b| b.id == id) {
+            let r = b.rect;
+            let rows = combo_rows((r.origin.x, r.origin.y, r.size.x, r.size.y), entries.len());
+            if let (Some(first), Some(last)) = (rows.first(), rows.last()) {
+                out.push(
+                    at(first.0, first.1, first.2, last.1 + last.3 - first.1)
+                        .bg(crate::render::hsla(p.pane))
+                        .border_1()
+                        .border_color(crate::render::hsla(p.frame))
+                        .shadow_md()
+                        .into_any_element(),
+                );
+            }
+            for (i, ((x, y, w, h), entry)) in rows.into_iter().zip(entries).enumerate() {
+                let picked = i as i64 == current;
+                out.push(
+                    at(x, y, w, h)
+                        .flex()
+                        .items_center()
+                        .pl(px((12. * zoom) as f32))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px((14. * zoom) as f32))
+                        .when(picked, |d| {
+                            d.bg(crate::render::hsla(scene::Rgba { a: 0.2, ..p.accent }))
+                        })
+                        .text_color(crate::render::hsla(p.text))
+                        .child(entry)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Qt's name for a key, as `Keys` handlers compare `event.key` with `Qt.Key_Return`.
+pub fn qt_key(key: &str) -> String {
+    let named = match key {
+        "enter" => "Return",
+        "escape" => "Escape",
+        "space" => "Space",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Insert",
+        "shift" => "Shift",
+        "control" => "Control",
+        "alt" => "Alt",
+        "platform" | "cmd" | "super" => "Meta",
+        "-" => "Minus",
+        "=" => "Equal",
+        "+" => "Plus",
+        "*" => "Asterisk",
+        "#" => "NumberSign",
+        "," => "Comma",
+        "." => "Period",
+        "/" => "Slash",
+        ";" => "Semicolon",
+        "'" => "Apostrophe",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return format!("Key_{named}");
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphanumeric() => format!("Key_{}", c.to_ascii_uppercase()),
+        // Function keys: f1 to f35.
+        (Some('f'), Some(_)) if key[1..].chars().all(|c| c.is_ascii_digit()) => {
+            format!("Key_F{}", &key[1..])
+        }
+        _ => format!("Key_{key}"),
     }
 }
 
@@ -891,11 +1121,7 @@ mod tests {
 
     fn quiet(play: &mut Play) {
         let lines = play.messages();
-        assert!(
-            lines.is_empty(),
-            "{:#?}",
-            lines.iter().map(|l| &l.text).collect::<Vec<_>>()
-        );
+        assert!(lines.is_empty(), "{lines:#?}");
     }
 
     fn click(

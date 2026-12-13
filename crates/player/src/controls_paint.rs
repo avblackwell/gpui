@@ -70,13 +70,13 @@ pub const CONF_FILE: &str = "qtquickcontrols2.conf";
 pub fn find_conf(dir: &Path) -> Option<PathBuf> {
     for folder in dir.ancestors().take(4) {
         let conf = folder.join(CONF_FILE);
-        if conf.is_file() {
+        if scene::files::is_file(&conf) {
             return Some(conf);
         }
-        let is_project = std::fs::read_dir(folder).is_ok_and(|entries| {
+        let is_project = scene::files::read_dir(folder).is_ok_and(|entries| {
             entries
-                .flatten()
-                .any(|e| e.path().extension().is_some_and(|ext| ext == "qmlproject"))
+                .iter()
+                .any(|e| e.extension().is_some_and(|ext| ext == "qmlproject"))
         });
         if is_project {
             break;

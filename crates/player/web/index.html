@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=0" />
+  <title>Design Player</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #ffffff; overflow: hidden; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none; user-select: none; -webkit-user-select: none; }
+    #status { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; color: #555; font: 14px system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <p id="status">Loading the design…</p>
+  <script type="module">
+    import init from "./design-player.js";
+    const status = document.getElementById("status");
+    init().then(() => {
+      // The player says here if the design cannot start; otherwise the window covers this.
+      if (status.textContent.startsWith("Loading")) status.textContent = "";
+    }).catch((error) => {
+      status.textContent = "The Design Player could not start: " + error;
+      console.error(error);
+    });
+  </script>
+</body>
+</html>

@@ -96,8 +96,10 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
             _ => continue,
         };
         // An unsized root is as big as its content or implicit size, as instances are.
-        if matches!(root.props.get(spec.name), Some(PropValue::Binding(_)) | None)
-            || file.file_binding(root.id, spec.name).is_some()
+        if matches!(
+            root.props.get(spec.name),
+            Some(PropValue::Binding(_)) | None
+        ) || file.file_binding(root.id, spec.name).is_some()
         {
             spec.default = PropValue::Number(len);
         }
@@ -183,12 +185,11 @@ pub fn alias_target(file: &SceneDocument, name: &str) -> Option<(ItemId, String)
 /// cannot hold itself.
 pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> TypeRegistry {
     let mut types = base.clone();
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = crate::files::read_dir(dir) else {
         return types;
     };
     let pending: Vec<(String, String)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
+        .into_iter()
         .filter(|path| path.extension().is_some_and(|e| e == crate::FILE_EXTENSION))
         .filter_map(|path| {
             // `Form.ui.qml` is used as `Form`, as Qt does.
@@ -197,7 +198,7 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
             if !is_component_name(&name) || base.get(&name).is_some() || skip == Some(&name) {
                 return None;
             }
-            Some((name, std::fs::read_to_string(&path).ok()?))
+            Some((name, crate::files::read_to_string(&path).ok()?))
         })
         .collect();
     read_components(&mut types, pending, dir);
@@ -289,17 +290,20 @@ fn uses_type(text: &str, name: &str) -> bool {
 /// CMake `project(...)`, so modules in sibling folders are found, or `dir` itself.
 pub fn project_root(dir: &Path) -> PathBuf {
     let qmlproject = dir.ancestors().take(5).find(|d| {
-        std::fs::read_dir(d).is_ok_and(|entries| {
+        crate::files::read_dir(d).is_ok_and(|entries| {
             entries
-                .flatten()
-                .any(|e| e.path().extension().is_some_and(|x| x == "qmlproject"))
+                .iter()
+                .any(|e| e.extension().is_some_and(|x| x == "qmlproject"))
         })
     });
     let cmake = || {
         dir.ancestors().take(5).find(|d| {
-            std::fs::read_to_string(d.join("CMakeLists.txt")).is_ok_and(|text| {
-                text.lines()
-                    .any(|line| line.trim_start().to_ascii_lowercase().starts_with("project("))
+            crate::files::read_to_string(&d.join("CMakeLists.txt")).is_ok_and(|text| {
+                text.lines().any(|line| {
+                    line.trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("project(")
+                })
             })
         })
     };
@@ -313,21 +317,19 @@ pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, P
     let mut files: Vec<(String, String)> = Vec::new();
     let mut stack = vec![(root, 0)];
     while let Some((folder, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+        let Ok(entries) = crate::files::read_dir(&folder) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if path.is_dir() {
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if crate::files::is_dir(&path) {
                 if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
                     stack.push((path, depth + 1));
                 }
             } else if name == "qmldir" {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let text = crate::files::read_to_string(&path).unwrap_or_default();
                 for (singleton, file) in crate::placeholder::qmldir_singletons(&text) {
-                    if let Ok(data) = std::fs::read_to_string(folder.join(file)) {
+                    if let Ok(data) = crate::files::read_to_string(&folder.join(file)) {
                         files.push((singleton, data));
                     }
                 }
@@ -384,26 +386,24 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
     let mut out = Vec::new();
     let mut stack = vec![(root, 0)];
     while let Some((folder, depth)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+        let Ok(entries) = crate::files::read_dir(&folder) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if path.is_dir() {
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if crate::files::is_dir(&path) {
                 if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
                     stack.push((path, depth + 1));
                 }
-            } else if name == "CMakeLists.txt" && !folder.join("qmldir").is_file() {
+            } else if name == "CMakeLists.txt" && !crate::files::is_file(&folder.join("qmldir")) {
                 // A CMake project's module has its qmldir generated at build time.
-                let Some(module) = std::fs::read_to_string(&path)
+                let Some(module) = crate::files::read_to_string(&path)
                     .ok()
                     .and_then(|text| cmake_module_uri(&text))
                 else {
                     continue;
                 };
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let text = crate::files::read_to_string(&path).unwrap_or_default();
                 let listed: Vec<(String, PathBuf)> = cmake_qml_files(&text)
                     .into_iter()
                     .filter_map(|file| {
@@ -411,7 +411,7 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
                         let name = name.strip_suffix(".qml")?;
                         let name = name.strip_suffix(".ui").unwrap_or(name);
                         let path = folder.join(&file);
-                        (is_component_name(name) && path.is_file())
+                        (is_component_name(name) && crate::files::is_file(&path))
                             .then(|| (name.to_string(), path))
                     })
                     .collect();
@@ -422,7 +422,7 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
                 files.dedup_by(|a, b| a.0 == b.0);
                 out.push((module, files));
             } else if name == "qmldir" {
-                let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(text) = crate::files::read_to_string(&path) else {
                     continue;
                 };
                 let Some(module) = qmldir_module(&text) else {
@@ -431,7 +431,7 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
                 let types = qmldir_types(&text)
                     .into_iter()
                     .map(|(name, file)| (name, folder.join(file)))
-                    .filter(|(_, file)| file.is_file())
+                    .filter(|(_, file)| crate::files::is_file(file))
                     .collect();
                 out.push((module.to_string(), types));
             }
@@ -475,12 +475,10 @@ pub fn cmake_qml_files(text: &str) -> Vec<String> {
 
 /// The components a folder's `.qml` and `.ui.qml` files define, by name.
 fn folder_components(folder: &Path) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
+    let mut out: Vec<(String, PathBuf)> = crate::files::read_dir(folder)
         .into_iter()
         .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
+        .filter_map(|path| {
             let file = path.file_name()?.to_str()?;
             let name = file.strip_suffix(".qml")?;
             let name = name.strip_suffix(".ui").unwrap_or(name);
@@ -496,11 +494,11 @@ fn folder_components(folder: &Path) -> Vec<(String, PathBuf)> {
 /// beside it, or a component that one of the project's modules lists.
 pub fn locate(dir: &Path, name: &str) -> Option<PathBuf> {
     let own = file_of(dir, name);
-    if own.is_file() {
+    if crate::files::is_file(&own) {
         return Some(own);
     }
     let form = dir.join(format!("{name}.ui.{}", crate::FILE_EXTENSION));
-    if form.is_file() {
+    if crate::files::is_file(&form) {
         return Some(form);
     }
     project_modules(dir)
@@ -522,7 +520,7 @@ pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
             .to_string()
     });
     let mut types = project_types(dir, base, stem.as_deref());
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = crate::files::read_to_string(path).unwrap_or_default();
     let imports: Vec<&str> = crate::qml::header_imports(&text).collect();
     // `import "content"`: the components of a folder, by its path from this file.
     let folders: Vec<(String, PathBuf)> = crate::qml::directory_imports(&text)
@@ -541,7 +539,7 @@ pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
         .filter(|(name, file)| {
             types.get(name).is_none() && file.as_path() != path && stem.as_deref() != Some(name)
         })
-        .filter_map(|(name, file)| Some((name, std::fs::read_to_string(file).ok()?)))
+        .filter_map(|(name, file)| Some((name, crate::files::read_to_string(&file).ok()?)))
         .collect();
     read_components(&mut types, pending, dir);
     types
@@ -951,7 +949,8 @@ pub fn suggest_name(item: &Item, types: &TypeRegistry, dir: Option<&Path>) -> St
         _ => base.insert_str(0, "Component"),
     }
     let taken = |name: &str| {
-        types.get(name).is_some() || dir.is_some_and(|dir| file_of(dir, name).exists())
+        types.get(name).is_some()
+            || dir.is_some_and(|dir| crate::files::is_file(&file_of(dir, name)))
     };
     if !taken(&base) {
         return base;

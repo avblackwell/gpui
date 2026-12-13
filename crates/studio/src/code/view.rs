@@ -97,6 +97,10 @@ pub struct CodeView {
     apply_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
     preview: LivePreview,
+    /// Live Preview's window, which runs the design with no Qt.
+    player: crate::player_window::PlayerWindow,
+    /// Where the preview's output goes.
+    output: Option<crate::output::Sink>,
     preview_on: bool,
     debugger: Option<Entity<crate::debugger::Debugger>>,
     focus_handle: FocusHandle,
@@ -159,6 +163,8 @@ impl CodeView {
             apply_task: None,
             refresh_task: None,
             preview: LivePreview::default(),
+            player: Default::default(),
+            output: None,
             preview_on: false,
             debugger: None,
             focus_handle: cx.focus_handle(),
@@ -453,6 +459,7 @@ impl CodeView {
 
     /// Sends what the live preview prints to the output log.
     pub fn set_output(&mut self, sink: crate::output::Sink) {
+        self.output = Some(sink.clone());
         self.preview.set_output(sink);
     }
 
@@ -670,10 +677,16 @@ impl CodeView {
         self.preview_on
     }
 
+    /// Whether the preview window is open: the user may have closed it.
+    fn preview_running(&mut self, cx: &mut Context<Self>) -> bool {
+        self.player.is_open(cx) || self.preview.is_running()
+    }
+
     /// Starts or stops the live preview. Returns an error to show if it cannot start.
     pub fn toggle_preview(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.preview_on && self.preview.is_running() {
+        if self.preview_on && self.preview_running(cx) {
             self.preview.stop();
+            self.player.close(cx);
             self.preview_on = false;
             cx.notify();
             return Ok(());
@@ -691,22 +704,52 @@ impl CodeView {
     /// Starts the preview, or restarts it if it runs, so that a change of recording takes
     /// effect.
     pub fn restart_preview(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        if !(self.preview_on && self.preview.is_running()) {
+        if !(self.preview_on && self.preview_running(cx)) {
             return self.toggle_preview(cx);
         }
         let text = self.document.read(cx).scene().to_qml();
         self.show_preview(&text, cx)
     }
 
+    /// Shows `text` in the Design Player's window; while the performance monitor
+    /// records, in Qt's runtime instead, whose frame timing it measures.
     fn show_preview(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let path = self.document.read(cx).path().map(|p| p.to_path_buf());
-        self.preview
-            .show(preview::system_runtime(), path.as_deref(), text)
+        if crate::profiler::recording() {
+            self.player.close(cx);
+            return self
+                .preview
+                .show(preview::system_runtime(), path.as_deref(), text);
+        }
+        self.preview.stop();
+        let types = match &path {
+            Some(path) => crate::files::file_types(path),
+            None => scene::TypeRegistry::builtin(),
+        };
+        let mut scene = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+            .map_err(|err| format!("The preview could not read the design: {err}"))?
+            .document;
+        // Simulated data shows as it does on the canvas.
+        let current = self.document.read(cx).scene();
+        scene.set_globals(current.globals().clone());
+        scene.set_models(current.models().clone());
+        let dir = path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|d| d.to_path_buf());
+        let title = path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map_or("Live Preview".to_string(), |name| {
+                format!("Live Preview · {}", name.to_string_lossy())
+            });
+        self.player
+            .show(&title, scene, dir, self.output.clone(), cx)
     }
 
     fn update_preview(&mut self, text: &str, cx: &mut Context<Self>) {
         // The user closed the preview window: stop following edits.
-        if !self.preview.is_running() {
+        if !self.preview_running(cx) {
             self.preview_on = false;
             return;
         }

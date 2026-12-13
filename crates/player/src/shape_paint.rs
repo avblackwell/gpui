@@ -19,7 +19,7 @@ use scene::eval::GradientGeometry;
 use scene::studio_shapes::{self as shapes, ArcStyle, Contour, Outline};
 use scene::{Evaluator, ItemId, Rgba, Vec2};
 
-use crate::gradient_editor::color_at;
+use crate::gradient::color_at;
 use crate::render::hsla;
 
 /// How a shape is filled.
