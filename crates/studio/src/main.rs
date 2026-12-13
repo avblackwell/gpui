@@ -33,6 +33,7 @@ mod preferences;
 mod profiler;
 mod recent;
 mod render;
+mod rotated_paint;
 mod selection;
 mod settings;
 mod shape_paint;

@@ -139,6 +139,10 @@ impl AssetsView {
         let mut data = Vec::new();
         for path in new {
             if let Ok(bytes) = std::fs::read(&path) {
+                // Rotated text draws glyph outlines from the font file itself.
+                if !cfg!(test) {
+                    crate::rotated_paint::add_font_data(bytes.clone());
+                }
                 data.push(Cow::Owned(bytes));
             }
             self.loaded_fonts.insert(path);

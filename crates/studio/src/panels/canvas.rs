@@ -1032,9 +1032,16 @@ impl Canvas {
         let (l, t) = (b.rect.origin.x * z, b.rect.origin.y * z);
         let (w, h) = (b.rect.size.x * z, b.rect.size.y * z);
         let mut out = Vec::new();
+        let corners = b.corners();
+        let turned = b.quad.is_some();
         for handle in Handle::ALL.into_iter().filter(|h| h.is_corner()) {
-            let x = l + w * f64::from(handle.x + 1) / 2.;
-            let y = t + h * f64::from(handle.y + 1) / 2.;
+            let corner = match (handle.x, handle.y) {
+                (-1, -1) => corners[0],
+                (1, -1) => corners[1],
+                (1, 1) => corners[2],
+                _ => corners[3],
+            };
+            let (x, y) = (corner.0 * z, corner.1 * z);
             // The zone sits diagonally outside the corner.
             let zx = x as f32 + if handle.x < 0 { -ROTATE_ZONE } else { 0. };
             let zy = y as f32 + if handle.y < 0 { -ROTATE_ZONE } else { 0. };
@@ -1059,7 +1066,8 @@ impl Canvas {
                     .into_any_element(),
             );
         }
-        for handle in Handle::ALL {
+        // A turned item is resized in Properties; its frame keeps only the turn zones.
+        for handle in Handle::ALL.into_iter().filter(|_| !turned) {
             let x = l + w * f64::from(handle.x + 1) / 2.;
             let y = t + h * f64::from(handle.y + 1) / 2.;
             let cursor = match (handle.x, handle.y) {
@@ -1184,7 +1192,16 @@ impl Render for Canvas {
 
         let root_size = eval.geometry(root_id).size;
         let (width, height) = ((root_size.x * zoom) as f32, (root_size.y * zoom) as f32);
-        let outline = |b: &ItemBox, color: Hsla, thick: bool| {
+        let outline = |b: &ItemBox, color: Hsla, thick: bool| -> gpui::AnyElement {
+            if b.quad.is_some() {
+                let mut points: Vec<Point<Pixels>> = b
+                    .corners()
+                    .iter()
+                    .map(|(x, y)| point(px((x * zoom) as f32), px((y * zoom) as f32)))
+                    .collect();
+                points.push(points[0]);
+                return polyline(points, color, if thick { 2. } else { 1. }).into_any_element();
+            }
             let r = b.rect;
             let inset = if thick { 1. } else { 0. };
             div()
@@ -1196,8 +1213,9 @@ impl Render for Canvas {
                 .when(thick, |el| el.border_2())
                 .when(!thick, |el| el.border_1())
                 .border_color(color)
+                .into_any_element()
         };
-        let bounds_outlines: Vec<Div> = if self.show_bounds {
+        let bounds_outlines: Vec<gpui::AnyElement> = if self.show_bounds {
             let color = theme::accent().opacity(0.5);
             self.boxes
                 .iter()
@@ -1208,7 +1226,7 @@ impl Render for Canvas {
         };
         // Marks such as translation test results.
         let marks = document.marks();
-        let mark_outlines: Vec<Div> = self
+        let mark_outlines: Vec<gpui::AnyElement> = self
             .boxes
             .iter()
             .filter_map(|b| {
@@ -1216,39 +1234,11 @@ impl Render for Canvas {
                 Some(outline(b, crate::color_picker::hsla(*color), true))
             })
             .collect();
-        let outlines: Vec<Div> = self
+        let outlines: Vec<gpui::AnyElement> = self
             .boxes
             .iter()
             .filter(|b| selected.contains(&b.id))
             .map(|b| outline(b, theme::accent(), true))
-            .collect();
-        // GPUI can't rotate the drawn content, so a rotated item shows its rotated frame.
-        let rotated: Vec<gpui::AnyElement> = self
-            .boxes
-            .iter()
-            .filter(|b| selected.contains(&b.id))
-            .filter_map(|b| {
-                let r = eval.number(b.id, "rotation").unwrap_or(0.);
-                (r.abs() > 0.01).then(|| {
-                    let (cxp, cyp) = (
-                        (b.rect.origin.x + b.rect.size.x / 2.) * zoom,
-                        (b.rect.origin.y + b.rect.size.y / 2.) * zoom,
-                    );
-                    let (hw, hh) = (b.rect.size.x * zoom / 2., b.rect.size.y * zoom / 2.);
-                    let (s, c) = r.to_radians().sin_cos();
-                    let corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh)];
-                    let points = corners
-                        .iter()
-                        .map(|(x, y)| {
-                            point(
-                                px((cxp + x * c - y * s) as f32),
-                                px((cyp + x * s + y * c) as f32),
-                            )
-                        })
-                        .collect();
-                    polyline(points, guide_color(), 1.5).into_any_element()
-                })
-            })
             .collect();
         let guides: Vec<gpui::AnyElement> = self
             .guides
@@ -1290,7 +1280,6 @@ impl Render for Canvas {
             .children(bounds_outlines)
             .children(mark_outlines)
             .children(outlines)
-            .children(rotated)
             .children(guides)
             .children(markers);
 
