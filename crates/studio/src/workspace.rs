@@ -42,7 +42,9 @@ use crate::panels::{
     connections::ConnectionsView,
     curves::CurvesView,
     files::{FileSystemView, OpenDocumentsView, ProjectsView},
+    issues::{IssueEvent, IssuesView},
     navigator::Navigator,
+    output::OutputView,
     properties::Properties,
     small_button,
     states::StatesView,
@@ -81,6 +83,8 @@ pub struct Workspace {
     menu_bar: Entity<crate::menu_bar::MenuBar>,
     preferences: Entity<crate::preferences::Preferences>,
     canvas: Entity<Canvas>,
+    issues: Entity<IssuesView>,
+    output: Entity<crate::output::OutputLog>,
     /// An information dialog: About, or the keyboard shortcuts.
     info: Option<Info>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
@@ -227,6 +231,33 @@ impl Workspace {
         let tokens_view = cx.new(|cx| TokensView::new(tokens.clone(), document.clone(), cx));
         let translations_view =
             cx.new(|cx| TranslationsView::new(translations.clone(), document.clone(), window, cx));
+        let output = cx.new(crate::output::OutputLog::new);
+        code.update(cx, |code, cx| code.set_output(output.read(cx).sink()));
+        // Every status bar message goes to the output log too.
+        let mut reported = 0;
+        cx.observe(&document, move |this, document, cx| {
+            let doc = document.read(cx);
+            if doc.errors_reported() != reported {
+                reported = doc.errors_reported();
+                let text = doc.last_error().unwrap_or_default().to_string();
+                this.output.update(cx, |log, cx| {
+                    log.push(crate::output::Source::Editor, true, text, cx)
+                });
+            }
+        })
+        .detach();
+        let issues = cx.new(|cx| IssuesView::new(document.clone(), code.clone(), cx));
+        cx.observe(&issues, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &issues,
+            window,
+            |this, _, event: &IssueEvent, window, cx| {
+                let IssueEvent::Reveal { item, line } = event;
+                this.reveal_issue(*item, *line, window, cx);
+            },
+        )
+        .detach();
+        let output_view = cx.new(|cx| OutputView::new(output.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -244,6 +275,8 @@ impl Workspace {
             (ViewId::OpenDocuments, open_documents.into()),
             (ViewId::DesignTokens, tokens_view.into()),
             (ViewId::Translations, translations_view.into()),
+            (ViewId::Issues, issues.clone().into()),
+            (ViewId::Output, output_view.into()),
         ]
         .into_iter()
         .collect();
@@ -282,6 +315,8 @@ impl Workspace {
             menu_bar: cx.new(|_| crate::menu_bar::MenuBar::new()),
             preferences,
             canvas: canvas.clone(),
+            issues,
+            output,
             info: None,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -423,6 +458,32 @@ impl Workspace {
         let primary = self.document.read(cx).selection().read(cx).primary();
         let id = primary.unwrap_or_else(|| self.document.read(cx).scene().root());
         self.code.update(cx, |code, cx| code.reveal(id, window, cx));
+    }
+
+    /// Shows where an issue is: its line in the Code view, or its item selected.
+    fn reveal_issue(
+        &mut self,
+        item: Option<scene::ItemId>,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(line) = line {
+            self.dock
+                .update(cx, |dock, cx| dock.activate(ViewId::Code, cx));
+            self.layout_changed(cx);
+            self.code
+                .update(cx, |code, cx| code.reveal_line(line, window, cx));
+        } else if let Some(id) = item {
+            let selection = self.document.read(cx).selection().clone();
+            selection.update(cx, |s, cx| s.set(vec![id], cx));
+        }
+    }
+
+    fn show_issues(&mut self, cx: &mut Context<Self>) {
+        self.dock
+            .update(cx, |dock, cx| dock.activate(ViewId::Issues, cx));
+        self.layout_changed(cx);
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
@@ -673,36 +734,50 @@ impl Workspace {
             )
     }
 
-    fn status_bar(&self, cx: &App) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.document.read(cx);
         let (text, bg) = match (doc.last_error(), doc.undo_label()) {
             (Some(error), _) => (error.to_string(), gpui::red()),
             (None, Some(label)) => (format!("Ready  ·  Undo: {label}"), theme::accent()),
             (None, None) => ("Ready".to_string(), theme::accent()),
         };
+        let info = format!(
+            "{}{}{}  ·  {} items  ·  revision {}",
+            doc.scene()
+                .file_annotation()
+                .status
+                .map(|s| format!("Review: {}  ·  ", s.label()))
+                .unwrap_or_default(),
+            doc.display_name(),
+            if doc.is_dirty() { " (modified)" } else { "" },
+            doc.scene().item_count(),
+            doc.scene().revision()
+        );
+        let (errors, warnings) = self.issues.read(cx).counts();
         div()
             .flex()
             .flex_none()
             .items_center()
             .justify_between()
+            .gap_2()
             .h(theme::STATUS_BAR_HEIGHT)
             .px_2()
             .bg(bg)
             .text_xs()
             .text_color(gpui::white())
-            .child(text)
-            .child(format!(
-                "{}{}{}  ·  {} items  ·  revision {}",
-                doc.scene()
-                    .file_annotation()
-                    .status
-                    .map(|s| format!("Review: {}  ·  ", s.label()))
-                    .unwrap_or_default(),
-                doc.display_name(),
-                if doc.is_dirty() { " (modified)" } else { "" },
-                doc.scene().item_count(),
-                doc.scene().revision()
-            ))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(text))
+            .child(
+                div()
+                    .id("status-issues")
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::black().opacity(0.2)))
+                    .child(format!("✕ {errors}  ⚠ {warnings}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_issues(cx))),
+            )
+            .child(div().flex_none().child(info))
     }
 }
 
@@ -899,6 +974,28 @@ mod tests {
             ws.jump_to_code(&JumpToCode, window, cx);
             assert!(ws.dock.read(cx).layout().is_shown(ViewId::Code));
             assert!(!ws.code.read(cx).has_unapplied_edits(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn messages_reach_the_output_and_issues_reveal_their_place(cx: &mut TestAppContext) {
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |ws, _, cx| {
+            ws.document
+                .update(cx, |doc, cx| doc.report_error("Bad value", cx));
+        });
+        cx.run_until_parked();
+        workspace.update_in(cx, |ws, window, cx| {
+            let lines = ws.output.read(cx).lines();
+            assert_eq!(lines.back().map(|l| l.text.as_str()), Some("Bad value"));
+            assert_eq!(ws.issues.read(cx).issues(), &[]);
+            ws.reveal_issue(None, Some(2), window, cx);
+            assert!(ws.dock.read(cx).layout().is_shown(ViewId::Code));
+            let root = ws.document.read(cx).scene().root();
+            ws.reveal_issue(Some(root), None, window, cx);
+            let selection = ws.document.read(cx).selection().read(cx).primary();
+            assert_eq!(selection, Some(root));
         });
     }
 }

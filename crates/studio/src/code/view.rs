@@ -381,6 +381,42 @@ impl CodeView {
         }
     }
 
+    /// Sends what the live preview prints to the output log.
+    pub fn set_output(&mut self, sink: crate::output::Sink) {
+        self.preview.set_output(sink);
+    }
+
+    /// What keeps the code from applying, and the UI file rules it breaks, each with its
+    /// 0-based line when known.
+    pub fn problems(&self, cx: &App) -> Vec<(String, Option<usize>)> {
+        let mut out = Vec::new();
+        if let Some(error) = &self.error {
+            let line = self.editor.read(cx).diagnostic.as_ref().map(|d| d.line);
+            out.push((error.clone(), line));
+        }
+        out.extend(
+            self.issues
+                .iter()
+                .map(|issue| (issue.message.clone(), Some(issue.line))),
+        );
+        out
+    }
+
+    /// Puts the cursor at the start of 0-based `line` and focuses the editor.
+    pub fn reveal_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text();
+        let start = text
+            .split_inclusive('\n')
+            .take(line)
+            .map(str::len)
+            .sum::<usize>()
+            .min(text.len());
+        let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+        self.editor
+            .update(cx, |editor, cx| editor.select(start..end, cx));
+        window.focus(&self.editor.focus_handle(cx), cx);
+    }
+
     /// Puts the cursor on the item's code and focuses the editor.
     pub fn reveal(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if self.stale || self.refresh_task.is_some() {

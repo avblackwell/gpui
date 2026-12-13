@@ -368,8 +368,13 @@ mod tests {
                 "{preset:?}: {:?}",
                 loaded.warnings
             );
-            // Unchanged files are written back as they were.
+            // Unchanged files are written back as they were, and have no issues.
             assert_eq!(loaded.document.to_qml(), text, "{preset:?}");
+            assert_eq!(
+                scene::diagnostics::check(&loaded.document),
+                vec![],
+                "{preset:?}"
+            );
         }
     }
 
@@ -388,6 +393,11 @@ mod tests {
                 loaded.warnings
             );
             assert_eq!(loaded.document.to_qml(), text, "{template:?}");
+            assert_eq!(
+                scene::diagnostics::check(&loaded.document),
+                vec![],
+                "{template:?}"
+            );
         }
     }
 

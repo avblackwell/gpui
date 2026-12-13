@@ -606,6 +606,60 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The names in binding `source` that nothing in scope defines, as QML would report
+    /// with a ReferenceError. Text that is not a simple expression, such as a block, is
+    /// not checked.
+    pub fn unresolved_names(&self, id: ItemId, source: &str) -> Vec<String> {
+        let Some(ast) = expr::parse(source) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        collect_roots(&ast, &mut names);
+        let mut missing: Vec<String> = names
+            .into_iter()
+            .filter(|name| !self.resolves(id, name))
+            .collect();
+        missing.sort();
+        missing.dedup();
+        missing
+    }
+
+    /// Whether a bare `name` read in the scope of `id` means something.
+    fn resolves(&self, id: ItemId, name: &str) -> bool {
+        const BUILTINS: &[&str] = &[
+            "parent",
+            "model",
+            "index",
+            "modelData",
+            "this",
+            "arguments",
+            "console",
+            "qsTr",
+            "qsTrId",
+            "qsTranslate",
+            "parseInt",
+            "parseFloat",
+            "isNaN",
+            "isFinite",
+            "NaN",
+            "Infinity",
+            "undefined",
+            "null",
+            "true",
+            "false",
+        ];
+        BUILTINS.contains(&name)
+            || name.starts_with(|c: char| c.is_ascii_uppercase())
+            || self.names.contains_key(name)
+            || self.has_prop(id, name)
+            || self.has_group(id, name)
+            || self.doc.custom_property(id, name).is_some()
+            || self.has_prop(self.doc.root(), name)
+            || self.doc.custom_property(self.doc.root(), name).is_some()
+            || self.doc.global(name).is_some()
+            || self.doc.has_global_prefix(name)
+    }
+
     /// Whether `name` is something `item.name` can read.
     fn has_prop(&self, id: ItemId, name: &str) -> bool {
         matches!(
@@ -1015,6 +1069,35 @@ fn method_call(object: Value, method: &str, args: &[Value]) -> Value {
         }
         (_, "toString") => Value::String(object.to_text()),
         _ => Value::Undefined,
+    }
+}
+
+/// The bare names an expression reads: plain identifiers and the start of each member
+/// chain, but not the member names after a dot.
+fn collect_roots(ast: &Ast, out: &mut Vec<String>) {
+    match ast {
+        Ast::Ident(name) => out.push(name.clone()),
+        Ast::Member(object, _) => collect_roots(object, out),
+        Ast::Index(object, index) => {
+            collect_roots(object, out);
+            collect_roots(index, out);
+        }
+        Ast::Call(callee, args) => {
+            collect_roots(callee, out);
+            args.iter().for_each(|a| collect_roots(a, out));
+        }
+        Ast::Array(items) => items.iter().for_each(|a| collect_roots(a, out)),
+        Ast::Unary(_, a) => collect_roots(a, out),
+        Ast::Binary(_, a, b) => {
+            collect_roots(a, out);
+            collect_roots(b, out);
+        }
+        Ast::Cond(a, b, c) => {
+            collect_roots(a, out);
+            collect_roots(b, out);
+            collect_roots(c, out);
+        }
+        Ast::Number(_) | Ast::String(_) | Ast::Bool(_) | Ast::Null | Ast::Undefined => {}
     }
 }
 

@@ -170,6 +170,12 @@ The window shows a sample scene from the shared document model:
   Ctrl+Alt+M hides and shows the bar. Help has the Qt Design Studio manual, a list of all
   keyboard shortcuts (including those inside a view) and About. On macOS the same menus
   go to the system menu bar.
+- **Issues and Output**: the Issues view lists the open file's problems: code that does
+  not parse, UI file rules it breaks, bindings that read names nothing defines, objects
+  the editor keeps as code, and images whose file is missing. Click one to select its item
+  or show its line in Code; the status bar counts errors and warnings and opens the view.
+  The Output view shows what the live preview prints (standard error in red) and every
+  message from the status bar.
 - **Preferences** (Edit › Preferences, Ctrl+,): a dark or light theme, the interface
   scale (90% to 150%), the snapping gaps from the parent's edges and between siblings, and
   whether the menu bar and the Welcome page show at startup. Changes apply at once and are
