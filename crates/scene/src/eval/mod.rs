@@ -354,6 +354,8 @@ pub struct Evaluator<'a> {
     arranged: RefCell<HashMap<ItemId, Rc<HashMap<ItemId, Placement>>>>,
     /// What is being computed right now, to cut binding loops.
     busy: RefCell<HashSet<(ItemId, &'static str, String)>>,
+    /// Heights of each window's or page's `menuBar`, `header` and `footer`.
+    bars: RefCell<HashMap<ItemId, [f64; 3]>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -381,6 +383,7 @@ impl<'a> Evaluator<'a> {
             geometry: RefCell::default(),
             arranged: RefCell::default(),
             busy: RefCell::default(),
+            bars: RefCell::default(),
         }
     }
 

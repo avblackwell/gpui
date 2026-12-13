@@ -347,7 +347,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
 - A file whose root is a `Window` or `ApplicationWindow` (a project's `App.qml`, or a
   hand-written app) opens with its content drawn on the window's `color`. An
-  `ApplicationWindow`'s `header`, `footer` and `menuBar` are kept as text and not drawn.
+  `ApplicationWindow`'s `menuBar` and `header`, and a `Page`'s `header`, are drawn across
+  the top and their `footer` across the bottom, with the content filling the space between.
+  The bars are written back as they were and are edited in the code view.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.

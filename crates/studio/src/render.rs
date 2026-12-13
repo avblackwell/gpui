@@ -376,6 +376,7 @@ impl SceneRenderer<'_> {
         } else {
             el.children(children)
         };
+        let el = el.children(self.bars(id, geometry.size));
         Some(match backdrop {
             Some(backdrop) => div()
                 .absolute()
@@ -771,6 +772,57 @@ impl SceneRenderer<'_> {
         let element = renderer.render_root();
         DEPTH.with(|d| d.set(d.get() - 1));
         element
+    }
+
+    /// A window's or page's `menuBar` and `header` along its top and `footer` along its
+    /// bottom, across its width. Like delegates, they are not selectable.
+    fn bars(&self, id: ItemId, size: Vec2) -> Vec<AnyElement> {
+        let eval = self.eval;
+        let is_window = eval
+            .document()
+            .item(id)
+            .is_some_and(|item| matches!(item.type_name.as_str(), "ApplicationWindow" | "Page"));
+        if !is_window {
+            return Vec::new();
+        }
+        let [menu, header, footer] = eval.bars(id);
+        [
+            ("menuBar", 0., menu),
+            ("header", menu, header),
+            ("footer", size.y - footer, footer),
+        ]
+        .into_iter()
+        .filter(|(_, _, height)| *height > 0.)
+        .filter_map(|(name, top, height)| {
+            let bar = eval.bar_document(id, name)?;
+            let root = bar.root();
+            let inner = Evaluator::with_measure(&bar, None, eval.measure())
+                .with_override(root, "x", scene::PropValue::Number(0.))
+                .with_override(root, "y", scene::PropValue::Number(0.))
+                .with_override(root, "width", scene::PropValue::Number(size.x))
+                .with_override(root, "height", scene::PropValue::Number(height));
+            let mut renderer = SceneRenderer {
+                eval: &inner,
+                base_dir: self.base_dir.clone(),
+                boxes: Vec::new(),
+                scale: self.scale,
+                hidden: HashSet::new(),
+                bare: HashSet::new(),
+                force_visible: Some(root),
+            };
+            let element = renderer.render_root()?;
+            Some(
+                div()
+                    .absolute()
+                    .left(self.f(0.))
+                    .top(self.f(top))
+                    .w(self.f(size.x))
+                    .h(self.f(height))
+                    .child(element)
+                    .into_any_element(),
+            )
+        })
+        .collect()
     }
 
     /// A view's delegate drawn once per model row, laid out the way the view arranges

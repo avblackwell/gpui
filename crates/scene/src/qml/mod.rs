@@ -160,6 +160,9 @@ pub(crate) struct ItemLayout {
     pub elements_read: Vec<ListElement>,
     /// A view's `delegate` object as source text, its first line at column 0.
     pub delegate: Option<String>,
+    /// An ApplicationWindow's or Page's `header`, `footer` and `menuBar` objects as source
+    /// text, by property name.
+    pub slots: Vec<(String, String)>,
     /// A view's inline `model: ListModel { ... }`, kept as text and shown on the canvas.
     pub inline_model: Option<Vec<ListElement>>,
 }
@@ -366,7 +369,30 @@ impl SceneDocument {
     /// A view's delegate as a document of its own, with this file's imports and types and
     /// its values from outside the file. `None` without a delegate or if it does not read.
     pub fn delegate_document(&self, id: ItemId) -> Option<SceneDocument> {
-        let source = self.delegate(id)?;
+        self.part_document(self.delegate(id)?)
+    }
+
+    /// An ApplicationWindow's or Page's `header`, `footer` or `menuBar` object, if it has
+    /// one, as QML source.
+    pub fn slot(&self, id: ItemId, name: &str) -> Option<&str> {
+        let layout = self.qml.items.get(&id)?;
+        layout
+            .slots
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, text)| text.as_str())
+    }
+
+    /// An ApplicationWindow's or Page's `header`, `footer` or `menuBar` object as a
+    /// document of its own, like [`Self::delegate_document`]. See
+    /// [`crate::Evaluator::bar_document`] for one that sees the file's named items.
+    pub fn slot_document(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
+        self.part_document(self.slot(id, name)?)
+    }
+
+    /// `source`, an object from inside this file, as a document of its own with this
+    /// file's imports, types, inline components and values from outside the file.
+    fn part_document(&self, source: &str) -> Option<SceneDocument> {
         let mut text = self
             .qml
             .header
