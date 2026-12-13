@@ -176,6 +176,16 @@ The window shows a sample scene from the shared document model:
   or show its line in Code; the status bar counts errors and warnings and opens the view.
   The Output view shows what the live preview prints (standard error in red) and every
   message from the status bar.
+- **QML debugger** (Debug menu, Debugger view): click a line number in Code (or press
+  F9) to set a breakpoint, then F5 runs the open file in the QML runtime with its
+  JavaScript debugger. When it stops, Code shows the line, and the view lists the call
+  stack (click a frame to see its variables), the local variables and the breakpoints;
+  type an expression to evaluate it in the selected frame. F5 continues, F10 steps over,
+  F11 steps into, Shift+F11 steps out and Shift+F5 stops. The runtime must be built with
+  QML debugging (Qt's `qml` tool is).
+- **Performance**: the Performance view's Record runs the live preview with Qt's frame
+  timing and shows frames a second, average and worst frame time, frames over the 60 fps
+  budget and a chart of recent frames split into polish, sync, render and swap.
 - **Interaction**: Mouse Area lists its buttons, cursor shape, press-and-hold interval
   and drag settings (target, axis, threshold); Focus Scope has Focus on Tab; Flickable
   has its content size and position, direction, bounds behavior and flick tuning. Setting

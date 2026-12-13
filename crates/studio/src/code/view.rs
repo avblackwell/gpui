@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 use std::time::Duration;
 
 use gpui::{
@@ -35,6 +36,7 @@ actions!(
         Rename,
         ConfirmRename,
         Reformat,
+        ToggleBreakpoint,
     ]
 );
 
@@ -46,6 +48,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f3", FindNext, view),
         KeyBinding::new("shift-f3", FindPrevious, view),
         KeyBinding::new("f2", Rename, view),
+        KeyBinding::new("f9", ToggleBreakpoint, view),
         KeyBinding::new(secondary!("shift-i"), Reformat, view),
         KeyBinding::new("escape", CloseBar, Some("CodeBar > TextField")),
         KeyBinding::new("enter", FindNext, Some("CodeFind > TextField")),
@@ -95,6 +98,7 @@ pub struct CodeView {
     refresh_task: Option<Task<()>>,
     preview: LivePreview,
     preview_on: bool,
+    debugger: Option<Entity<crate::debugger::Debugger>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -123,6 +127,7 @@ impl CodeView {
                 |this, _, event: &CodeEditorEvent, cx| match event {
                     CodeEditorEvent::Edited => this.edited(cx),
                     CodeEditorEvent::CursorMoved => this.select_item_at_cursor(cx),
+                    CodeEditorEvent::ToggleBreakpoint(line) => this.toggle_breakpoint(*line, cx),
                 },
             ),
             // Matches update as the query is typed.
@@ -155,6 +160,7 @@ impl CodeView {
             refresh_task: None,
             preview: LivePreview::default(),
             preview_on: false,
+            debugger: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -184,7 +190,62 @@ impl CodeView {
 
     // Design to code.
 
+    /// Uses `debugger` for breakpoints, and shows where it stops.
+    pub fn set_debugger(
+        &mut self,
+        debugger: Entity<crate::debugger::Debugger>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.observe(&debugger, |this, _, cx| this.sync_debugger(cx))
+            .detach();
+        self.debugger = Some(debugger);
+        self.sync_debugger(cx);
+    }
+
+    /// Sets or clears the breakpoint on `line` (from 0) of the open file.
+    pub fn toggle_breakpoint(&mut self, line: usize, cx: &mut Context<Self>) {
+        let Some(debugger) = self.debugger.clone() else {
+            return;
+        };
+        let path = self.document.read(cx).path().map(Path::to_path_buf);
+        debugger.update(cx, |d, cx| d.toggle_breakpoint(path.as_deref(), line, cx));
+    }
+
+    #[cfg(test)]
+    pub fn editor(&self) -> &Entity<CodeEditor> {
+        &self.editor
+    }
+
+    /// The line (from 0) the cursor is on.
+    pub fn cursor_line(&self, cx: &App) -> usize {
+        let editor = self.editor.read(cx);
+        editor.text()[..editor.cursor()].matches('\n').count()
+    }
+
+    fn sync_debugger(&mut self, cx: &mut Context<Self>) {
+        let Some(debugger) = &self.debugger else {
+            return;
+        };
+        let path = self.document.read(cx).path().map(Path::to_path_buf);
+        let (breakpoints, exec_line) = {
+            let debugger = debugger.read(cx);
+            (
+                debugger.breakpoints(path.as_deref()),
+                debugger.paused_line(path.as_deref()),
+            )
+        };
+        self.editor.update(cx, |editor, cx| {
+            if editor.breakpoints != breakpoints || editor.exec_line != exec_line {
+                editor.breakpoints = breakpoints;
+                editor.exec_line = exec_line;
+                cx.notify();
+            }
+        });
+    }
+
     fn document_changed(&mut self, cx: &mut Context<Self>) {
+        // Another file shows its own breakpoints.
+        self.sync_debugger(cx);
         if std::mem::take(&mut self.skip_change) {
             return;
         }
@@ -903,6 +964,10 @@ impl Render for CodeView {
             .on_action(cx.listener(Self::find_previous))
             .on_action(cx.listener(Self::close_bar))
             .on_action(cx.listener(Self::rename))
+            .on_action(cx.listener(|this, _: &ToggleBreakpoint, _, cx| {
+                let line = this.cursor_line(cx);
+                this.toggle_breakpoint(line, cx);
+            }))
             .on_action(cx.listener(Self::confirm_rename))
             .on_action(cx.listener(Self::reformat))
             .flex()

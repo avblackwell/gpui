@@ -8,6 +8,7 @@ mod code;
 mod color_picker;
 mod commands;
 mod component_commands;
+mod debugger;
 mod design_tokens;
 mod dock;
 mod document;
