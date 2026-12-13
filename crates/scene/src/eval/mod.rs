@@ -246,6 +246,8 @@ pub struct Evaluator<'a> {
     names: HashMap<&'a str, ItemId>,
     /// A timeline and frame whose animated values win over everything else.
     timeline: Option<(TimelineId, f64)>,
+    /// Values that win over the document's, such as a previewed root size.
+    overrides: HashMap<(ItemId, String), PropValue>,
     values: RefCell<HashMap<(ItemId, String), Value>>,
     /// Width (`true`) or height of each item before anchors and layouts.
     sizes: RefCell<HashMap<(ItemId, bool), f64>>,
@@ -275,6 +277,7 @@ impl<'a> Evaluator<'a> {
                 .map(|item| (item.name.as_str(), item.id))
                 .collect(),
             timeline: None,
+            overrides: HashMap::new(),
             values: RefCell::default(),
             sizes: RefCell::default(),
             geometry: RefCell::default(),
@@ -290,7 +293,17 @@ impl<'a> Evaluator<'a> {
         self
     }
 
+    /// Shows `value` for `prop` of `id` without changing the document, as the canvas does
+    /// to preview the root at another size.
+    pub fn with_override(mut self, id: ItemId, prop: &str, value: PropValue) -> Self {
+        self.overrides.insert((id, prop.to_string()), value);
+        self
+    }
+
     fn animated(&self, id: ItemId, prop: &str) -> Option<PropValue> {
+        if let Some(value) = self.overrides.get(&(id, prop.to_string())) {
+            return Some(value.clone());
+        }
         let (timeline, frame) = self.timeline?;
         self.doc.animated_value(timeline, frame, id, prop)
     }

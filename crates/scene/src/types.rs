@@ -94,6 +94,13 @@ impl TypeRegistry {
                     V::Number(0.),
                 ),
                 spec("Geometry - 2D", "z", "Z", K::Number, V::Number(0.)),
+                spec(
+                    "Geometry - 2D",
+                    "rotation",
+                    "Rotation",
+                    K::Number,
+                    V::Number(0.),
+                ),
                 spec("Visibility", "visible", "Visible", K::Bool, V::Bool(true)),
                 spec("Visibility", "opacity", "Opacity", K::Number, V::Number(1.)),
                 spec("Visibility", "clip", "Clip", K::Bool, V::Bool(false)),

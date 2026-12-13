@@ -373,3 +373,38 @@ Rectangle {
     let eval = Evaluator::new(&doc, Some(tall));
     assert_eq!(eval.geometry(id(&doc, "box")), rect(0., 0., 80., 90.));
 }
+
+#[test]
+fn overrides_preview_the_root_at_another_size() {
+    let doc = load(
+        r##"
+import QtQuick
+
+Rectangle {
+    id: root
+    width: 640
+    height: 480
+    Rectangle {
+        id: panel
+        anchors.right: parent.right
+        width: parent.width / 4
+        height: 10
+    }
+}
+"##,
+    );
+    let root = id(&doc, "root");
+    let panel = id(&doc, "panel");
+    let eval = Evaluator::new(&doc, None);
+    assert_eq!(eval.geometry(panel), rect(480., 0., 160., 10.));
+    let eval = Evaluator::new(&doc, None)
+        .with_override(root, "width", scene::PropValue::Number(320.))
+        .with_override(root, "height", scene::PropValue::Number(200.));
+    assert_eq!(eval.geometry(root).size, Vec2 { x: 320., y: 200. });
+    assert_eq!(eval.geometry(panel), rect(240., 0., 80., 10.));
+    // The document itself is unchanged.
+    assert_eq!(
+        doc.item(root).unwrap().props.get("width"),
+        Some(&scene::PropValue::Number(640.))
+    );
+}

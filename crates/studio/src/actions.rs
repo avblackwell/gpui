@@ -54,4 +54,5 @@ pub fn bind_keys(cx: &mut App) {
     crate::text_field::bind_keys(cx);
     crate::panels::timeline::bind_keys(cx);
     crate::panels::curves::bind_keys(cx);
+    crate::panels::canvas::bind_keys(cx);
 }

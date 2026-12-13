@@ -141,7 +141,9 @@ pub fn add_asset_item(
     };
     document.update(cx, |doc, cx| {
         let scene = doc.scene();
-        let parent = parent.filter(|id| scene.contains(*id)).unwrap_or(scene.root());
+        let parent = parent
+            .filter(|id| scene.contains(*id))
+            .unwrap_or(scene.root());
         let index = scene.item(parent).map_or(0, |item| item.children.len());
         let stem = asset
             .file_name()

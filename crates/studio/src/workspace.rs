@@ -20,8 +20,9 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    assets::AssetsView, canvas::Canvas, curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
-    states::StatesView, timeline::Timeline, transitions::TransitionsView,
+    assets::AssetsView, canvas::Canvas, curves::CurvesView, navigator::Navigator,
+    properties::Properties, small_button, states::StatesView, timeline::Timeline,
+    transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
