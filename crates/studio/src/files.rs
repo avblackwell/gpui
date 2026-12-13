@@ -262,7 +262,8 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     let target = path.clone();
     let load = cx.background_spawn(async move {
         let text = std::fs::read_to_string(&target).map_err(|err| err.to_string())?;
-        SceneDocument::from_qml(&text).map_err(|err| err.to_string())
+        SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(file_types(&target)))
+            .map_err(|err| err.to_string())
     });
     cx.spawn(async move |cx| match load.await {
         Ok(loaded) => document.update(cx, |doc, cx| {
@@ -277,6 +278,19 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
             doc.report_error(format!("Could not open {}: {err}", path.display()), cx)
         }),
     })
+}
+
+/// The types a file at `path` can use: the built-in ones and the components in its folder.
+pub fn file_types(path: &Path) -> scene::TypeRegistry {
+    let builtin = scene::TypeRegistry::builtin();
+    match path.parent() {
+        Some(dir) => scene::components::project_types(
+            dir,
+            &builtin,
+            path.file_stem().and_then(|s| s.to_str()),
+        ),
+        None => builtin,
+    }
 }
 
 /// Starts a new, untitled file next to the files already open.

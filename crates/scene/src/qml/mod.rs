@@ -340,6 +340,12 @@ impl SceneDocument {
         write::write(self)
     }
 
+    /// Item `id` and its children as the text of a QML file of their own, with this
+    /// file's imports.
+    pub fn item_qml(&self, id: ItemId) -> String {
+        write::write_item(self, id)
+    }
+
     /// Whether the default state can be changed. Not when the file sets the root's
     /// `state` to something the editor keeps as text, such as a binding.
     pub fn default_state_editable(&self) -> bool {

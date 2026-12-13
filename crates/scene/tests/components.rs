@@ -1,0 +1,257 @@
+//! Project components: creating one from an item writes the item into a file of its own and
+//! leaves an instance with its id and placement; the folder's components are read as types
+//! whose defaults are the component's values; extraction that would break a reference is
+//! refused.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use scene::components::{
+    component_type, extract, file_of, is_component, project_types, suggest_name,
+};
+use scene::{PropValue, SceneDocument, State, TypeRegistry};
+
+const FILE: &str = r##"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    Rectangle {
+        id: header
+        x: 20
+        y: 30
+        width: 200
+        height: 40
+        color: "#2d9cdb"
+
+        Text {
+            id: title
+            text: "Hello"
+            color: header.color
+        }
+    }
+
+    Text {
+        id: footer
+        y: 260
+        text: "Footer"
+    }
+}
+"##;
+
+/// A folder of its own under the system's temporary folder, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("scene-components-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn creating_a_component_moves_the_item_into_its_own_file() {
+    let mut doc = SceneDocument::from_qml(FILE).unwrap().document;
+    let original = doc.clone();
+    let header = doc.find_by_name("header").unwrap().id;
+    let name = suggest_name(doc.item(header).unwrap(), doc.types(), None);
+    assert_eq!(name, "Header");
+
+    let made = extract(&doc, header, &name).unwrap();
+    // The file holds the item and its children, but not where the instance goes.
+    assert!(made.text.starts_with("import QtQuick\n"), "{}", made.text);
+    assert!(
+        made.text.contains("Rectangle {\n    id: header\n"),
+        "{}",
+        made.text
+    );
+    assert!(made.text.contains("text: \"Hello\""));
+    assert!(!made.text.contains("x: 20"));
+    assert!(!made.text.contains("y: 30"));
+    assert!(made.text.contains("width: 200"));
+    // The type takes the component's values as defaults.
+    assert!(is_component(&made.info));
+    assert_eq!(
+        made.info.prop("width").unwrap().default,
+        PropValue::Number(200.)
+    );
+    assert_eq!(made.info.prop("x").unwrap().default, PropValue::Number(0.));
+
+    doc.add_types([made.info.clone()]);
+    let undo = doc.apply_all(made.ops.clone()).unwrap();
+    let instance = doc.item(made.instance).unwrap();
+    assert_eq!(&*instance.type_name, "Header");
+    assert_eq!(instance.name, "header");
+    assert_eq!(instance.props.get("x"), Some(&PropValue::Number(20.)));
+    assert_eq!(instance.props.get("y"), Some(&PropValue::Number(30.)));
+    assert!(!instance.props.contains_key("width"));
+    assert!(instance.children.is_empty());
+    assert!(doc.find_by_name("title").is_none());
+    // It stays where the item was, before the footer.
+    let root = doc.item(doc.root()).unwrap();
+    assert_eq!(root.children[0], made.instance);
+    let text = doc.to_qml();
+    assert!(
+        text.contains("    Header {\n        id: header\n        x: 20\n        y: 30\n    }"),
+        "{text}"
+    );
+    assert!(!text.contains("import \"\""));
+
+    // Undo brings the item back.
+    doc.apply_all(undo.inverses.into_iter().rev()).unwrap();
+    assert_eq!(doc, original);
+}
+
+#[test]
+fn the_folder_components_are_types_of_its_files() {
+    let dir = TempDir::new("folder");
+    let doc = SceneDocument::from_qml(FILE).unwrap().document;
+    let header = doc.find_by_name("header").unwrap().id;
+    let made = extract(&doc, header, "Header").unwrap();
+    std::fs::write(file_of(&dir.0, "Header"), &made.text).unwrap();
+    // A component that uses another one is read once that one is known.
+    std::fs::write(
+        dir.0.join("Banner.qml"),
+        "import QtQuick\n\nHeader {\n    height: 80\n}\n",
+    )
+    .unwrap();
+    // Files whose name is not a type are not components.
+    std::fs::write(dir.0.join("main.qml"), "import QtQuick\n\nItem {}\n").unwrap();
+
+    let types = project_types(&dir.0, &TypeRegistry::builtin(), Some("Screen01"));
+    let header_type = types.get("Header").expect("Header is a type");
+    assert_eq!(
+        header_type.prop("width").unwrap().default,
+        PropValue::Number(200.)
+    );
+    assert_eq!(
+        header_type.prop("color").unwrap().default,
+        PropValue::Color(scene::Rgba::from_hex("#2d9cdb").unwrap())
+    );
+    let banner = types.get("Banner").expect("Banner is a type");
+    assert_eq!(
+        banner.prop("height").unwrap().default,
+        PropValue::Number(80.)
+    );
+    assert_eq!(
+        banner.prop("width").unwrap().default,
+        PropValue::Number(200.)
+    );
+    assert!(types.get("main").is_none());
+    // A file does not see itself as a component.
+    let own = project_types(&dir.0, &TypeRegistry::builtin(), Some("Header"));
+    assert!(own.get("Header").is_none());
+
+    // A file using the component reads it as an item, not as kept text.
+    let user = "import QtQuick\n\nItem {\n    Header {\n        id: top\n        x: 5\n    }\n}\n";
+    let loaded = SceneDocument::from_qml_with_types(user, Arc::new(types)).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let top = loaded.document.find_by_name("top").unwrap();
+    assert_eq!(&*top.type_name, "Header");
+    assert_eq!(loaded.document.to_qml(), user);
+    // And a new name avoids the file already there.
+    let footer = doc.find_by_name("footer").unwrap();
+    let mut renamed = footer.clone();
+    renamed.name = "header".into();
+    assert_eq!(suggest_name(&renamed, doc.types(), Some(&dir.0)), "Header1");
+}
+
+#[test]
+fn component_type_follows_the_root_type() {
+    let file =
+        SceneDocument::from_qml("import QtQuick\n\nText {\n    text: \"Hi\"\n    x: 50\n}\n")
+            .unwrap()
+            .document;
+    let info = component_type("Label2", &file);
+    assert_eq!(info.name, "Label2");
+    assert!(!info.container);
+    assert_eq!(
+        info.prop("text").unwrap().default,
+        PropValue::String("Hi".into())
+    );
+    // Placement is up to each instance.
+    assert_eq!(info.prop("x").unwrap().default, PropValue::Number(0.));
+}
+
+#[test]
+fn extraction_that_would_break_a_reference_is_refused() {
+    let doc = SceneDocument::from_qml(FILE).unwrap().document;
+    let root = doc.root();
+    let header = doc.find_by_name("header").unwrap().id;
+    let title = doc.find_by_name("title").unwrap().id;
+    let footer = doc.find_by_name("footer").unwrap().id;
+
+    assert!(extract(&doc, root, "Screen").is_err());
+    assert!(extract(&doc, header, "header")
+        .unwrap_err()
+        .contains("capital"));
+    assert!(extract(&doc, header, "Rectangle")
+        .unwrap_err()
+        .contains("already"));
+
+    // A state that changes an item inside.
+    let mut with_state = doc.clone();
+    let mut state = State::new("open");
+    state
+        .overrides
+        .insert((title, "text".into()), PropValue::String("Open".into()));
+    with_state
+        .apply(scene::Op::AddState { state, index: 0 })
+        .unwrap();
+    assert!(extract(&with_state, header, "Header")
+        .unwrap_err()
+        .contains("open"));
+
+    // A binding outside that reads an item inside.
+    let mut reads_in = doc.clone();
+    reads_in
+        .apply(scene::Op::SetProp {
+            id: footer,
+            state: None,
+            prop: "text".into(),
+            value: Some(PropValue::Binding(scene::Expr::new("title.text"))),
+        })
+        .unwrap();
+    assert!(extract(&reads_in, header, "Header")
+        .unwrap_err()
+        .contains("title"));
+
+    // An item inside that reads something outside cannot stand alone.
+    let mut reads_out = doc.clone();
+    reads_out
+        .apply(scene::Op::SetProp {
+            id: title,
+            state: None,
+            prop: "text".into(),
+            value: Some(PropValue::Binding(scene::Expr::new("footer.text"))),
+        })
+        .unwrap();
+    assert!(extract(&reads_out, header, "Header")
+        .unwrap_err()
+        .contains("footer"));
+}
+
+#[test]
+fn an_instance_is_as_big_as_its_component() {
+    let doc = SceneDocument::from_qml(FILE).unwrap().document;
+    let header = doc.find_by_name("header").unwrap().id;
+    let made = extract(&doc, header, "Header").unwrap();
+    let mut doc = doc;
+    doc.add_types([made.info]);
+    doc.apply_all(made.ops).unwrap();
+    let eval = scene::Evaluator::new(&doc, None);
+    let rect = eval.geometry(made.instance);
+    assert_eq!((rect.origin.x, rect.origin.y), (20., 30.));
+    assert_eq!((rect.size.x, rect.size.y), (200., 40.));
+}

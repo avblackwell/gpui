@@ -97,6 +97,10 @@ pub struct Document {
     /// Outlines drawn around items on the canvas, such as translation test results. Editor
     /// state for the current file; cleared when another file is shown.
     marks: std::collections::HashMap<ItemId, scene::Rgba>,
+    /// Go into Component steps, oldest first: the file each component was entered from,
+    /// and the component's file. The canvas offers the way back while the last one is
+    /// shown.
+    trail: Vec<(PathBuf, PathBuf)>,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -148,6 +152,7 @@ impl Document {
             globals: Default::default(),
             models: Default::default(),
             marks: Default::default(),
+            trail: Vec::new(),
         }
         .with_first_timeline()
     }
@@ -427,9 +432,61 @@ impl Document {
     /// `path`. Edits made while it was being written leave the document dirty.
     pub fn mark_saved(&mut self, path: PathBuf, position: Position, cx: &mut Context<Self>) {
         self.history.mark_saved_at(position);
+        // A saved component's instances in the other open files take its new values.
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+        if let (Some(name), Some(dir)) = (name, path.parent()) {
+            if scene::components::is_component_name(&name) {
+                let info = scene::components::component_type(&name, &self.scene);
+                self.path = Some(path.clone());
+                self.register_component(info, dir, cx);
+            }
+        }
         self.path = Some(path);
         self.last_error = None;
         cx.notify();
+    }
+
+    /// Makes component `info`, whose file is in `dir`, usable in every open file of that
+    /// folder except its own.
+    pub fn register_component(
+        &mut self,
+        info: scene::TypeInfo,
+        dir: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let own = scene::components::file_of(dir, info.name);
+        let fits = |path: Option<&Path>| {
+            path.is_some_and(|p| p.parent() == Some(dir) && p != own.as_path())
+        };
+        if fits(self.path.as_deref()) {
+            self.scene.add_types([info.clone()]);
+        }
+        for parked in self.open.iter_mut().flatten() {
+            if fits(parked.path.as_deref()) {
+                parked.scene.add_types([info.clone()]);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Remembers that the component file `to` was entered from `from`, for the way back.
+    pub fn push_trail(&mut self, from: PathBuf, to: PathBuf) {
+        self.trail.retain(|(_, entered)| *entered != to);
+        self.trail.push((from, to));
+    }
+
+    /// The file the shown component was entered from, while it is the last one entered.
+    pub fn back_target(&self) -> Option<&Path> {
+        let (from, to) = self.trail.last()?;
+        (self.path.as_deref() == Some(to.as_path())).then_some(from.as_path())
+    }
+
+    /// Forgets the last Go into Component step, once it has been walked back.
+    pub fn pop_trail(&mut self) {
+        self.trail.pop();
     }
 
     pub fn scene(&self) -> &SceneDocument {

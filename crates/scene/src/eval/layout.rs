@@ -185,6 +185,17 @@ impl Evaluator<'_> {
             }
             "TextField" => Vec2 { x: 200., y: 40. },
             _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
+            // A component instance is as big as its component's root.
+            _ if self
+                .doc
+                .type_info(id)
+                .is_some_and(crate::components::is_component) =>
+            {
+                Vec2 {
+                    x: declared_or_default("width"),
+                    y: declared_or_default("height"),
+                }
+            }
             _ => Vec2 {
                 x: declared_or_default("implicitWidth"),
                 y: declared_or_default("implicitHeight"),

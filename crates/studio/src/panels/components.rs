@@ -55,6 +55,8 @@ impl Components {
             field.set_placeholder("Search");
             field
         });
+        // Created components join the library.
+        cx.observe(&document, |_, _, cx| cx.notify()).detach();
         Self {
             document,
             search,
@@ -68,19 +70,28 @@ impl Components {
     }
 
     /// The groups to show and their components, for the current search.
-    pub fn visible(&self, cx: &gpui::App) -> Vec<(&'static str, Vec<&'static Component>)> {
-        let matches = catalog::search(self.search.read(cx).text());
+    /// The project's own components come last, under "My Components".
+    pub fn visible(&self, cx: &gpui::App) -> Vec<(&'static str, Vec<Component>)> {
+        let query = self.search.read(cx).text();
+        let matches = catalog::search(query);
+        let scene = self.document.read(cx).scene();
+        let mine: Vec<Component> = scene::components::components(scene.types())
+            .into_iter()
+            .filter_map(|info| catalog::project_component(scene, info.name))
+            .filter(|c| c.matches(query))
+            .collect();
         GROUPS
             .iter()
             .map(|group| {
-                let items = matches.iter().copied().filter(|c| c.group == *group);
-                (*group, items.collect::<Vec<_>>())
+                let items = matches.iter().filter(|c| c.group == *group);
+                (*group, items.map(|c| (*c).clone()).collect::<Vec<_>>())
             })
+            .chain([(scene::components::GROUP, mine)])
             .filter(|(_, items)| !items.is_empty())
             .collect()
     }
 
-    fn tile(&self, component: &'static Component, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tile(&self, component: &Component, cx: &mut Context<Self>) -> impl IntoElement {
         let type_name = component.type_name;
         div()
             .id(SharedString::from(format!("component-{type_name}")))
@@ -220,7 +231,7 @@ impl Render for Components {
             list = list.child(header);
             if open {
                 let tiles: Vec<_> = components
-                    .into_iter()
+                    .iter()
                     .map(|component| self.tile(component, cx).into_any_element())
                     .collect();
                 list = list.child(div().flex().flex_wrap().px_1().children(tiles));
