@@ -65,7 +65,7 @@ impl Component {
     ) -> (ItemId, Vec<Op>) {
         let mut ops = Vec::new();
         if let Some(info) = doc.types().get(self.type_name) {
-            if !doc.has_import(info.module) {
+            if !info.module.is_empty() && !doc.has_import(info.module) {
                 ops.push(Op::AddImport {
                     module: info.module.to_string(),
                 });
@@ -189,6 +189,18 @@ pub fn drop_target(doc: &SceneDocument, target: ItemId) -> Option<(ItemId, usize
 pub fn components() -> &'static [Component] {
     static CATALOG: OnceLock<Vec<Component>> = OnceLock::new();
     CATALOG.get_or_init(build)
+}
+
+/// The library entry for one of `doc`'s project components, listed under "My
+/// Components". Instances start with the component's own values.
+pub fn project_component(doc: &SceneDocument, type_name: &str) -> Option<Component> {
+    let info = doc.types().get(type_name)?;
+    crate::components::is_component(info).then(|| Component {
+        type_name: info.name,
+        label: info.name,
+        group: crate::components::GROUP,
+        initial: Vec::new(),
+    })
 }
 
 /// Looks a component up by type name.

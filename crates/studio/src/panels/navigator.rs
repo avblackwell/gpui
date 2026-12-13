@@ -335,6 +335,7 @@ impl Navigator {
             .and_then(|id| doc.scene().item(id))
             .map(|i| i.editor)
             .unwrap_or_default();
+        let is_instance = crate::component_commands::component_file(&self.document, cx).is_some();
         let row = |id: &'static str, label: String, enabled: bool| {
             div()
                 .id(id)
@@ -391,6 +392,23 @@ impl Navigator {
                         close(this, cx);
                     },
                 )),
+            )
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(
+                row("nav-create-component", "Create Component".into(), has).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        crate::component_commands::create_component(&this.document, cx);
+                        close(this, cx);
+                    },
+                )),
+            )
+            .child(
+                row("nav-go-into", "Go into Component  F2".into(), is_instance).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        crate::component_commands::go_into_component(&this.document, cx).detach();
+                        close(this, cx);
+                    }),
+                ),
             )
             .child(div().my_1().h(px(1.)).bg(theme::border()))
             .child(

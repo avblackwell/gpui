@@ -47,8 +47,10 @@ pub fn insert_component(
     position: Point<f64>,
     cx: &mut App,
 ) -> Option<ItemId> {
-    let component = catalog::component(type_name)?;
     document.update(cx, |doc, cx| {
+        let component = catalog::component(type_name)
+            .cloned()
+            .or_else(|| catalog::project_component(doc.scene(), type_name))?;
         let (id, ops) = component.insert_ops(doc.scene(), parent, index, position.x, position.y);
         doc.transact(
             format!("Add {}", component.label),

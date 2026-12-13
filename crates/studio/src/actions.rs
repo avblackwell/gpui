@@ -58,6 +58,12 @@ actions!(
         OpenPreferences,
         /// Open the documentation for the property, type or item in focus.
         ContextHelp,
+        /// Move the selected item into a component file of its own.
+        CreateComponent,
+        /// Open the selected instance's component file.
+        GoIntoComponent,
+        /// Return from a component to the file it was entered from.
+        GoBackFromComponent,
     ]
 );
 
@@ -92,6 +98,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("alt-m"), ToggleMenuBar, None),
         KeyBinding::new(secondary!(","), OpenPreferences, None),
         KeyBinding::new("f1", ContextHelp, None),
+        KeyBinding::new("f2", GoIntoComponent, Some("Navigator")),
+        KeyBinding::new("f2", GoIntoComponent, Some("Canvas")),
         KeyBinding::new("alt-p", TogglePreview, None),
         KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
         KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),

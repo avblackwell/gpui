@@ -812,8 +812,29 @@ impl Canvas {
                     .child("×")
                     .child(div().w(px(44.)).child(h))
             });
+        // After Go into Component: the file it was entered from, to go back to.
+        let back = self.document.read(cx).back_target().map(|from| {
+            let name = from
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            div()
+                .id("canvas-component-back")
+                .debug_selector(|| "canvas-component-back".into())
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .text_color(theme::accent())
+                .cursor_pointer()
+                .hover(|b| b.bg(theme::header_bg()))
+                .child(format!("‹ {name}"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    crate::component_commands::go_back(&this.document, cx).detach();
+                }))
+        });
         panel_header("")
             .gap_2()
+            .children(back)
             .child(
                 div()
                     .flex_1()

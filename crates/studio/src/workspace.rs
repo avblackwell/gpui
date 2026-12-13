@@ -115,6 +115,8 @@ const VIEW_SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Code", "Find and replace", "ctrl-h"),
     ("Code", "Find next", "f3"),
     ("Code", "Find previous", "shift-f3"),
+    ("2D", "Go into component", "f2"),
+    ("Navigator", "Go into component", "f2"),
     ("Code", "Rename", "f2"),
     ("Code", "Reformat", "ctrl-shift-i"),
     ("Code", "Toggle comment", "ctrl-/"),
@@ -890,6 +892,21 @@ impl Render for Workspace {
                         )
                     });
                     cx.open_url(&url);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::CreateComponent, _, cx| {
+                    crate::component_commands::create_component(&this.document, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::GoIntoComponent, _, cx| {
+                    crate::component_commands::go_into_component(&this.document, cx).detach();
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::GoBackFromComponent, _, cx| {
+                    crate::component_commands::go_back(&this.document, cx).detach();
                 }),
             )
             .on_action(cx.listener(|_, _: &crate::actions::OpenManual, _, cx| {

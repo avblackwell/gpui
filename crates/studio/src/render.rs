@@ -221,11 +221,16 @@ impl SceneRenderer<'_> {
             x: scene_rect.origin.x + offset.x,
             y: scene_rect.origin.y + offset.y,
         };
-        let mut children: Vec<AnyElement> = eval
-            .paint_order(id)
+        // A project component's instance shows the component, under its own children.
+        let mut children: Vec<AnyElement> = self
+            .component_instance(id, geometry.size)
             .into_iter()
-            .filter_map(|child| self.render_item(child, content_origin, child_clip))
             .collect();
+        children.extend(
+            eval.paint_order(id)
+                .into_iter()
+                .filter_map(|child| self.render_item(child, content_origin, child_clip)),
+        );
         children.extend(self.delegates(id, geometry.size));
         children.extend(self.effect_source(id, geometry.size));
         if offset.x != 0. || offset.y != 0. {
@@ -322,6 +327,57 @@ impl SceneRenderer<'_> {
             out = out.child(layer().bg(tint.opacity(brightness.abs() * 0.6)));
         }
         Some(out.into_any_element())
+    }
+
+    /// What an instance of a project component looks like: the component file drawn at
+    /// the instance's size, with the values the instance sets. Its items are not
+    /// selectable: only the instance's box is recorded.
+    fn component_instance(&self, id: ItemId, size: Vec2) -> Option<AnyElement> {
+        use std::cell::Cell;
+        thread_local! {
+            static DEPTH: Cell<usize> = const { Cell::new(0) };
+        }
+        let eval = self.eval;
+        let doc = eval.document();
+        let item = doc.item(id)?;
+        let info = doc.types().get(&item.type_name)?;
+        if !scene::components::is_component(info) {
+            return None;
+        }
+        // A component that holds itself, directly or not, stops somewhere.
+        if DEPTH.with(Cell::get) >= 8 {
+            return None;
+        }
+        let file = component_document(self.base_dir.as_deref()?, info.name)?;
+        let root = file.root();
+        let mut inner = Evaluator::with_measure(&file, None, eval.measure())
+            .with_override(root, "x", scene::PropValue::Number(0.))
+            .with_override(root, "y", scene::PropValue::Number(0.))
+            .with_override(root, "width", scene::PropValue::Number(size.x))
+            .with_override(root, "height", scene::PropValue::Number(size.y));
+        for spec in &info.props {
+            if matches!(spec.name, "x" | "y" | "z" | "width" | "height")
+                || !eval.is_declared(id, spec.name)
+            {
+                continue;
+            }
+            if let Some(value) = to_prop(spec.kind, eval.value(id, spec.name)) {
+                inner = inner.with_override(root, spec.name, value);
+            }
+        }
+        let mut renderer = SceneRenderer {
+            eval: &inner,
+            base_dir: self.base_dir.clone(),
+            boxes: Vec::new(),
+            scale: self.scale,
+            hidden: HashSet::new(),
+            bare: HashSet::new(),
+            force_visible: Some(root),
+        };
+        DEPTH.with(|d| d.set(d.get() + 1));
+        let element = renderer.render_root();
+        DEPTH.with(|d| d.set(d.get() - 1));
+        element
     }
 
     /// A view's delegate drawn once per model row, laid out the way the view arranges
@@ -601,6 +657,57 @@ impl SceneRenderer<'_> {
             None => base.child(placeholder()),
         }
     }
+}
+
+/// The value an instance passes to its component's root, in the kind the property holds.
+fn to_prop(kind: scene::PropKind, value: scene::Value) -> Option<scene::PropValue> {
+    use scene::{PropKind as K, PropValue as P, Value as V};
+    Some(match (kind, value) {
+        (K::Number, V::Number(n)) => P::Number(n),
+        (K::Int, V::Number(n)) => P::Int(n as i64),
+        (K::Bool, V::Bool(b)) => P::Bool(b),
+        (K::String, value) if !value.is_undefined() => P::String(value.to_text()),
+        (K::Url, value) if !value.is_undefined() => P::Url(value.to_text()),
+        (K::Color, value) => P::Color(value.to_color()?),
+        (K::Enum(_), V::Enum(name)) => P::Enum(name),
+        _ => return None,
+    })
+}
+
+/// Component `name` from `dir`, read again when its file changes.
+fn component_document(dir: &Path, name: &str) -> Option<scene::SceneDocument> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    type Cached = (Option<std::time::SystemTime>, Option<scene::SceneDocument>);
+    thread_local! {
+        static CACHE: RefCell<HashMap<PathBuf, Cached>> = RefCell::new(HashMap::new());
+    }
+    let path = scene::components::file_of(dir, name);
+    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    if let Some(found) = CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&path)
+            .filter(|(at, _)| *at == modified)
+            .map(|(_, doc)| doc.clone())
+    }) {
+        return found;
+    }
+    let read = std::fs::read_to_string(&path).ok().and_then(|text| {
+        let types =
+            scene::components::project_types(dir, &scene::TypeRegistry::builtin(), Some(name));
+        scene::SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(types))
+            .ok()
+            .map(|loaded| loaded.document)
+    });
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        cache.insert(path, (modified, read.clone()));
+    });
+    read
 }
 
 /// A view's delegate as a document, read once per delegate text and file header.
