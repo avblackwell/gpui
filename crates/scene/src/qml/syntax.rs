@@ -347,6 +347,14 @@ impl<'a> Parser<'a> {
                         let value = self.parse_value()?;
                         MemberKind::Property { name, value }
                     }
+                    // `MouseArea` with its `{` on the next line.
+                    _ if {
+                        self.pos = start;
+                        self.at_object_start()
+                    } =>
+                    {
+                        MemberKind::Object(self.parse_object()?)
+                    }
                     _ => {
                         // `Behavior on x { }` and other forms the editor only keeps.
                         self.pos = start;

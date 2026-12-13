@@ -97,6 +97,8 @@ pub(crate) fn with_qualified_types(types: Arc<TypeRegistry>, header: &str) -> Ar
     for (module, qualifier) in aliases {
         let provider = match module {
             "QtQuick.Templates" => "QtQuick.Controls",
+            // A style's module, such as `QtQuick.Controls.Fusion`, has the same controls.
+            style if style.starts_with("QtQuick.Controls.") => "QtQuick.Controls",
             other => other,
         };
         for info in types.iter().filter(|info| info.module == provider) {
@@ -157,6 +159,13 @@ fn with_inline_components(
                 Ok(loaded) => {
                     out.register(crate::components::component_type(name, &loaded.document));
                     read.push((name.clone(), body.clone()));
+                    false
+                }
+                // `component Theme: QtObject { ... }` draws nothing where it is used.
+                Err(LoadError::UnsupportedRoot(root))
+                    if crate::diagnostics::is_non_visual(&root) || shared.is_non_visual(&root) =>
+                {
+                    out.mark_non_visual(name);
                     false
                 }
                 Err(_) => true,

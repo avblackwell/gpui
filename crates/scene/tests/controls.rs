@@ -205,3 +205,24 @@ fn popup_roots_open_and_inner_popups_stay_as_text() {
     assert!(doc.find_by_name("inside").is_none());
     assert_eq!(doc.to_qml(), text);
 }
+
+/// An object whose `{` is on the next line is read as an object; a style module's
+/// controls (`Fusion.TextField`) are known; a Menu lists its MenuItems one under another;
+/// and an inline component based on a `QtObject` draws nothing without a warning.
+#[test]
+fn next_line_braces_style_controls_and_menu_items() {
+    let text = "import QtQuick\nimport QtQuick.Controls.Fusion as Fusion\n\nItem {\n    width: 200\n    height: 100\n    component Theme: QtObject {\n        property color text: \"black\"\n    }\n    Theme {\n        id: theme\n    }\n    MouseArea\n    {\n        id: area\n        anchors.fill: parent\n    }\n    Fusion.TextField {\n        id: field\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert!(doc.find_by_name("area").is_some());
+    assert!(doc.find_by_name("field").is_some());
+    assert_eq!(scene::diagnostics::check(&doc), vec![]);
+    assert_eq!(doc.to_qml(), text);
+
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nMenu {\n    width: 160\n    MenuItem {\n        id: open\n        text: \"Open\"\n    }\n    MenuItem {\n        id: save\n        text: \"Save\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let eval = Evaluator::new(&doc, None);
+    let open = eval.geometry(doc.find_by_name("open").unwrap().id);
+    let save = eval.geometry(doc.find_by_name("save").unwrap().id);
+    assert_eq!(open.size.y, 40.);
+    assert!(save.origin.y >= open.origin.y + 40.);
+}

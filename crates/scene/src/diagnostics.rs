@@ -30,7 +30,7 @@ pub fn check(doc: &SceneDocument) -> Vec<Diagnostic> {
         };
         for type_name in doc.kept_objects(id) {
             let unqualified = type_name.rsplit('.').next().unwrap_or(&type_name);
-            if !NON_VISUAL.contains(&unqualified) {
+            if !is_non_visual(unqualified) && !doc.types().is_non_visual(unqualified) {
                 out.push(Diagnostic {
                     severity: Severity::Warning,
                     item: Some(id),
@@ -77,6 +77,11 @@ pub fn check(doc: &SceneDocument) -> Vec<Diagnostic> {
     }
     out.sort_by_key(|d| d.severity);
     out
+}
+
+/// Whether `type_name` is a QML type that draws nothing.
+pub(crate) fn is_non_visual(type_name: &str) -> bool {
+    NON_VISUAL.contains(&type_name)
 }
 
 /// QML types the editor keeps as code that draw nothing, so leaving them off the 2D
@@ -132,6 +137,23 @@ const NON_VISUAL: &[&str] = &[
     "XmlListModel",
     "PositionSource",
     "Synchronizer",
+    "MediaDevices",
+    "CameraPermission",
+    "LocationPermission",
+    "MicrophonePermission",
+    // A DropArea only takes drops, and a chart's axes and series are read by the chart.
+    "DropArea",
+    "ValueAxis",
+    "BarCategoryAxis",
+    "DateTimeAxis",
+    "BarSeries",
+    "BarSet",
+    "LineSeries",
+    "SplineSeries",
+    "ScatterSeries",
+    "AreaSeries",
+    "PieSeries",
+    "PieSlice",
 ];
 
 /// Whether `name` is a signal handler such as `onClicked`, whose body is not a binding.

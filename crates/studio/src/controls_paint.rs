@@ -321,6 +321,7 @@ pub fn is_control(type_name: &str) -> bool {
             | "RadioButton"
             | "Switch"
             | "ItemDelegate"
+            | "MenuItem"
             | "CheckDelegate"
             | "RadioDelegate"
             | "SwitchDelegate"
@@ -740,7 +741,8 @@ pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<V
                     .into_any_element(),
             );
         }
-        "ItemDelegate" | "SwipeDelegate" | "CheckDelegate" | "RadioDelegate" | "SwitchDelegate" => {
+        "ItemDelegate" | "MenuItem" | "SwipeDelegate" | "CheckDelegate" | "RadioDelegate"
+        | "SwitchDelegate" => {
             let on = flag("checked");
             let indicator = match type_name.as_str() {
                 "CheckDelegate" | "RadioDelegate" => p.box_size,
