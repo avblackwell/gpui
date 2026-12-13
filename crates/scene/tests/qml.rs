@@ -369,7 +369,8 @@ fn removed_and_new_content() {
 
 #[test]
 fn other_formatting_is_normalized_once() {
-    // An object on one line stays on it while unchanged; the rest takes the editor's style.
+    // Members written together and an object on one line stay as written while
+    // unchanged; the root's opening line takes the editor's style.
     let text = "import QtQuick\nRectangle { id: r; width: 10\n  Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n";
     let doc = load(text);
     let label = doc.find_by_name("text1").unwrap();
@@ -378,7 +379,7 @@ fn other_formatting_is_normalized_once() {
     let saved = doc.to_qml();
     assert_eq!(
         saved,
-        "import QtQuick\nRectangle {\n    id: r\n    width: 10\n    Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n"
+        "import QtQuick\nRectangle {\n    id: r; width: 10\n    Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n"
     );
     assert_eq!(load(&saved).to_qml(), saved);
 }
@@ -561,4 +562,39 @@ fn one_line_objects_save_on_one_line() {
         saved.contains("    Page {\n        Label {\n            text: \"Changed\"\n        }\n    }\n"),
         "{saved}"
     );
+}
+
+/// `x: 1; y: 2` lines and `font { ... }` blocks are written back as they were until one of
+/// their properties changes; then only that line or block takes the editor's style.
+#[test]
+fn members_written_together_save_as_written() {
+    let text = "import QtQuick\n\nItem {\n    Rectangle {\n        id: card\n        width: 160; height: 90\n        border { width: 2; color: \"red\" }\n        radius: 4\n    }\n    Text {\n        id: title\n        x: 10; y: 20\n        font {\n            bold: true\n            pixelSize: 16\n        }\n        text: \"Hi\"\n    }\n    Image { x: 200; y: 10; source: \"a.png\"\n        opacity: 0.5 }\n}\n";
+    let mut doc = load(text);
+    assert_eq!(doc.to_qml(), text);
+
+    let card = doc.find_by_name("card").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: card,
+        state: None,
+        prop: "height".into(),
+        value: Some(PropValue::Number(100.)),
+    })
+    .unwrap();
+    // A new property goes after the members written together, which stay.
+    let title = doc.find_by_name("title").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: title,
+        state: None,
+        prop: "color".into(),
+        value: Some(PropValue::Color(scene::Rgba::rgb(0x0000ff))),
+    })
+    .unwrap();
+    let saved = doc.to_qml();
+    assert!(
+        saved.contains("        width: 160\n        height: 100\n        border { width: 2; color: \"red\" }\n"),
+        "{saved}"
+    );
+    assert!(saved.contains("        x: 10; y: 20\n        font {\n            bold: true\n"), "{saved}");
+    assert!(saved.contains("    Image { x: 200; y: 10; source: \"a.png\"\n        opacity: 0.5 }\n"), "{saved}");
+    assert_eq!(content(&load(&saved)), content(&doc));
 }

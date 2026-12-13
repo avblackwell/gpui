@@ -23,6 +23,7 @@ pub(super) fn write(doc: &SceneDocument) -> String {
             .map(|item| (item.id, item.name.clone()))
             .collect(),
         compact: HashMap::new(),
+        captured: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     let header = with_added_imports(header, doc.added_imports());
@@ -63,6 +64,7 @@ pub(super) fn write_item(doc: &SceneDocument, id: ItemId) -> String {
             .map(|item| (item.id, item.name.clone()))
             .collect(),
         compact: HashMap::new(),
+        captured: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     writer
@@ -85,6 +87,7 @@ pub(super) fn write_items(doc: &SceneDocument, ids: &[ItemId]) -> String {
             .map(|item| (item.id, item.name.clone()))
             .collect(),
         compact: HashMap::new(),
+        captured: None,
     };
     let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
     writer
@@ -185,6 +188,8 @@ fn referenced_items(doc: &SceneDocument) -> HashSet<ItemId> {
 /// What to write for one member of an item, in order.
 enum Out<'a> {
     Blank,
+    RunStart,
+    RunEnd(usize),
     Text(&'a str, usize),
     Id,
     Prop(&'a str, Option<&'a Entry>),
@@ -211,7 +216,10 @@ struct Writer<'d> {
     referenced: HashSet<ItemId>,
     names: HashMap<ItemId, String>,
     /// One-line objects being settled by [`item_texts`], beside the document's.
-    compact: HashMap<ItemId, (String, String)>,
+    compact: HashMap<ItemId, (String, usize, String)>,
+    /// When set, what is written for each run of members written together, by item and
+    /// run: see [`run_texts`].
+    captured: Option<HashMap<(ItemId, usize), String>>,
 }
 
 impl<'d> Writer<'d> {
@@ -249,11 +257,15 @@ impl<'d> Writer<'d> {
         let start = self.out.len();
         self.item_expanded(id, depth);
         let compact = self.doc.qml.compact.get(&id).or_else(|| self.compact.get(&id));
-        if let Some((raw, canonical)) = compact {
+        if let Some((raw, column, canonical)) = compact {
             if self.out[start..] == *canonical {
-                let raw = raw.clone();
+                let (raw, column) = (raw.clone(), *column);
                 self.out.truncate(start);
-                self.out.push_str(&raw);
+                // As `text_block` does, without the first indent and the last newline.
+                self.text_block(depth, &raw, column);
+                self.out.pop();
+                let first = start + depth * INDENT.len();
+                self.out.replace_range(start..first, "");
             }
         }
     }
@@ -264,15 +276,24 @@ impl<'d> Writer<'d> {
         let layout = doc.qml.items.get(&id);
         let plan = self.plan(item, layout);
         self.out.push_str(&item.type_name);
-        if plan.is_empty() {
+        if plan
+            .iter()
+            .all(|out| matches!(out, Out::RunStart | Out::RunEnd(_)))
+        {
             self.out.push_str(" {}");
             return;
         }
         self.out.push_str(" {\n");
         let inner = depth + 1;
+        let mut runs: Vec<usize> = Vec::new();
         for out in plan {
             match out {
                 Out::Blank => self.out.push('\n'),
+                Out::RunStart => runs.push(self.out.len()),
+                Out::RunEnd(run) => {
+                    let start = runs.pop().unwrap_or(self.out.len());
+                    self.end_run(id, run, start, inner);
+                }
                 Out::Text(text, column) => self.text_block(inner, text, column),
                 Out::Id => {
                     self.indent(inner);
@@ -313,6 +334,27 @@ impl<'d> Writer<'d> {
         }
         self.indent(depth);
         self.out.push('}');
+    }
+
+    /// Members written together end here: while what was just written for them from
+    /// `start` is what the editor wrote for them when the file was read, their text is
+    /// written instead.
+    fn end_run(&mut self, id: ItemId, run: usize, start: usize, depth: usize) {
+        let written = &self.out[start..];
+        if let Some(captured) = &mut self.captured {
+            captured.insert((id, run), written.to_string());
+            return;
+        }
+        let doc = self.doc;
+        let Some((raw, column, Some(canonical))) =
+            doc.qml.items.get(&id).and_then(|l| l.runs.get(run))
+        else {
+            return;
+        };
+        if written == canonical {
+            self.out.truncate(start);
+            self.text_block(depth, raw, *column);
+        }
     }
 
     fn custom(&mut self, item: &Item, name: &str, entry: Option<&Entry>, depth: usize) {
@@ -556,6 +598,8 @@ impl<'d> Writer<'d> {
         for entry in layout.map_or(&[][..], |l| &l.entries) {
             match entry {
                 Entry::Blank => plan.push(Out::Blank),
+                Entry::RunStart => plan.push(Out::RunStart),
+                Entry::RunEnd(run) => plan.push(Out::RunEnd(*run)),
                 Entry::Text { text, column } => plan.push(Out::Text(text, *column)),
                 Entry::Id => {
                     has_id = true;
@@ -692,10 +736,14 @@ impl<'d> Writer<'d> {
                     .unwrap_or(usize::MAX)
             };
             new_props.sort_by_key(|name| (rank(name), *name));
-            let at = plan
+            let mut at = plan
                 .iter()
                 .rposition(|out| matches!(out, Out::Prop(..) | Out::Id))
                 .map_or(0, |i| i + 1);
+            // After the members written together that end there, which stay as they were.
+            while matches!(plan.get(at), Some(Out::RunEnd(_))) {
+                at += 1;
+            }
             plan.splice(
                 at..at,
                 new_props.into_iter().map(|name| Out::Prop(name, None)),
@@ -1143,13 +1191,8 @@ impl<'d> Writer<'d> {
 
 /// The text the editor writes for the root's state `id`, at `depth`: what a state read
 /// from the file is compared with to tell whether it can be written back as it was.
-/// What the editor writes for each `(item, text, depth)` read on one line, as
-/// [`Writer::item`] would expand it, by item. Inner ones first, so an outer one is
-/// compared with its inner ones kept on their lines.
-pub(super) fn item_texts(
-    doc: &SceneDocument,
-    items: Vec<(ItemId, String, usize)>,
-) -> HashMap<ItemId, (String, String)> {
+/// What the editor writes for each run of members written together, by item and run.
+pub(super) fn run_texts(doc: &SceneDocument) -> HashMap<(ItemId, usize), String> {
     let mut writer = Writer {
         doc,
         out: String::new(),
@@ -1159,17 +1202,40 @@ pub(super) fn item_texts(
             .map(|item| (item.id, item.name.clone()))
             .collect(),
         compact: HashMap::new(),
+        captured: Some(HashMap::new()),
+    };
+    writer.item(doc.root(), 0);
+    writer.captured.unwrap_or_default()
+}
+
+/// What the editor writes for each `(item, text, depth)` read on one line, as
+/// [`Writer::item`] would expand it, by item. Inner ones first, so an outer one is
+/// compared with its inner ones kept on their lines.
+pub(super) fn item_texts(
+    doc: &SceneDocument,
+    items: Vec<(ItemId, String, usize, usize)>,
+) -> HashMap<ItemId, (String, usize, String)> {
+    let mut writer = Writer {
+        doc,
+        out: String::new(),
+        referenced: referenced_items(doc),
+        names: doc
+            .items()
+            .map(|item| (item.id, item.name.clone()))
+            .collect(),
+        compact: HashMap::new(),
+        captured: None,
     };
     let mut items = items;
-    items.sort_by_key(|(_, _, depth)| std::cmp::Reverse(*depth));
-    for (id, raw, depth) in items {
+    items.sort_by_key(|(_, _, _, depth)| std::cmp::Reverse(*depth));
+    for (id, raw, column, depth) in items {
         if doc.item(id).is_none() {
             continue;
         }
         writer.out.clear();
         writer.item_expanded(id, depth);
         let canonical = std::mem::take(&mut writer.out);
-        writer.compact.insert(id, (raw, canonical));
+        writer.compact.insert(id, (raw, column, canonical));
     }
     writer.compact
 }
@@ -1185,6 +1251,7 @@ pub(super) fn state_text(doc: &SceneDocument, id: crate::StateId, depth: usize) 
             .map(|item| (item.id, item.name.clone()))
             .collect(),
         compact: HashMap::new(),
+        captured: None,
     };
     let order = Writer::tree_order(doc);
     writer.state(state, depth, &order);

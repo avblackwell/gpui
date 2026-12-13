@@ -127,9 +127,10 @@ pub(crate) struct QmlSource {
     pub states: HashMap<crate::StateId, (String, usize, String)>,
     /// Whether the root's one state was written `states: State { ... }`, without a list.
     pub single_state: bool,
-    /// Objects written on one line (`Label { text: "Hi" }`): their text, and what the
-    /// editor would write for them. While it would still write the same, the line is kept.
-    pub compact: HashMap<ItemId, (String, String)>,
+    /// Objects not in the editor's style (`Label { text: "Hi" }` on one line, or with
+    /// members on the brace lines): their text and column, and what the editor would
+    /// write for them. While it would still write the same, the line is kept.
+    pub compact: HashMap<ItemId, (String, usize, String)>,
     /// The file's inline components, `component Name: Type { ... }`, as name and body.
     pub inline_components: Vec<(String, String)>,
     /// Each connection as read with its source text and column, written back as that text
@@ -168,6 +169,10 @@ pub(crate) struct ItemLayout {
     /// An ApplicationWindow's or Page's `header`, `footer` and `menuBar` objects as source
     /// text, by property name.
     pub slots: Vec<(String, String)>,
+    /// Members written together (`x: 1; y: 2`, `font { bold: true }`): their text, column
+    /// and what the editor would write for them. While it would still write the same, the
+    /// text is kept.
+    pub runs: Vec<(String, usize, Option<String>)>,
     /// A view's inline `model: ListModel { ... }`, kept as text and shown on the canvas.
     pub inline_model: Option<Vec<ListElement>>,
 }
@@ -175,6 +180,10 @@ pub(crate) struct ItemLayout {
 #[derive(Clone, Debug)]
 pub(crate) enum Entry {
     Blank,
+    /// Where the entries of members written together start and end; see
+    /// [`ItemLayout::runs`].
+    RunStart,
+    RunEnd(usize),
     /// Source text the model does not interpret, and the column it started at.
     Text {
         text: String,

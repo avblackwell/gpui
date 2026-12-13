@@ -47,8 +47,12 @@ struct Draft<'a> {
     effect: Option<DesignEffect>,
     /// `Connections` objects with their text and column, targets not yet resolved.
     connections: Vec<(Connection, String, usize)>,
-    /// The object's whole text, when it is written on one line: `Label { text: "Hi" }`.
-    compact: Option<&'a str>,
+    /// The object's whole text and column, when it is not in the editor's style: on one
+    /// line (`Label { text: "Hi" }`), or with members on its first or last line.
+    compact: Option<(&'a str, usize)>,
+    /// Members written together, as `x: 1; y: 2` or `font { bold: true }`: their text and
+    /// column. Their entries are between [`Entry::RunStart`] and [`Entry::RunEnd`].
+    runs: Vec<(String, usize)>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -180,7 +184,7 @@ pub(super) fn read_reserving(
     if types.get(file.root.type_name).is_none() {
         return Err(LoadError::UnsupportedRoot(file.root.type_name.to_string()));
     }
-    let mut root = draft(&file.root, &types, true);
+    let mut root = draft(&file.root, &types, true, text);
 
     // Names: explicit ids first, then generated ones that avoid them.
     let mut taken = HashSet::new();
@@ -493,6 +497,18 @@ pub(super) fn read_reserving(
         }
         doc.qml = Arc::new(qml);
     }
+    // Members written together, to write back the same way while unchanged. Before the
+    // one-line objects, whose text holds them.
+    let runs = super::write::run_texts(&doc);
+    if !runs.is_empty() {
+        let mut qml = (*doc.qml).clone();
+        for ((id, run), text) in runs {
+            if let Some(slot) = qml.items.get_mut(&id).and_then(|l| l.runs.get_mut(run)) {
+                slot.2 = Some(text);
+            }
+        }
+        doc.qml = Arc::new(qml);
+    }
     // Objects written on one line, to write back the same way while unchanged.
     if !compact.is_empty() {
         let texts = super::write::item_texts(&doc, compact);
@@ -508,10 +524,25 @@ pub(super) fn read_reserving(
 }
 
 /// Where each item's type name starts in `text`.
-/// Objects written on one line, with their text and how deeply they are nested.
-fn collect_compact(draft: &Draft<'_>, depth: usize, out: &mut Vec<(ItemId, String, usize)>) {
-    if let Some(text) = draft.compact {
-        out.push((draft.id, text.to_string(), depth));
+/// Whether an object's text has its opening brace ending its first line and its closing
+/// brace alone on its last, as the editor writes it.
+fn in_editor_style(text: &str) -> bool {
+    let (Some((first, _)), Some((_, last))) = (text.split_once('\n'), text.rsplit_once('\n'))
+    else {
+        return false;
+    };
+    first.trim_end().ends_with('{') && last.trim() == "}"
+}
+
+/// Objects not in the editor's style, with their text, column and how deeply they are
+/// nested.
+fn collect_compact(
+    draft: &Draft<'_>,
+    depth: usize,
+    out: &mut Vec<(ItemId, String, usize, usize)>,
+) {
+    if let Some((text, column)) = draft.compact {
+        out.push((draft.id, text.to_string(), column, depth));
     }
     for child in &draft.children {
         collect_compact(child, depth + 1, out);
@@ -746,6 +777,11 @@ fn layout(
         elements_read: draft.elements.clone(),
         delegate: draft.delegate.clone(),
         slots: draft.slots.clone(),
+        runs: draft
+            .runs
+            .iter()
+            .map(|(raw, column)| (raw.clone(), *column, None))
+            .collect(),
         inline_model: draft.inline_model.clone(),
     }
 }
@@ -768,7 +804,12 @@ fn trailing_entry(member: &Member<'_>) -> Option<DraftEntry<'static>> {
     })
 }
 
-fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Draft<'a> {
+fn draft<'a>(
+    object: &'a Object<'a>,
+    types: &TypeRegistry,
+    is_root: bool,
+    source: &'a str,
+) -> Draft<'a> {
     let info = types.get(object.type_name).expect("callers check the type");
     let is_group = object.type_name == crate::document::STATE_GROUP;
     let mut draft = Draft {
@@ -792,10 +833,20 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         effect: None,
         connections: Vec::new(),
         compact: None,
+        runs: Vec::new(),
         id: ItemId::new(),
         implicit: false,
     };
+    // Where each node's entries start, to find the entries of members written together.
+    let mut spans: Vec<(Option<&'a Member<'a>>, usize)> = Vec::new();
     for node in &object.nodes {
+        spans.push((
+            match node {
+                Node::Member(member) => Some(member),
+                _ => None,
+            },
+            draft.entries.len(),
+        ));
         let member = match node {
             Node::Blank => {
                 draft.entries.push(DraftEntry::Done(Entry::Blank));
@@ -873,9 +924,9 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 }));
             }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
-                let mut child_draft = self::draft(child, types, false);
-                if !member.text.contains('\n') {
-                    child_draft.compact = Some(member.text);
+                let mut child_draft = self::draft(child, types, false, source);
+                if !in_editor_style(member.text) {
+                    child_draft.compact = Some((member.text, member.column));
                 }
                 draft.children.push(child_draft);
                 draft.entries.push(DraftEntry::Done(Entry::Child));
@@ -1061,7 +1112,66 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
             _ => draft.entries.push(text_entry(member)),
         }
     }
+    mark_runs(&mut draft, &spans, source);
     draft
+}
+
+/// Finds members written together on one line (`x: 1; y: 2`) and group blocks
+/// (`font { bold: true }`), records their text and puts markers around their entries, so
+/// they are written back as they were while the editor would write them unchanged.
+fn mark_runs<'a>(
+    draft: &mut Draft<'a>,
+    spans: &[(Option<&'a Member<'a>>, usize)],
+    source: &'a str,
+) {
+    let offset = |part: &str| part.as_ptr() as usize - source.as_ptr() as usize;
+    let end = |member: &Member<'_>| offset(member.text) + member.text.len();
+    // (first span, last span) of each run.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut ix = 0;
+    while ix < spans.len() {
+        let Some(first) = spans[ix].0 else {
+            ix += 1;
+            continue;
+        };
+        let mut last = ix;
+        while let Some(Some(next)) = spans.get(last + 1).map(|s| s.0) {
+            let prev = spans[last].0.expect("members only");
+            if source[end(prev)..offset(next.text)].contains('\n') {
+                break;
+            }
+            last += 1;
+        }
+        let group = matches!(first.kind, MemberKind::Group { .. });
+        if last > ix || group {
+            runs.push((ix, last));
+        }
+        ix = last + 1;
+    }
+    let total = draft.entries.len();
+    let entry_end = |span: usize| spans.get(span + 1).map_or(total, |s| s.1);
+    // From the back, so earlier indices stay put.
+    for (run, &(first, last)) in runs.iter().enumerate().rev() {
+        let (start, stop) = (spans[first].1, entry_end(last));
+        if start == stop {
+            continue;
+        }
+        draft
+            .entries
+            .insert(stop, DraftEntry::Done(Entry::RunEnd(run)));
+        draft
+            .entries
+            .insert(start, DraftEntry::Done(Entry::RunStart));
+    }
+    draft.runs = runs
+        .iter()
+        .map(|&(first, last)| {
+            let a = spans[first].0.expect("members only");
+            let b = spans[last].0.expect("members only");
+            let stop = end(b) + b.trailing.len();
+            (source[offset(a.text)..stop].to_string(), a.column)
+        })
+        .collect();
 }
 
 /// A `Path` of `PathLine`, `PathQuad` and `PathCubic` with number literals. `None` for
