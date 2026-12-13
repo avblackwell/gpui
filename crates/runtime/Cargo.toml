@@ -1,0 +1,11 @@
+[package]
+name = "runtime"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Runs a scene document without Qt: its bindings, functions, signal handlers, timers and states, in an embedded JavaScript engine. No GPUI dependency."
+
+[dependencies]
+scene = { path = "../scene" }
+boa_engine = "0.22"
+serde_json = "1"
