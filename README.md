@@ -226,18 +226,6 @@ The window shows a sample scene from the shared document model:
   a Flickable's Content X or Y scrolls its content on the canvas. Values with their own
   qualifier, such as `Qt.PointingHandCursor` or `Qt.LeftButton | Qt.RightButton`, read
   and save as written.
-- **2D effects**: Add 2D Effect in Properties puts a Qt Quick `MultiEffect` (Blur, Drop
-  Shadow, Glow, Color Overlay, Brightness and Contrast, or Mask) next to the item with
-  `source` and `anchors.fill` set to it, hides the item and imports `QtQuick.Effects`, in
-  one undo step. The effect's properties are all editable; the canvas shows its shadow or
-  glow, colorization and brightness, blur and mask. Remove
-  Effect shows the item again. Items placed by a layout must be wrapped first.
-- **Effect Composer** (bottom panel): stack Blur, Drop Shadow, Glow, Colorize,
-  Brightness and Contrast, and Saturation nodes, switch each on or off and tune it with
-  live preview. An effect is saved as a component beside the open file whose root is Qt
-  Quick's `MultiEffect`; Apply to Selected puts it over the selected item. Nodes run in
-  MultiEffect's fixed order (brightness, contrast and saturation, then colorize, then
-  blur, then shadow), so they cannot be reordered.
 - **State groups**: the bar above the States view switches between the root's own
   states (Default) and each `StateGroup`, an independent set of states with its own
   transitions. + Group adds one; Delete Group removes it with its states and transitions.
@@ -279,11 +267,15 @@ The window shows a sample scene from the shared document model:
   and click its color to open the color picker. A gradient you have not changed is written
   back as it was; one you change is written as a `Gradient` with one `GradientStop` per line.
   The canvas draws any number of stops.
-- **Effects** (Properties): Add Effects gives an item Qt Design Studio's design effects (beta,
-  `QtQuick.Studio.DesignEffects`, imported when needed): a layer blur, a background blur
-  with the item behind it, and stacked drop and inner shadows with blur, spread, offset,
-  color, show and hide, and Show behind. Shadows and both blurs are drawn on the canvas. They are written as a `DesignEffect` object inside the item, and one you
-  have not changed is written back as it was.
+- **Drop shadows** (Properties): Add Drop Shadow gives an item stacked drop shadows from Qt
+  Design Studio's design effects (`QtQuick.Studio.DesignEffects`, imported when needed),
+  each with blur, spread, offset, color, show and hide, and Show behind, drawn on the
+  canvas. They are written as a `DesignEffect` object inside the item, and one you have not
+  changed is written back as it was. Other effects (blurs, inner shadows, glow, colorize,
+  masks, `MultiEffect` and the Effect Composer) are left out, since designs run without Qt
+  and those need it. Files that already use them still open and save unchanged: blurs and
+  inner shadows are kept in the `DesignEffect` but not drawn, and a `MultiEffect` is an
+  ordinary item whose properties show as plain values.
 - **Annotations**: Add Annotation in Properties (or Edit Annotation in the Navigator's menu)
   gives an item a name and review comments, each with a title, author and text (⏎ marks a
   new line). Edit File Annotation comments on the whole file and sets its review status
@@ -436,7 +428,7 @@ crates/scene/src/          the document model, no GPUI dependency
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
   annotation.rs    annotations, comments and the review status
-  effect.rs        design effects: blurs and drop and inner shadows
+  effect.rs        design effects: drop shadows, and blurs and inner shadows kept as read
   logic.rs         custom properties, connections, and the actions and conditions of handlers
   logic_helper.rs  the QtQuick.Studio.LogicHelper types and what their outputs compute
   list_model.rs    list model elements and roles, and the views that show them

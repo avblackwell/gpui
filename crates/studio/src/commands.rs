@@ -63,44 +63,6 @@ pub fn insert_component(
     })
 }
 
-/// Adds 2D effect `preset` to `target` and selects the effect.
-pub fn add_2d_effect(
-    document: &Entity<Document>,
-    target: ItemId,
-    preset: &str,
-    cx: &mut App,
-) -> Option<ItemId> {
-    document.update(cx, |doc, cx| {
-        let (id, ops) = match scene::multi_effect::add_ops(doc.scene(), target, preset) {
-            Ok(added) => added,
-            Err(message) => {
-                doc.report_error(message, cx);
-                return None;
-            }
-        };
-        doc.transact(format!("Add {preset}"), Some(vec![id]), cx, |tx| {
-            ops.into_iter().try_for_each(|op| tx.apply(op))
-        })
-        .ok()
-        .map(|()| id)
-    })
-}
-
-/// Removes a 2D effect and shows its source again, selecting the source.
-pub fn remove_2d_effect(document: &Entity<Document>, effect: ItemId, cx: &mut App) {
-    document.update(cx, |doc, cx| {
-        let scene = doc.scene();
-        let source = match scene.item(effect).and_then(|i| i.props.get("source")) {
-            Some(PropValue::ItemRef(source)) if scene.contains(*source) => Some(vec![*source]),
-            _ => None,
-        };
-        let ops = scene::multi_effect::remove_ops(scene, effect);
-        let _ = doc.transact("Remove Effect", source, cx, |tx| {
-            ops.into_iter().try_for_each(|op| tx.apply(op))
-        });
-    });
-}
-
 /// Deletes the selected items (and their children). The root cannot be deleted.
 pub fn delete_selection(document: &Entity<Document>, cx: &mut App) {
     document.update(cx, |doc, cx| {
