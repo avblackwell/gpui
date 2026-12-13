@@ -139,6 +139,25 @@ impl TypeRegistry {
         const V_ALIGN: &[&str] = &["AlignTop", "AlignVCenter", "AlignBottom"];
         const WRAP_MODE: &[&str] = &["NoWrap", "WordWrap", "WrapAnywhere", "Wrap"];
         const ELIDE: &[&str] = &["ElideNone", "ElideLeft", "ElideMiddle", "ElideRight"];
+        const TEXT_FORMAT: &[&str] = &[
+            "AutoText",
+            "PlainText",
+            "RichText",
+            "StyledText",
+            "MarkdownText",
+        ];
+        const FONT_WEIGHT: &[&str] = &[
+            "Font.Thin",
+            "Font.ExtraLight",
+            "Font.Light",
+            "Font.Normal",
+            "Font.Medium",
+            "Font.DemiBold",
+            "Font.Bold",
+            "Font.ExtraBold",
+            "Font.Black",
+        ];
+        const ECHO_MODE: &[&str] = &["Normal", "Password", "NoEcho", "PasswordEchoOnEdit"];
         const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
         let black = V::Color(Rgba::rgb(0x000000));
 
@@ -171,14 +190,36 @@ impl TypeRegistry {
                 ),
             ],
         ));
-        registry.register(ty(
-            "Text",
-            vec![
-                spec("Text", "text", "Text", K::String, V::String("Text".into())),
-                spec("Text", "color", "Color", K::Color, black.clone()),
+        // Text, TextEdit and TextInput share their text properties; TextInput is one
+        // line, so it has no wrapping, eliding or text format.
+        let text_specs = |group: &'static str, default: &str, multi_line: bool| {
+            let mut specs = vec![
+                spec(group, "text", "Text", K::String, V::String(default.into())),
+                spec(group, "color", "Color", K::Color, black.clone()),
                 spec("Font", "font.pixelSize", "Size", K::Int, V::Int(14)),
                 spec("Font", "font.bold", "Bold", K::Bool, V::Bool(false)),
                 spec("Font", "font.italic", "Italic", K::Bool, V::Bool(false)),
+                spec(
+                    "Font",
+                    "font.weight",
+                    "Weight",
+                    K::Enum(FONT_WEIGHT),
+                    V::Enum("Font.Normal".into()),
+                ),
+                spec(
+                    "Font",
+                    "font.underline",
+                    "Underline",
+                    K::Bool,
+                    V::Bool(false),
+                ),
+                spec(
+                    "Font",
+                    "font.strikeout",
+                    "Strikeout",
+                    K::Bool,
+                    V::Bool(false),
+                ),
                 spec(
                     "Font",
                     "font.family",
@@ -187,35 +228,87 @@ impl TypeRegistry {
                     V::String(String::new()),
                 ),
                 spec(
-                    "Text",
+                    group,
                     "horizontalAlignment",
                     "H align",
                     K::Enum(H_ALIGN),
                     V::Enum("AlignLeft".into()),
                 ),
                 spec(
-                    "Text",
+                    group,
                     "verticalAlignment",
                     "V align",
                     K::Enum(V_ALIGN),
                     V::Enum("AlignTop".into()),
                 ),
-                spec(
-                    "Text",
+            ];
+            if multi_line {
+                specs.push(spec(
+                    group,
                     "wrapMode",
                     "Wrap",
                     K::Enum(WRAP_MODE),
                     V::Enum("NoWrap".into()),
-                ),
-                spec(
-                    "Text",
+                ));
+                specs.push(spec(
+                    group,
+                    "textFormat",
+                    "Format",
+                    K::Enum(TEXT_FORMAT),
+                    V::Enum(
+                        if group == "Text" {
+                            "AutoText"
+                        } else {
+                            "PlainText"
+                        }
+                        .into(),
+                    ),
+                ));
+            }
+            if group == "Text" {
+                specs.push(spec(
+                    group,
                     "elide",
                     "Elide",
                     K::Enum(ELIDE),
                     V::Enum("ElideNone".into()),
-                ),
-            ],
-        ));
+                ));
+            }
+            if group == "Text Input" {
+                specs.push(spec(
+                    group,
+                    "maximumLength",
+                    "Max length",
+                    K::Int,
+                    V::Int(32767),
+                ));
+                specs.push(spec(
+                    group,
+                    "echoMode",
+                    "Echo mode",
+                    K::Enum(ECHO_MODE),
+                    V::Enum("Normal".into()),
+                ));
+            }
+            if group != "Text" {
+                specs.push(spec(
+                    group,
+                    "readOnly",
+                    "Read only",
+                    K::Bool,
+                    V::Bool(false),
+                ));
+                specs.push(spec(
+                    group,
+                    "selectionColor",
+                    "Selection color",
+                    K::Color,
+                    V::Color(Rgba::rgb(0x000080)),
+                ));
+            }
+            specs
+        };
+        registry.register(ty("Text", text_specs("Text", "Text", true)));
         registry.register(ty(
             "Image",
             vec![
@@ -334,6 +427,11 @@ impl TypeRegistry {
             registry.register(info);
         }
         register_more(&mut registry, ty_in);
+        registry.register(ty("TextEdit", text_specs("Text Edit", "Text Edit", true)));
+        registry.register(ty(
+            "TextInput",
+            text_specs("Text Input", "Text Input", false),
+        ));
         registry.register(TypeInfo {
             name: crate::list_model::LIST_MODEL,
             module: QUICK,
@@ -502,8 +600,6 @@ fn register_more(
                 flag("Animated Image", "playing", "Playing", true),
             ],
         ),
-        ty(QUICK, false, "TextEdit", text_props("Text Edit")),
-        ty(QUICK, false, "TextInput", text_props("Text Input")),
         ty(
             QUICK,
             true,

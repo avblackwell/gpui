@@ -28,6 +28,7 @@ pub mod multi_effect;
 mod op;
 pub mod placeholder;
 mod qml;
+pub mod rich_text;
 pub mod sample;
 pub mod studio_shapes;
 mod timeline;

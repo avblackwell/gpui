@@ -8,8 +8,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    div, img, prelude::*, px, rgb, AnyElement, Div, FontStyle, FontWeight, Hsla, ObjectFit, Pixels,
-    SharedString, TextAlign, TextRun, WindowTextSystem,
+    div, img, prelude::*, px, rgb, AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Hsla,
+    ObjectFit, Pixels, SharedString, StrikethroughStyle, StyledText, TextAlign, TextRun,
+    UnderlineStyle, WindowTextSystem,
 };
 use scene::eval::{Font, TextMeasure};
 use scene::{Evaluator, ItemId, Rect, Rgba, Vec2};
@@ -57,11 +58,35 @@ pub struct GpuiMeasure<'a> {
     pub default_font: gpui::Font,
 }
 
+/// The family Qt draws text in when an item sets none: on Linux, fontconfig's
+/// `sans-serif`, which Qt uses too. `None` keeps the editor's own font.
+pub fn scene_font_family() -> Option<SharedString> {
+    static FAMILY: std::sync::OnceLock<Option<SharedString>> = std::sync::OnceLock::new();
+    FAMILY
+        .get_or_init(|| {
+            if cfg!(test) || !cfg!(target_os = "linux") {
+                return None;
+            }
+            let out = std::process::Command::new("fc-match")
+                .args(["-f", "%{family[0]}", "sans-serif"])
+                .output()
+                .ok()?;
+            let family = String::from_utf8(out.stdout).ok()?.trim().to_string();
+            (out.status.success() && !family.is_empty()).then(|| family.into())
+        })
+        .clone()
+}
+
 impl GpuiMeasure<'_> {
     fn font(&self, font: &Font) -> gpui::Font {
         let mut out = self.default_font.clone();
-        if let Some(family) = &font.family {
-            out.family = SharedString::from(family.clone());
+        if let Some(family) = font
+            .family
+            .clone()
+            .map(SharedString::from)
+            .or_else(scene_font_family)
+        {
+            out.family = family;
         }
         if font.bold {
             out.weight = FontWeight::BOLD;
@@ -210,6 +235,7 @@ impl SceneRenderer<'_> {
             .w(self.f(geometry.size.x))
             .h(self.f(geometry.size.y))
             .when(opacity < 1., |el| el.opacity(opacity))
+            .when_some(scene_font_family(), |el, family| el.font_family(family))
             .when(child_clip != clip, |el| el.overflow_hidden());
         let mut el = if self.bare.contains(&id) {
             base
@@ -559,7 +585,7 @@ impl SceneRenderer<'_> {
                     None => base,
                 }
             }
-            "Text" | "Label" => self.text(id, base),
+            "Text" | "Label" | "TextEdit" | "TextInput" => self.text(id, base),
             "Image" => self.image(id, base, size),
             name if crate::controls_paint::is_control(name) => {
                 match crate::controls_paint::control(eval, id, size, self.scale) {
@@ -575,13 +601,23 @@ impl SceneRenderer<'_> {
     fn text(&self, id: ItemId, base: Div) -> Div {
         let eval = self.eval;
         let font = eval.font(id);
-        let text = eval.text(id, "text").unwrap_or_default();
+        let display = eval.display_text(id);
         let h_align = eval
             .enum_name(id, "horizontalAlignment")
             .unwrap_or_default();
         let v_align = eval.enum_name(id, "verticalAlignment").unwrap_or_default();
         let elide = eval.enum_name(id, "elide").unwrap_or_default();
         let wraps = eval.wraps(id);
+        let underline = eval.value(id, "font.underline").truthy();
+        let strikeout = eval.value(id, "font.strikeout").truthy();
+        let weight = eval.font_weight(id);
+        let color = hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0x000000)));
+        let highlights: Vec<_> = display
+            .spans
+            .iter()
+            .map(|span| (span.range.clone(), self.highlight(&span.style)))
+            .collect();
+        let content = StyledText::new(display.text).with_highlights(highlights);
         let line = div()
             .w_full()
             .text_align(match h_align.as_str() {
@@ -598,7 +634,7 @@ impl SceneRenderer<'_> {
                     _ => el.text_ellipsis(),
                 }
             })
-            .child(text);
+            .child(content);
         base.flex()
             .flex_col()
             .map(|el| match v_align.as_str() {
@@ -609,10 +645,48 @@ impl SceneRenderer<'_> {
             .text_size(self.f(font.pixel_size))
             .line_height(self.f(font.line_height()))
             .when_some(font.family.clone(), |el, family| el.font_family(family))
-            .when(font.bold, |el| el.font_weight(FontWeight::BOLD))
+            .font_weight(FontWeight(f32::from(weight)))
+            .when(font.bold && weight < 600, |el| {
+                el.font_weight(FontWeight::BOLD)
+            })
             .when(font.italic, |el| el.italic())
-            .text_color(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0x000000))))
+            .when(underline, |el| el.underline().text_decoration_color(color))
+            .when(strikeout, |el| {
+                el.line_through().text_decoration_color(color)
+            })
+            .text_color(color)
             .child(line)
+    }
+
+    /// How a styled range of rich text is drawn.
+    fn highlight(&self, style: &scene::rich_text::SpanStyle) -> HighlightStyle {
+        let thickness = px(self.scale.max(1.) as f32);
+        let color = style.color.map(hsla);
+        HighlightStyle {
+            color,
+            font_weight: style.bold.map(|bold| {
+                if bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                }
+            }),
+            font_style: style.italic.map(|italic| {
+                if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                }
+            }),
+            underline: (style.underline == Some(true)).then_some(UnderlineStyle {
+                thickness,
+                color,
+                wavy: false,
+            }),
+            strikethrough: (style.strike == Some(true))
+                .then_some(StrikethroughStyle { thickness, color }),
+            ..HighlightStyle::default()
+        }
     }
 
     /// Where an Image's `source` is on disk, if it can be found.
