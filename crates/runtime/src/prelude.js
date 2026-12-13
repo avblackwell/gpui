@@ -443,3 +443,24 @@ function __key(i, generic, specific, eventJson) {
     }
     __settle();
 }
+
+// Evaluates `source` in object i's scope, as an encoded value; runs statements there.
+function __evalIn(i, source) {
+    var f = __compile(i, 'function () { return (' + source + '\n); }', 'animation');
+    if (!f) return '';
+    try { return __encode(f.call(__objects[i])); } catch (e) { __error('animation', e); return ''; }
+}
+function __runIn(i, source) {
+    var f = __compile(i, 'function () {' + source + '\n}', 'ScriptAction');
+    if (!f) return;
+    try { f.call(__objects[i]); } catch (e) { __error('ScriptAction', e); }
+    __settle();
+}
+// Animation objects' methods: the host starts and stops them by their `running`.
+var __restarts = [];
+function __animation(i) {
+    __members[i].start = function () { __write(i, 'running', true); };
+    __members[i].stop = function () { __write(i, 'running', false); };
+    __members[i].restart = function () { __restarts.push(i); __write(i, 'running', true); };
+    __members[i].complete = function () { __write(i, 'running', false); };
+}
