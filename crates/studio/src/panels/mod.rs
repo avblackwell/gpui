@@ -10,6 +10,7 @@ pub mod navigator;
 pub mod properties;
 pub mod states;
 pub mod timeline;
+pub mod tokens;
 pub mod transitions;
 
 use gpui::{div, prelude::*, Div, FontWeight, SharedString};

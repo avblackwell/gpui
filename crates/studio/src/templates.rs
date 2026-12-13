@@ -80,7 +80,7 @@ pub fn project_files(spec: &ProjectSpec) -> Vec<(PathBuf, String)> {
         (
             format!("{name}.qmlproject").into(),
             format!(
-                "import QmlProject\n\nProject {{\n    mainFile: \"content/App.qml\"\n    mainUiFile: \"{MAIN_UI_FILE}\"\n\n    QmlFiles {{\n        directory: \"content\"\n    }}\n\n    QmlFiles {{\n        directory: \"imports\"\n    }}\n\n    ImageFiles {{\n        directory: \"content\"\n    }}\n\n    FontFiles {{\n        directory: \"fonts\"\n    }}\n\n    importPaths: [ \"imports\" ]\n    fileSelectors: [ \"WindowSize\" ]\n    qt6Project: true\n    qdsVersion: \"4.7\"\n    quickVersion: \"6.8\"\n}}\n"
+                "import QmlProject\n\nProject {{\n    mainFile: \"content/App.qml\"\n    mainUiFile: \"{MAIN_UI_FILE}\"\n\n    QmlFiles {{\n        directory: \"content\"\n    }}\n\n    QmlFiles {{\n        directory: \"imports\"\n    }}\n\n    ImageFiles {{\n        directory: \"content\"\n    }}\n\n    FontFiles {{\n        directory: \"fonts\"\n    }}\n\n    importPaths: [ \"imports\", \".\" ]\n    fileSelectors: [ \"WindowSize\" ]\n    qt6Project: true\n    qdsVersion: \"4.7\"\n    quickVersion: \"6.8\"\n}}\n"
             ),
         ),
         (

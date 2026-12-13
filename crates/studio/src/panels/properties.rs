@@ -17,6 +17,7 @@ use scene::{
 use super::{small_button, track_drag};
 use crate::assets::{self, Asset, AssetKind};
 use crate::color_picker::ColorPicker;
+use crate::design_tokens::{TokenKind, TokenStore, MODULE as TOKENS_MODULE};
 use crate::document::{DocEvent, Document};
 use crate::gradient_editor::{GradientEditor, ShowPicker};
 use crate::layout_commands::{self as layout, Align, AlignTo, Anchor, Anchors, Distribute, Side};
@@ -79,6 +80,8 @@ enum Menu {
     Font(&'static str),
     /// Set Binding, Reset, Insert Keyframe and Export as Alias for one property.
     Actions(&'static str),
+    /// The design tokens a property can bind to.
+    Tokens(&'static str),
 }
 
 pub struct Properties {
@@ -93,6 +96,7 @@ pub struct Properties {
     color_picker: Entity<ColorPicker>,
     color_picker_at: Point<Pixels>,
     gradient_editor: Entity<GradientEditor>,
+    tokens: Entity<TokenStore>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -141,6 +145,7 @@ impl Properties {
     pub fn new(
         document: Entity<Document>,
         selection: Entity<Selection>,
+        tokens: Entity<TokenStore>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Drop stale drafts: when a shown item changes underneath (undo, a canvas drag,
@@ -188,6 +193,7 @@ impl Properties {
             color_picker,
             color_picker_at: Point::default(),
             gradient_editor,
+            tokens,
             _subscriptions: vec![subscription, observe, picker_observe, show_picker],
         }
     }
@@ -662,10 +668,16 @@ impl Properties {
                         .map(|(field, _)| field.clone())
                 });
                 let swatch = (spec.kind == PropKind::Color && binding.is_none()).then(|| {
+                    // A bound color shows what its binding evaluates to.
                     let color = value
                         .as_ref()
                         .filter(|_| !mixed)
                         .and_then(|v| v.as_color())
+                        .or_else(|| {
+                            let doc = self.document.read(cx);
+                            scene::Evaluator::new(doc.scene(), doc.active_state())
+                                .color(ids[0], prop)
+                        })
                         .unwrap_or(Rgba::rgb(0x808080));
                     let picker_ids = ids.to_vec();
                     swatch(color)
@@ -1542,6 +1554,35 @@ impl Properties {
         self.sync_fields(cx);
     }
 
+    /// Binds `prop` of the shown items to the design token at `path`, importing the token
+    /// module when the file does not yet.
+    fn bind_to_token(&mut self, prop: &'static str, path: String, cx: &mut Context<Self>) {
+        let Some(ids) = self.fields.as_ref().map(|f| f.ids.clone()) else {
+            return;
+        };
+        self.document.update(cx, |doc, cx| {
+            let import = !doc.scene().has_import(TOKENS_MODULE);
+            let state = doc.active_state();
+            let _ = doc.transact(format!("Bind {prop} to {path}"), None, cx, |tx| {
+                if import {
+                    tx.apply(Op::AddImport {
+                        module: TOKENS_MODULE.into(),
+                    })?;
+                }
+                for id in &ids {
+                    tx.apply(Op::SetProp {
+                        id: *id,
+                        state,
+                        prop: prop.to_string(),
+                        value: Some(PropValue::Binding(scene::Expr::new(path.clone()))),
+                    })?;
+                }
+                Ok(())
+            });
+        });
+        self.sync_fields(cx);
+    }
+
     /// Starts typing a binding for `prop` in place of its value.
     fn begin_binding(&mut self, prop: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(fields) = &self.fields else { return };
@@ -1825,7 +1866,53 @@ impl Properties {
                             }
                             cx.notify();
                         }),
+                    ))
+                    .child(
+                        item(4, "Bind to Design Token ▸".into(), true).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some((at, _)) = this.menu {
+                                    this.menu = Some((at, Menu::Tokens(prop)));
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+            }
+            Menu::Tokens(prop) => {
+                let kind = doc
+                    .scene()
+                    .type_info(id)
+                    .and_then(|info| info.prop(prop))
+                    .and_then(|spec| TokenKind::for_prop(&spec.kind));
+                let current = match doc.resolve(id, prop) {
+                    Some(PropValue::Binding(expr)) => Some(expr.source),
+                    _ => None,
+                };
+                let paths: Vec<String> = self
+                    .tokens
+                    .read(cx)
+                    .set()
+                    .paths()
+                    .into_iter()
+                    .filter(|(_, k)| Some(*k) == kind)
+                    .map(|(p, _)| p)
+                    .collect();
+                if paths.is_empty() {
+                    menu = menu.child(item(
+                        0,
+                        "No matching tokens: add them in the Design Tokens view".into(),
+                        false,
                     ));
+                }
+                for (ix, path) in paths.into_iter().enumerate() {
+                    let on = current.as_deref() == Some(path.as_str());
+                    menu = menu.child(item(ix, checked(on, &path), true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            this.bind_to_token(prop, path.clone(), cx);
+                        },
+                    )));
+                }
             }
             _ => return None,
         }

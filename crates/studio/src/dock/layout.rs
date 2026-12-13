@@ -23,10 +23,11 @@ pub enum ViewId {
     Projects,
     FileSystem,
     OpenDocuments,
+    DesignTokens,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 14] = [
+    pub const ALL: [ViewId; 15] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -41,6 +42,7 @@ impl ViewId {
         ViewId::Projects,
         ViewId::FileSystem,
         ViewId::OpenDocuments,
+        ViewId::DesignTokens,
     ];
 
     pub fn title(self) -> &'static str {
@@ -59,6 +61,7 @@ impl ViewId {
             ViewId::Projects => "Projects",
             ViewId::FileSystem => "File System",
             ViewId::OpenDocuments => "Open Documents",
+            ViewId::DesignTokens => "Design Tokens",
         }
     }
 
@@ -433,7 +436,14 @@ pub fn preset(name: &str) -> Option<Layout> {
             ],
             vec![g(&[Canvas, Code])],
             vec![g(&[Properties])],
-            vec![g(&[States, Transitions, Timeline, Curves, Connections])],
+            vec![g(&[
+                States,
+                Transitions,
+                Timeline,
+                Curves,
+                Connections,
+                DesignTokens,
+            ])],
             240.,
         ),
         "Animation" => layout(

@@ -6,6 +6,7 @@ mod assets;
 mod code;
 mod color_picker;
 mod commands;
+mod design_tokens;
 mod dock;
 mod document;
 mod easing_editor;

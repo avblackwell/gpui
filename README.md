@@ -135,6 +135,13 @@ The window shows a sample scene from the shared document model:
   project as a tree (the folder holding its `.qmlproject`, or the file's own folder), and
   **File System** browses any folder. Clicking a QML file in either opens it. Quitting asks
   about each file with unsaved changes.
+- **Design Tokens** (experimental in Qt Design Studio): collections of color, number,
+  string and flag variables with a value per mode (theme). Add collections, modes and
+  variables in the Design Tokens view, type values (or another variable's path), and click a
+  mode to make it active; the canvas follows at once. In Properties, ⋯ › Bind to Design Token
+  binds a property to `Collection.colors.name` and imports `Generated.DesignSystem`. Tokens
+  are kept in the project's `Generated/DesignSystem` folder: `tokens.json`, plus a generated
+  `qmldir` and a QML singleton per collection whose `currentTheme` picks the mode.
 - **Value editors** (Properties): the color swatch opens a color picker with a
   saturation and value square, hue and alpha bars, a hex field, standard swatches and the
   colors you used last. Choices such as Fill mode open a list. Image sources and
@@ -288,6 +295,7 @@ crates/studio/src/
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, close, save and save as, and the "save changes?" prompts
+  design_tokens.rs design token collections: model, generated QML, the project's token store
   templates.rs     project presets and file templates, and writing them to disk
   new_dialog.rs    the New Project and New File dialogs
   welcome.rs       the Welcome page; recent.rs keeps its recent projects
@@ -306,7 +314,7 @@ crates/studio/src/
   code/            the Code view: text buffer, QML highlighting, the editor element, completion,
                    UI file rules, live preview, and syncing with the design (view.rs)
   panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,
-                   connections, files (Projects, File System, Open Documents)
+                   connections, files (Projects, File System, Open Documents), tokens
 ```
 
 ## Tests

@@ -121,6 +121,9 @@ pub struct SceneDocument {
     pub(crate) imports: Vec<String>,
     /// Review comments on the whole file and its review status.
     pub(crate) file_annotation: FileAnnotation,
+    /// Values from outside the file that bindings can read by dotted name, such as design
+    /// tokens (`Brand.colors.primary`). Editor context, not content: never saved or compared.
+    pub(crate) globals: Arc<HashMap<String, PropValue>>,
 }
 
 /// Documents are equal when their content is: the type registry, revision and file
@@ -169,7 +172,27 @@ impl SceneDocument {
             qml: Arc::default(),
             imports: Vec::new(),
             file_annotation: FileAnnotation::default(),
+            globals: Arc::default(),
         }
+    }
+
+    /// Sets the values bindings can read by dotted name, such as design tokens.
+    pub fn set_globals(&mut self, globals: Arc<HashMap<String, PropValue>>) {
+        self.globals = globals;
+    }
+
+    /// The value of a dotted name from outside the file, if set.
+    pub fn global(&self, name: &str) -> Option<&PropValue> {
+        self.globals.get(name)
+    }
+
+    /// Whether some global's name starts with `prefix` followed by a dot.
+    pub fn has_global_prefix(&self, prefix: &str) -> bool {
+        self.globals.keys().any(|key| {
+            key.len() > prefix.len()
+                && key.starts_with(prefix)
+                && key.as_bytes()[prefix.len()] == b'.'
+        })
     }
 
     pub fn root(&self) -> ItemId {
