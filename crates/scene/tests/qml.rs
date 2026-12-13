@@ -628,3 +628,15 @@ fn hand_written_quirks_save_unchanged() {
     assert!(saved.contains("    visible: true;\n//! [snippet]\n    Image {\n        source:\"a.png\" // the logo\n    } // Image\n"), "{saved}");
     assert!(saved.contains("width: 12"), "{saved}");
 }
+
+/// QML strings may run over several lines, with or without a `\` before the line break.
+#[test]
+fn strings_over_several_lines_are_read() {
+    let text = "import QtQuick\n\nText {\n    id: help\n    text: \"\\\nOne \\\ntwo\nthree\"\n}\n";
+    let doc = load(text);
+    let eval = scene::Evaluator::new(&doc, None);
+    let help = doc.find_by_name("help").unwrap().id;
+    assert_eq!(eval.text(help, "text").as_deref(), Some("One two\nthree"));
+    assert_eq!(doc.to_qml(), text);
+    assert!(SceneDocument::from_qml("import QtQuick\nText { text: \"open\n}\n").is_err());
+}

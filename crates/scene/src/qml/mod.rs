@@ -657,7 +657,6 @@ pub(crate) fn unquote(raw: &str) -> Option<String> {
                 }
                 c => out.push(c),
             },
-            '\n' => return None,
             c => out.push(c),
         }
     }
