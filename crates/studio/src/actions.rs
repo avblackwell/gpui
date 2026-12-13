@@ -54,6 +54,8 @@ actions!(
         OpenShortcuts,
         /// Show what this editor is.
         ShowAbout,
+        /// Open the Preferences dialog.
+        OpenPreferences,
     ]
 );
 
@@ -86,6 +88,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("f4", JumpToCode, None),
         KeyBinding::new(secondary!("alt-m"), ToggleMenuBar, None),
+        KeyBinding::new(secondary!(","), OpenPreferences, None),
         KeyBinding::new("alt-p", TogglePreview, None),
         KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
         KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),

@@ -170,6 +170,10 @@ The window shows a sample scene from the shared document model:
   Ctrl+Alt+M hides and shows the bar. Help has the Qt Design Studio manual, a list of all
   keyboard shortcuts (including those inside a view) and About. On macOS the same menus
   go to the system menu bar.
+- **Preferences** (Edit › Preferences, Ctrl+,): a dark or light theme, the interface
+  scale (90% to 150%), the snapping gaps from the parent's edges and between siblings, and
+  whether the menu bar and the Welcome page show at startup. Changes apply at once and are
+  saved to `settings.json` next to `workspaces.json`.
 - **Translations**: the Translations view lists the open file's strings marked with
   `qsTr("…")` or `qsTrId("…")`, with a field per language. Add languages by code (`fi`,
   `pt_BR`), click a language under Preview to show it on the canvas, Import or Export

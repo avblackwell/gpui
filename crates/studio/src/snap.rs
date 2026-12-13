@@ -4,10 +4,27 @@
 
 use scene::Rect;
 
-/// Gap kept from the parent's edges and between siblings when snapping, as Qt Design
-/// Studio's default "parent item padding" and "sibling item spacing".
-pub const PADDING: f64 = 10.;
-pub const SPACING: f64 = 10.;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Gap kept from the parent's edges and between siblings when snapping: Qt Design
+/// Studio's "parent item padding" and "sibling item spacing", 10 unless Preferences
+/// change them.
+pub const DEFAULT_GAP: f64 = 10.;
+static PADDING: AtomicU64 = AtomicU64::new(0x4024_0000_0000_0000); // 10.0
+static SPACING: AtomicU64 = AtomicU64::new(0x4024_0000_0000_0000); // 10.0
+
+pub fn padding() -> f64 {
+    f64::from_bits(PADDING.load(Ordering::Relaxed))
+}
+
+pub fn spacing() -> f64 {
+    f64::from_bits(SPACING.load(Ordering::Relaxed))
+}
+
+pub fn set_gaps(padding: f64, spacing: f64) {
+    PADDING.store(padding.to_bits(), Ordering::Relaxed);
+    SPACING.store(spacing.to_bits(), Ordering::Relaxed);
+}
 /// How close, in screen pixels, an edge must come to a line to snap to it.
 pub const THRESHOLD_PX: f64 = 6.;
 
@@ -23,23 +40,24 @@ impl Targets {
     /// sibling's edges, center, and edges pushed out by the spacing.
     pub fn new(parent: Rect, siblings: &[Rect]) -> Self {
         let mut targets = Self::default();
+        let (padding, spacing) = (padding(), spacing());
         let (l, t) = (parent.origin.x, parent.origin.y);
         let (r, b) = (l + parent.size.x, t + parent.size.y);
         targets
             .xs
-            .extend([l, r, (l + r) / 2., l + PADDING, r - PADDING]);
+            .extend([l, r, (l + r) / 2., l + padding, r - padding]);
         targets
             .ys
-            .extend([t, b, (t + b) / 2., t + PADDING, b - PADDING]);
+            .extend([t, b, (t + b) / 2., t + padding, b - padding]);
         for s in siblings {
             let (l, t) = (s.origin.x, s.origin.y);
             let (r, b) = (l + s.size.x, t + s.size.y);
             targets
                 .xs
-                .extend([l, r, (l + r) / 2., l - SPACING, r + SPACING]);
+                .extend([l, r, (l + r) / 2., l - spacing, r + spacing]);
             targets
                 .ys
-                .extend([t, b, (t + b) / 2., t - SPACING, b + SPACING]);
+                .extend([t, b, (t + b) / 2., t - spacing, b + spacing]);
         }
         targets
     }
