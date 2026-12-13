@@ -8,5 +8,19 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["x11", "wayland"] }
+gpui_platform = { version = "0.3", default-features = false, features = ["x11", "wayland"] }
 env_logger = "0.11"
+
+# The installers' build (see crates/studio/packaging/README.md): smaller and faster than
+# a plain release build, at the cost of a longer link.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# The browser build's profile (crates/studio/web/build.sh). Not stripped by rustc:
+# wasm-bindgen reads the target_features section, and wasm-opt strips afterwards.
+[profile.web]
+inherits = "dist"
+strip = false

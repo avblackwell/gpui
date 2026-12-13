@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use web_time::Duration;
 
 use gpui::{Context, Task};
 
@@ -111,7 +111,7 @@ impl OutputLog {
                     self.frames.pop_front();
                 }
                 self.frames.push_back(crate::profiler::Sample {
-                    at: std::time::Instant::now(),
+                    at: web_time::Instant::now(),
                     frame,
                 });
             }

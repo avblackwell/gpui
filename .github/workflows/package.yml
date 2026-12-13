@@ -1,0 +1,166 @@
+# Builds the desktop installers and the browser version.
+#
+# Runs by hand (Actions > Package > Run workflow), on pull requests that change the
+# packaging, and on version tags: pushing a tag such as v0.2.0 also creates a draft
+# GitHub release with every installer attached.
+name: Package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/package.yml"
+      - "crates/studio/Packager.toml"
+      - "crates/studio/packaging/**"
+      - "crates/studio/web/**"
+      - "rust-toolchain.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PACKAGER_VERSION: 0.11.8
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (Apple silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            formats: app,dmg
+          - name: macOS (Intel)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            formats: app,dmg
+          - name: Windows
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            formats: nsis,wix
+          - name: Linux
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            formats: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfuse2
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Set the version from the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          sed -i.bak "s/^version = .*/version = \"$version\"/" crates/studio/Packager.toml
+
+      - name: Build
+        run: cargo build --profile dist -p studio --target ${{ matrix.target }}
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --version ${{ env.PACKAGER_VERSION }} --locked
+
+      - name: Fetch AppRun with permissions appimagetool accepts
+        if: runner.os == 'Linux'
+        run: |
+          # cargo-packager saves AppRun as 0764 and copies it into the AppDir, and current
+          # appimagetool refuses an AppRun others cannot run. Put it in place as 0755.
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-x86_64" \
+            https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$tools/AppRun-x86_64"
+
+      - name: Package
+        shell: bash
+        run: |
+          # With a config file cargo-packager reads the binary from its binaries-dir
+          # (target/dist) and ignores --binaries-dir, so put this target's build there.
+          mkdir -p target/dist
+          cp target/${{ matrix.target }}/dist/studio${{ runner.os == 'Windows' && '.exe' || '' }} target/dist/
+          cargo packager -c crates/studio/Packager.toml \
+            --target ${{ matrix.target }} --formats ${{ matrix.formats }}
+          ls -la target/packages
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: design-studio-${{ matrix.target }}
+          path: |
+            target/packages/*.dmg
+            target/packages/*.exe
+            target/packages/*.msi
+            target/packages/*.deb
+            target/packages/*.AppImage
+          if-no-files-found: error
+
+  web:
+    name: Web
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32
+
+      - name: Install wasm-bindgen
+        run: |
+          version="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+
+      - name: Build
+        run: crates/studio/web/build.sh target/web
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: design-studio-web
+          path: target/web
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [desktop, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd artifacts/design-studio-web && zip -r ../design-studio-web.zip .)
+          rm -rf artifacts/design-studio-web
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Design Studio $GITHUB_REF_NAME" --generate-notes \
+            artifacts/*/* artifacts/design-studio-web.zip

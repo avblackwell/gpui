@@ -417,10 +417,12 @@ impl Render for AssistantView {
                             .text_xs()
                             .text_color(theme::text_muted())
                             .whitespace_normal()
-                            .child(
+                            .child(if crate::platform::IS_WEB {
+                                crate::platform::WEB_UNAVAILABLE_AI
+                            } else {
                                 "The assistant uses the Anthropic API. Paste an API key from \
-                                 console.anthropic.com, or set ANTHROPIC_API_KEY before starting.",
-                            ),
+                                 console.anthropic.com, or set ANTHROPIC_API_KEY before starting."
+                            }),
                     )
                     .child(
                         div()

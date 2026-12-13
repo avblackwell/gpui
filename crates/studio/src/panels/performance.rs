@@ -252,9 +252,9 @@ mod tests {
         let doc = dir.path().join("Screen.qml");
 
         let wait = |count: usize| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while sink.lock().unwrap().len() < count && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(20));
+            let deadline = web_time::Instant::now() + web_time::Duration::from_secs(5);
+            while sink.lock().unwrap().len() < count && web_time::Instant::now() < deadline {
+                std::thread::sleep(web_time::Duration::from_millis(20));
             }
         };
         crate::profiler::set_recording(true);
@@ -268,7 +268,7 @@ mod tests {
         wait(6);
         preview.stop();
         cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
+            .advance_clock(web_time::Duration::from_millis(200));
         cx.run_until_parked();
 
         log.read_with(cx, |log, _| {

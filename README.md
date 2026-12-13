@@ -417,6 +417,9 @@ not where it is drawn, as in Qt. `examples/dashboard/dashboard.qml` shows most o
 cargo run -p studio
 ```
 
+Installers for macOS, Windows and Linux, and the browser version, are built by the Package
+workflow; see [crates/studio/packaging/README.md](crates/studio/packaging/README.md).
+
 Requires a recent stable Rust toolchain (tested with 1.100; gpui 0.3 does not build on 1.97).
 
 On Linux you also need a Vulkan driver and the xkbcommon / Wayland dev packages, e.g. on Debian/Ubuntu:

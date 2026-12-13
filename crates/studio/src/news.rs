@@ -216,6 +216,13 @@ pub fn save_cache(path: &Path, items: &[NewsItem]) {
 }
 
 /// Fetches the feed. Blocking: run it off the main thread.
+#[cfg(target_family = "wasm")]
+pub fn fetch() -> Result<Vec<NewsItem>, String> {
+    Err("news is not fetched in the browser".into())
+}
+
+/// Fetches the feed. Blocking: run it off the main thread.
+#[cfg(not(target_family = "wasm"))]
 pub fn fetch() -> Result<Vec<NewsItem>, String> {
     let agent = crate::assistant::http_agent(Duration::from_secs(15));
     let mut response = agent.get(FEED_URL).call().map_err(|e| e.to_string())?;

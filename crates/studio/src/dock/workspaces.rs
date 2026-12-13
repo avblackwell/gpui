@@ -39,10 +39,7 @@ pub struct Workspaces {
 
 /// The default file, or `None` if there is no home folder.
 pub fn default_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("design-studio").join("workspaces.json"))
+    Some(crate::platform::config_dir()?.join("workspaces.json"))
 }
 
 fn builtins() -> Vec<Workspace> {

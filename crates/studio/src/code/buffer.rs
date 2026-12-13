@@ -3,7 +3,7 @@
 //! indenting, comments, find and replace, and reformatting.
 
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use unicode_segmentation::UnicodeSegmentation;
 
