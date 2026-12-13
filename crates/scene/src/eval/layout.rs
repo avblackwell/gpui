@@ -672,11 +672,51 @@ impl Evaluator<'_> {
         };
         pos = placed_pos.unwrap_or(pos);
         len = placed_len.unwrap_or(len);
+        if let Some((slot_pos, slot_len)) = self.control_slot(id, parent, horizontal) {
+            return (slot_pos, slot_len);
+        }
         // Anchors apply on axes the parent does not manage.
         if placed_pos.is_none() {
             self.anchor_axis(id, parent, horizontal, &mut pos, &mut len);
         }
         (pos, len)
+    }
+
+    /// Where a control places the child it names as its `background` or `contentItem`,
+    /// as custom controls built on Qt Quick Templates do (`background: buttonBackground`):
+    /// the background fills the control and the content item fills it inside its
+    /// paddings, on each axis the child does not size itself.
+    fn control_slot(&self, id: ItemId, parent: ItemId, horizontal: bool) -> Option<(f64, f64)> {
+        let name = &self.doc.item(id)?.name;
+        let names = |prop: &str| {
+            self.doc
+                .file_binding(parent, prop)
+                .is_some_and(|expr| expr.source.trim() == name)
+        };
+        let len_prop = if horizontal { "width" } else { "height" };
+        let parent_len = self.axis(parent, horizontal).1;
+        if names("background") {
+            if self.is_declared(id, len_prop) {
+                return None;
+            }
+            return Some((0., parent_len));
+        }
+        if !names("contentItem") {
+            return None;
+        }
+        let padding = self.num(parent, "padding").unwrap_or(0.);
+        let side = |prop: &str| {
+            self.is_declared(parent, prop)
+                .then(|| self.num(parent, prop))
+                .flatten()
+                .unwrap_or(padding)
+        };
+        let (start, end) = if horizontal {
+            (side("leftPadding"), side("rightPadding"))
+        } else {
+            (side("topPadding"), side("bottomPadding"))
+        };
+        Some((start, (parent_len - start - end).max(0.)))
     }
 
     /// Where an anchor line of `target` is, in `parent`'s coordinates.
