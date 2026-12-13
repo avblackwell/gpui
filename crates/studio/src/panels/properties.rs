@@ -308,6 +308,12 @@ impl Properties {
         let doc = self.document.read(cx);
         let is_set = doc.is_set(id, spec.name);
         let inherited = doc.inherited_from(id, spec.name).is_some();
+        let animated = doc.is_animated(id, spec.name);
+        let keyed_here = doc
+            .timeline()
+            .and_then(|t| doc.scene().timeline(t))
+            .and_then(|t| t.group(id, spec.name))
+            .is_some_and(|g| g.at(doc.frame()).is_some());
         let value = doc.resolve(id, spec.name);
         let prop = spec.name;
 
@@ -315,7 +321,10 @@ impl Properties {
             .id(gpui::SharedString::from(format!("prop-label-{prop}")))
             .w(px(90.))
             .flex_none()
-            .text_color(if is_set {
+            .text_color(if animated {
+                // Animated by the shown timeline: edits write keyframes.
+                theme::animated()
+            } else if is_set {
                 theme::text()
             } else if inherited {
                 // Set by a state the active state extends.
@@ -412,6 +421,25 @@ impl Properties {
                     }))
             });
 
+        // Insert Keyframe: a keyframe at the playhead with the value shown now.
+        let keyframe = div()
+            .id(gpui::SharedString::from(format!("prop-keyframe-{prop}")))
+            .w(px(12.))
+            .flex_none()
+            .cursor_pointer()
+            .text_color(if keyed_here {
+                theme::animated()
+            } else if animated {
+                theme::text()
+            } else {
+                theme::text_muted()
+            })
+            .hover(|style| style.text_color(theme::animated()))
+            .child(if keyed_here { "◆" } else { "◇" })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                crate::timeline_commands::insert_keyframe(&this.document, id, prop, cx);
+            }));
+
         div()
             .flex()
             .items_center()
@@ -421,6 +449,7 @@ impl Properties {
             .text_xs()
             .child(label)
             .child(editor)
+            .child(keyframe)
             .child(reset)
     }
 }

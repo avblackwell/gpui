@@ -10,20 +10,26 @@
 //! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
 
 mod document;
+mod easing;
 mod history;
 mod id;
 mod op;
 mod qml;
 pub mod sample;
+mod timeline;
 mod transition;
 mod types;
 mod value;
 
 pub use document::{Item, SceneDocument, State};
+pub use easing::{bezier_value, named_types, named_value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
-pub use id::{ItemId, StateId, TransitionId};
+pub use id::{ItemId, StateId, TimelineId, TransitionId};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
 pub use qml::{LoadError, Loaded, FILE_EXTENSION};
+pub use timeline::{
+    interpolate, same_frame, Keyframe, KeyframeGroup, StateTimeline, Timeline, TimelineAnimation,
+};
 pub use transition::{Animation, AnimationKind, Easing, StateMatch, Transition};
 pub use types::{PropSpec, TypeInfo, TypeRegistry};
 pub use value::{Expr, PropKind, PropValue, Rect, Rgba, Vec2};

@@ -2,10 +2,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::timeline::{self as tl, TimelineWriter};
 use super::{format_value, quote, Entry, ItemLayout};
-use crate::{Animation, Easing, Item, ItemId, PropValue, SceneDocument, StateMatch, Transition};
+use crate::{
+    Animation, Easing, Item, ItemId, PropValue, SceneDocument, StateMatch, TimelineId, Transition,
+};
 
-const INDENT: &str = "    ";
+pub(super) const INDENT: &str = "    ";
 const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
 
 pub(super) fn write(doc: &SceneDocument) -> String {
@@ -18,9 +21,12 @@ pub(super) fn write(doc: &SceneDocument) -> String {
             .map(|item| (item.id, item.name.clone()))
             .collect(),
     };
-    writer
-        .out
-        .push_str(doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER));
+    let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
+    if doc.timelines().is_empty() {
+        writer.out.push_str(header);
+    } else {
+        writer.out.push_str(&tl::with_import(header));
+    }
     writer.item(doc.root(), 0);
     writer
         .out
@@ -51,6 +57,16 @@ fn referenced_items(doc: &SceneDocument) -> HashSet<ItemId> {
     for transition in doc.transitions() {
         referenced.extend(transition.animations.iter().filter_map(|a| a.target));
     }
+    for timeline in doc.timelines() {
+        referenced.extend(timeline.targets());
+        if timeline
+            .animations
+            .iter()
+            .any(|a| a.finished_state.is_some())
+        {
+            referenced.insert(doc.root());
+        }
+    }
     referenced
 }
 
@@ -64,6 +80,7 @@ enum Out<'a> {
     States,
     DefaultState,
     Transitions,
+    Timeline(TimelineId),
 }
 
 struct Writer<'d> {
@@ -134,6 +151,7 @@ impl<'d> Writer<'d> {
                 Out::States => self.states(inner),
                 Out::DefaultState => self.default_state(inner),
                 Out::Transitions => self.transitions(inner),
+                Out::Timeline(id) => self.timeline(id, inner),
             }
         }
         self.indent(depth);
@@ -180,6 +198,7 @@ impl<'d> Writer<'d> {
         let mut has_states = false;
         let mut has_default = false;
         let mut has_transitions = false;
+        let mut timelines_written = HashSet::new();
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -226,6 +245,11 @@ impl<'d> Writer<'d> {
                         plan.push(Out::Transitions);
                     }
                 }
+                Entry::Timeline(id) => {
+                    if is_root && doc.timeline(*id).is_some() && timelines_written.insert(*id) {
+                        plan.push(Out::Timeline(*id));
+                    }
+                }
             }
         }
 
@@ -263,6 +287,13 @@ impl<'d> Writer<'d> {
             plan.insert(0, Out::Id);
         }
         plan.extend(children.map(Out::Child));
+        if is_root {
+            for timeline in doc.timelines() {
+                if !timelines_written.contains(&timeline.id) {
+                    plan.push(Out::Timeline(timeline.id));
+                }
+            }
+        }
         if is_root && !has_states && !self.doc.states().is_empty() {
             plan.push(Out::States);
         }
@@ -455,6 +486,28 @@ impl<'d> Writer<'d> {
         self.out.push('}');
     }
 
+    /// Writes a `Timeline { ... }` member: as it was read while unchanged, else generated.
+    fn timeline(&mut self, id: TimelineId, depth: usize) {
+        let doc = self.doc;
+        let Some(timeline) = doc.timeline(id) else {
+            return;
+        };
+        match doc.qml.timelines.get(&id) {
+            Some((read, text, column)) if read == timeline && tl::names_unchanged(doc, read) => {
+                self.text_block(depth, text, *column);
+            }
+            _ => {
+                self.indent(depth);
+                let writer = TimelineWriter {
+                    doc,
+                    names: &self.names,
+                };
+                writer.timeline(timeline, depth, &mut self.out);
+                self.out.push('\n');
+            }
+        }
+    }
+
     fn states(&mut self, depth: usize) {
         let doc = self.doc;
         let order: HashMap<ItemId, usize> = doc
@@ -519,6 +572,11 @@ impl<'d> Writer<'d> {
                 self.indent(d + 1);
                 self.out.push_str("}\n");
             }
+            let writer = TimelineWriter {
+                doc,
+                names: &self.names,
+            };
+            writer.state_changes(state.id, d + 1, &mut self.out);
             self.indent(d);
             self.out.push('}');
             if index + 1 < states.len() {

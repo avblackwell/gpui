@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::syntax::{self, Member, MemberKind, Node, Object, Value};
+use super::timeline::{self as tl, StateChanges};
 use super::{
     parse_value, unquote, DefaultStateSource, Entry, ItemLayout, LoadError, Loaded, QmlSource,
 };
 use crate::document::is_valid_name;
 use crate::{
     Animation, AnimationKind, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue,
-    SceneDocument, State, StateId, StateMatch, Subtree, Transition, TransitionId, TypeRegistry,
+    SceneDocument, State, StateId, StateMatch, Subtree, Timeline, TimelineId, Transition,
+    TransitionId, TypeRegistry,
 };
 
 /// An item as read, before names and ids are settled.
@@ -25,6 +27,8 @@ struct Draft<'a> {
     states: Option<&'a Member<'a>>,
     default_state: Option<&'a Member<'a>>,
     transitions: Option<&'a Member<'a>>,
+    /// The root's `Timeline` objects, with the id each will have.
+    timelines: Vec<(&'a Object<'a>, &'a Member<'a>, TimelineId)>,
     // Settled in `assign_names`.
     id: ItemId,
     implicit: bool,
@@ -91,9 +95,17 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
         insert(child, root.id, &mut doc, &mut source, &id_of)?;
     }
 
+    // Names of timelines (`true`) and their animations (`false`), for state changes.
+    let mut timeline_names: HashMap<String, bool> = HashMap::new();
+    for (object, _, _) in &root.timelines {
+        let (name, animations) = tl::declared_names(object);
+        timeline_names.extend(name.map(|n| (n.to_string(), true)));
+        timeline_names.extend(animations.into_iter().map(|n| (n.to_string(), false)));
+    }
+    let mut state_changes: Vec<(StateId, StateChanges)> = Vec::new();
     let mut states_ok = true;
     if let Some(member) = states_member {
-        match read_states(member, &doc, &id_of) {
+        match read_states(member, &doc, &id_of, &timeline_names, &mut state_changes) {
             Some(states) => {
                 // Add them all, then link `extend`, so a state may extend a later one.
                 let mut extends = Vec::new();
@@ -130,6 +142,79 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
                  kept as text and not listed.",
                 line_of(text, member.text)
             ));
+        }
+    }
+
+    // Timelines, and what the states do with them.
+    let read_timelines = |doc: &SceneDocument, states_ok: bool| -> Vec<Option<Timeline>> {
+        let state_of = |name: &str| {
+            states_ok
+                .then(|| doc.find_state(name).map(|state| state.id))
+                .flatten()
+        };
+        root.timelines
+            .iter()
+            .enumerate()
+            .map(|(index, (object, _, _))| tl::read_timeline(object, index, doc, &state_of, &id_of))
+            .collect()
+    };
+    let mut timelines = read_timelines(&doc, states_ok);
+    if states_ok && !state_changes.is_empty() {
+        let mut read: Vec<Timeline> = timelines.iter().flatten().cloned().collect();
+        match tl::apply_state_changes(&mut read, &state_changes) {
+            Some(()) => {
+                let mut read = read.into_iter();
+                for slot in timelines.iter_mut().filter(|slot| slot.is_some()) {
+                    *slot = read.next();
+                }
+            }
+            None => {
+                // The states bind timelines in a way the model cannot hold: keep both as
+                // text.
+                doc.states.clear();
+                states_ok = false;
+                if let Some(member) = states_member {
+                    preserve(&mut source, root.id, Entry::States, member);
+                    warnings.push(format!(
+                        "Line {}: the states use features the editor cannot edit yet, so \
+                         they are kept as text and not listed.",
+                        line_of(text, member.text)
+                    ));
+                }
+                timelines = read_timelines(&doc, false);
+            }
+        }
+    }
+    let mut timeline_index = 0;
+    for ((_, member, id), timeline) in root.timelines.iter().zip(timelines) {
+        match timeline {
+            Some(timeline) => {
+                source.timelines.insert(
+                    timeline.id,
+                    (timeline.clone(), member.text.to_string(), member.column),
+                );
+                doc.apply(Op::AddTimeline {
+                    timeline,
+                    index: timeline_index,
+                })?;
+                timeline_index += 1;
+            }
+            None => {
+                let layout = source.items.get_mut(&root.id).expect("root layout exists");
+                for slot in &mut layout.entries {
+                    if matches!(slot, Entry::Timeline(slot_id) if slot_id == id) {
+                        *slot = Entry::Text {
+                            text: format!("{}{}", member.text, member.trailing),
+                            column: member.column,
+                        };
+                    }
+                }
+                warnings.push(format!(
+                    "Line {}: the timeline uses features the editor cannot edit yet, so it is \
+                     kept as text and not listed.",
+                    line_of(text, member.text)
+                ));
+            }
         }
     }
 
@@ -201,7 +286,7 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
 /// `raw` with up to `column` characters of indentation taken off its continuation lines,
 /// so a multi-line value does not depend on how deeply its item was nested. Writing adds
 /// the new depth back.
-fn dedent(raw: &str, column: usize) -> String {
+pub(super) fn dedent(raw: &str, column: usize) -> String {
     let mut lines = raw.split('\n');
     let mut out = lines.next().unwrap_or_default().to_string();
     for line in lines {
@@ -329,6 +414,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         states: None,
         default_state: None,
         transitions: None,
+        timelines: Vec::new(),
         id: ItemId::new(),
         implicit: false,
     };
@@ -348,6 +434,13 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
             Node::Member(member) => member,
         };
         match &member.kind {
+            MemberKind::Object(child) if is_root && tl::is_timeline(child.type_name) => {
+                let index = draft.timelines.len();
+                let id = TimelineId::from_qml(tl::object_name(child), index);
+                draft.timelines.push((child, member, id));
+                draft.entries.push(DraftEntry::Done(Entry::Timeline(id)));
+                draft.entries.extend(trailing_entry(member));
+            }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
                 draft.children.push(self::draft(child, types, false));
                 draft.entries.push(DraftEntry::Done(Entry::Child));
@@ -451,6 +544,10 @@ fn collect_names(draft: &Draft<'_>, taken: &mut HashSet<String>) -> Result<(), L
             return Err(OpError::DuplicateName(name.clone()).into());
         }
     }
+    for (object, _, _) in &draft.timelines {
+        let (name, animations) = tl::declared_names(object);
+        taken.extend(name.into_iter().chain(animations).map(str::to_string));
+    }
     draft
         .children
         .iter()
@@ -500,6 +597,8 @@ fn read_states(
     member: &Member<'_>,
     doc: &SceneDocument,
     id_of: &impl Fn(&str) -> Option<ItemId>,
+    timeline_names: &HashMap<String, bool>,
+    timeline_changes: &mut Vec<(StateId, StateChanges)>,
 ) -> Option<Vec<(State, Option<String>)>> {
     let MemberKind::Property { value, .. } = &member.kind else {
         return None;
@@ -530,6 +629,7 @@ fn read_states(
         let mut when = None;
         let mut extend = None;
         let mut overrides = BTreeMap::new();
+        let mut timelines = StateChanges::default();
         for node in &object.nodes {
             let member = match node {
                 Node::Blank => continue,
@@ -550,7 +650,14 @@ fn read_states(
                     value: Value::Expr(raw),
                 } if extend.is_none() => extend = Some(unquote(raw.trim())?),
                 MemberKind::Object(changes) if changes.type_name == "PropertyChanges" => {
-                    read_changes(changes, doc, id_of, &mut overrides)?;
+                    read_changes(
+                        changes,
+                        doc,
+                        id_of,
+                        &mut overrides,
+                        timeline_names,
+                        &mut timelines,
+                    )?;
                 }
                 _ => return None,
             }
@@ -560,6 +667,7 @@ fn read_states(
             return None;
         }
         let extend = extend.filter(|extend| !extend.is_empty());
+        timeline_changes.push((StateId::from_qml_name(&name), timelines));
         states.push((
             State {
                 id: StateId::from_qml_name(&name),
@@ -582,7 +690,47 @@ fn read_changes(
     doc: &SceneDocument,
     id_of: &impl Fn(&str) -> Option<ItemId>,
     overrides: &mut BTreeMap<(ItemId, PropName), PropValue>,
+    timeline_names: &HashMap<String, bool>,
+    timelines: &mut StateChanges,
 ) -> Option<()> {
+    // `target: timeline` binds a timeline to the state.
+    let timeline_target = changes.nodes.iter().find_map(|node| match node {
+        Node::Member(Member {
+            kind:
+                MemberKind::Property {
+                    name: "target",
+                    value: Value::Expr(raw),
+                },
+            ..
+        }) => timeline_names
+            .get(raw.trim())
+            .map(|is_timeline| (raw.trim(), *is_timeline)),
+        _ => None,
+    });
+    if let Some((target, is_timeline)) = timeline_target {
+        let mut values = Vec::new();
+        for node in &changes.nodes {
+            match node {
+                Node::Blank => {}
+                Node::Member(Member {
+                    kind:
+                        MemberKind::Property {
+                            name,
+                            value: Value::Expr(raw),
+                        },
+                    trailing: "",
+                    ..
+                }) if *name != "target" => values.push((*name, raw.trim().to_string())),
+                Node::Member(Member {
+                    kind: MemberKind::Property { name: "target", .. },
+                    trailing: "",
+                    ..
+                }) => {}
+                _ => return None,
+            }
+        }
+        return tl::read_state_change(target, &values, is_timeline, timelines);
+    }
     let mut target = None;
     let mut values = Vec::new();
     for node in &changes.nodes {

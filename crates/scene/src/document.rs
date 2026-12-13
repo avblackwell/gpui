@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use crate::qml::QmlSource;
 use crate::{
-    value::Expr, ItemId, PropName, PropValue, StateId, Transition, TransitionId, TypeInfo,
-    TypeName, TypeRegistry,
+    value::Expr, ItemId, PropName, PropValue, StateId, Timeline, TimelineId, Transition,
+    TransitionId, TypeInfo, TypeName, TypeRegistry,
 };
 
 /// One item in the scene, such as a Rectangle or a Text.
@@ -83,6 +83,8 @@ pub struct SceneDocument {
     pub(crate) default_state: Option<StateId>,
     /// Ordered, like QML's `transitions` list.
     pub(crate) transitions: Vec<Transition>,
+    /// Keyframe timelines, written as `Timeline` objects in the root.
+    pub(crate) timelines: Vec<Timeline>,
     pub(crate) types: Arc<TypeRegistry>,
     /// Bumped once per committed edit, undo or redo.
     pub(crate) revision: u64,
@@ -99,6 +101,7 @@ impl PartialEq for SceneDocument {
             && self.states == other.states
             && self.default_state == other.default_state
             && self.transitions == other.transitions
+            && self.timelines == other.timelines
     }
 }
 
@@ -127,6 +130,7 @@ impl SceneDocument {
             states: Vec::new(),
             default_state: None,
             transitions: Vec::new(),
+            timelines: Vec::new(),
             types,
             revision: 0,
             qml: Arc::default(),
@@ -240,13 +244,40 @@ impl SceneDocument {
         self.transitions.iter().position(|t| t.id == id)
     }
 
-    /// Whether `name` is used as a QML id by an item or a transition.
+    /// Whether `name` is used as a QML id by an item, a transition, a timeline or a
+    /// timeline animation.
     pub fn name_in_use(&self, name: &str) -> bool {
         self.find_by_name(name).is_some()
             || self
                 .transitions
                 .iter()
                 .any(|t| t.name.as_deref() == Some(name))
+            || self.timelines.iter().any(|t| t.names().any(|n| n == name))
+    }
+
+    pub fn timelines(&self) -> &[Timeline] {
+        &self.timelines
+    }
+
+    pub fn timeline(&self, id: TimelineId) -> Option<&Timeline> {
+        self.timelines.iter().find(|t| t.id == id)
+    }
+
+    pub fn timeline_index(&self, id: TimelineId) -> Option<usize> {
+        self.timelines.iter().position(|t| t.id == id)
+    }
+
+    /// The value `timeline` gives `prop` of `id` at `frame`, if the timeline exists, is
+    /// enabled and animates that property.
+    pub fn animated_value(
+        &self,
+        timeline: TimelineId,
+        frame: f64,
+        id: ItemId,
+        prop: &str,
+    ) -> Option<PropValue> {
+        let timeline = self.timeline(timeline).filter(|t| t.enabled)?;
+        timeline.value_at(id, prop, frame)
     }
 
     /// Every property any state overrides, as (item, property) in tree order: what a new

@@ -17,7 +17,20 @@ The window shows a sample scene from the shared document model:
   ends to change its duration (snapping to 10 ms), and set the selected bar's delay,
   duration and easing below. "+ Changed properties" adds a bar for every property the
   states change; new transitions start with them. − and + zoom the time ruler.
-- **Timeline** (next tab): placeholder keyframe tracks and playhead.
+- **Timeline** (next tab): keyframe animation. Pick or add a timeline; the toolbar jumps to
+  the start, the previous or next keyframe and the end, takes a frame number, and plays (▶ or
+  Space while the Timeline has focus). Click or drag the ruler to move the playhead; the
+  canvas and Properties show the animated values there. Each animated property is a track
+  grouped under its item: drag a keyframe to move it, click it to set its value, frame and
+  easing below, Delete removes it. Per item, Copy and Paste move all its keyframes to another
+  item and ✕ deletes them; the swatch on a track changes its color. **● Rec** turns on record
+  mode: changing a property in the base state (typing, scrubbing or dragging on the canvas)
+  writes a keyframe at the playhead. A property the timeline already animates (orange in
+  Properties) always edits its keyframe. ◇ next to any property inserts a keyframe with its
+  current value. **Settings** edit the start and end frames, whether the timeline is enabled,
+  a binding that drives the current frame (such as `slider.value`), the timeline animations
+  (from, to, duration, loops, ping-pong, run at start, state to go to when finished, ▶
+  Preview), and what each state does with the timeline (run an animation or hold a frame).
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -35,13 +48,16 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.qml` opens a file at start.
 - The editor edits items of its built-in types (`Item`, `Rectangle`, `Text`, `Image`, `Row`,
   `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text,
-  and the root's `states` (with `when` and `extend`), default `state` and `transitions`.
+  the root's `states` (with `when` and `extend`), default `state` and `transitions`, and its
+  `Timeline` objects (QtQuick.Timeline: keyframe groups, timeline animations and the
+  `PropertyChanges` that bind them to states).
   Everything else in the file (imports, comments, signal handlers, functions, unknown
   properties, objects of other types) is kept as text and written back in place.
 - Transitions are read from `PropertyAnimation`, `NumberAnimation` and `ColorAnimation`,
   nested in any `ParallelAnimation` and `SequentialAnimation` with `PauseAnimation`s, and
   written in Qt Design Studio's form. A transition you have not changed is written back
-  exactly as it was read.
+  exactly as it was read. The same goes for timelines; saving a new timeline adds
+  `import QtQuick.Timeline 1.0` if the file lacks it.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
   their original text, so an edit changes only the lines it touches. Files are written with
   4-space indents and one member per line; a file already in that style saves unchanged.
@@ -77,6 +93,8 @@ sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev mesa-vulka
 crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
   transition.rs    Transition, Animation, Easing
+  timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
+  easing.rs        evaluating Qt's named easing curves and bezier curves
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
   types.rs         TypeRegistry: built-in types, their properties and defaults
@@ -91,6 +109,7 @@ crates/studio/src/
   selection.rs     the shared Selection entity
   commands.rs      add, delete and reorder items
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
+  timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, save and save as, and the "save changes?" prompt
   actions.rs       editor actions and key bindings
   text_field.rs    single-line text field with its own typing undo
