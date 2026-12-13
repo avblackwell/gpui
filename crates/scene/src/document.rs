@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::annotation::{Annotation, FileAnnotation};
 use crate::qml::QmlSource;
 use crate::{
     value::Expr, Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline,
@@ -26,6 +27,8 @@ pub struct Item {
     pub connections: Vec<Connection>,
     /// Editor-only flags, saved in the file's Designer block.
     pub editor: EditorFlags,
+    /// Review comments on the item, saved in the file's Designer block.
+    pub annotation: Option<Annotation>,
 }
 
 /// How the editor treats an item, without changing what the QML does.
@@ -50,6 +53,7 @@ impl Item {
             custom: Vec::new(),
             connections: Vec::new(),
             editor: EditorFlags::default(),
+            annotation: None,
         }
     }
 
@@ -111,6 +115,8 @@ pub struct SceneDocument {
     /// Modules imported by edits since loading, such as `QtQuick.Layouts` when a layout is
     /// added. Written after the file's own imports.
     pub(crate) imports: Vec<String>,
+    /// Review comments on the whole file and its review status.
+    pub(crate) file_annotation: FileAnnotation,
 }
 
 /// Documents are equal when their content is: the type registry, revision and file
@@ -124,6 +130,7 @@ impl PartialEq for SceneDocument {
             && self.transitions == other.transitions
             && self.timelines == other.timelines
             && self.imports == other.imports
+            && self.file_annotation == other.file_annotation
     }
 }
 
@@ -157,11 +164,17 @@ impl SceneDocument {
             revision: 0,
             qml: Arc::default(),
             imports: Vec::new(),
+            file_annotation: FileAnnotation::default(),
         }
     }
 
     pub fn root(&self) -> ItemId {
         self.root
+    }
+
+    /// Review comments on the whole file and its review status.
+    pub fn file_annotation(&self) -> &FileAnnotation {
+        &self.file_annotation
     }
 
     pub fn revision(&self) -> u64 {

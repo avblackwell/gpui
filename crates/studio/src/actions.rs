@@ -30,6 +30,10 @@ actions!(
         IsolateSelection,
         /// Show every item again after Isolate Selection.
         ShowAll,
+        /// Edit the selected item's annotation.
+        EditAnnotation,
+        /// Edit the file's annotation and review status.
+        EditFileAnnotation,
     ]
 );
 

@@ -31,19 +31,23 @@ pub(super) fn write(doc: &SceneDocument) -> String {
         writer.out.push_str(&tl::with_import(&header));
     }
     writer.item(doc.root(), 0);
-    let flags = doc
-        .flatten()
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, (id, _))| {
-            let flags = doc.item(id)?.editor;
-            (flags != crate::EditorFlags::default()).then_some((index, flags))
-        })
-        .collect();
+    let mut data = super::designer::DesignerData {
+        file: doc.file_annotation.clone(),
+        ..Default::default()
+    };
+    for (index, (id, _)) in doc.flatten().into_iter().enumerate() {
+        let Some(item) = doc.item(id) else { continue };
+        if item.editor != crate::EditorFlags::default() {
+            data.flags.insert(index, item.editor);
+        }
+        if let Some(annotation) = item.annotation.as_ref().filter(|a| !a.is_empty()) {
+            data.annotations.insert(index, annotation.clone());
+        }
+    }
     let footer = doc.qml.footer.as_deref().unwrap_or("\n");
     writer
         .out
-        .push_str(&super::designer::write_flags(footer, &flags));
+        .push_str(&super::designer::write(footer, &data));
     writer.out
 }
 

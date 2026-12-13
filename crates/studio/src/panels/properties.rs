@@ -1295,7 +1295,39 @@ impl Render for Properties {
                         .child(div().flex_1().h(px(18.)).child(fields.name.clone())),
                 )
             })
-            .child(div().text_color(theme::text_muted()).child(context));
+            .child(div().text_color(theme::text_muted()).child(context))
+            .when(single, |summary| {
+                let annotation = doc
+                    .scene()
+                    .item(ids[0])
+                    .and_then(|item| item.annotation.clone());
+                let label = match &annotation {
+                    Some(a) => {
+                        let count = a.comments.len();
+                        format!(
+                            "Edit Annotation ({count} comment{})",
+                            if count == 1 { "" } else { "s" }
+                        )
+                    }
+                    None => "Add Annotation".to_string(),
+                };
+                summary.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(small_button("properties-annotation", label, true).on_click(
+                            cx.listener(|_, _, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::EditAnnotation), cx)
+                            }),
+                        ))
+                        .children(
+                            annotation
+                                .filter(|a| !a.name.is_empty())
+                                .map(|a| div().text_color(theme::text_muted()).child(a.name)),
+                        ),
+                )
+            });
 
         let specs = common_specs(doc.scene(), &ids);
         let mut groups: Vec<&'static str> = Vec::new();

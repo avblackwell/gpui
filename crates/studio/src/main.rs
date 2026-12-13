@@ -1,6 +1,7 @@
 //! Entry point: opens the editor window.
 
 mod actions;
+mod annotation_editor;
 mod assets;
 mod code;
 mod commands;

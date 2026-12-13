@@ -9,6 +9,7 @@
 //!
 //! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
 
+mod annotation;
 pub mod catalog;
 mod document;
 mod easing;
@@ -24,6 +25,7 @@ mod transition;
 mod types;
 mod value;
 
+pub use annotation::{Annotation, Comment, FileAnnotation, ReviewStatus};
 pub use document::{EditorFlags, Item, SceneDocument, State};
 pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,

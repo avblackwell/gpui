@@ -382,7 +382,7 @@ mod tests {
             let (hidden, _) = doc.read(cx).canvas_filter();
             assert!(hidden.contains(&a) && hidden.contains(&b));
             let qml = doc.read(cx).scene().to_qml();
-            assert!(qml.contains("D{i:1;locked:true;invisible:true}"), "{qml}");
+            assert!(qml.contains("D{i:1;invisible:true;locked:true}"), "{qml}");
             let reread = scene::SceneDocument::from_qml(&qml).unwrap().document;
             assert_eq!(
                 reread.find_by_name("b").unwrap().editor,
