@@ -511,7 +511,6 @@ impl SceneRenderer<'_> {
         let Some(item) = eval.document().item(id) else {
             return base;
         };
-        let text = |prop: &str| eval.text(id, prop).unwrap_or_default();
         match item.type_name.as_str() {
             "Rectangle" => {
                 let radius = eval
@@ -562,34 +561,11 @@ impl SceneRenderer<'_> {
             }
             "Text" => self.text(id, base),
             "Image" => self.image(id, base, size),
-            "Button" => base
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgb(0xe0e0e0))
-                .text_size(self.f(14.))
-                .text_color(rgb(0x26282a))
-                .when(!eval.bool(id, "enabled").unwrap_or(true), |el| {
-                    el.text_color(rgb(0xa0a0a0))
-                })
-                .child(text("text")),
-            "TextField" => {
-                let value = text("text");
-                let (label, color) = if value.is_empty() {
-                    (text("placeholderText"), rgb(0x909090))
-                } else {
-                    (value, rgb(0x202020))
-                };
-                base.flex()
-                    .items_center()
-                    .px(self.f(10.))
-                    .bg(gpui::white())
-                    .border_1()
-                    .border_color(rgb(0xbdbebf))
-                    .text_size(self.f(14.))
-                    .text_color(color)
-                    .whitespace_nowrap()
-                    .child(label)
+            name if crate::controls_paint::is_control(name) => {
+                match crate::controls_paint::control(eval, id, size, self.scale) {
+                    Some(children) => base.children(children),
+                    None => base,
+                }
             }
             // Item and the positioners and layouts draw nothing themselves.
             _ => base,

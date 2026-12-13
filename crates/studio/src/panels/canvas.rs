@@ -31,6 +31,7 @@ use super::components::DraggedComponent;
 use super::{panel_header, small_button, track_drag};
 use crate::actions::secondary;
 use crate::commands;
+use crate::controls_paint;
 use crate::document::Document;
 use crate::graph::{capture_bounds, polyline};
 use crate::render::{GpuiMeasure, ItemBox, SceneRenderer};
@@ -148,6 +149,8 @@ pub struct Canvas {
     size_fields: Option<(Entity<TextField>, Entity<TextField>)>,
     show_size: bool,
     zoom_menu: bool,
+    /// The controls style menu is open.
+    style_menu: bool,
     color: usize,
     /// Clicking the canvas focuses it, which commits any property field being edited and
     /// sends Escape to the workspace (to cancel a drag) rather than to that field.
@@ -202,6 +205,7 @@ impl Canvas {
             size_fields: None,
             show_size: false,
             zoom_menu: false,
+            style_menu: false,
             color: 0,
             focus_handle: cx.focus_handle(),
             seen_file: 0,
@@ -775,6 +779,9 @@ impl Canvas {
         let zoom_menu = self
             .zoom_menu
             .then(|| deferred(self.zoom_menu(cx)).with_priority(1));
+        let style_menu = self
+            .style_menu
+            .then(|| deferred(self.style_menu(cx)).with_priority(1));
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             small_button(id, label, true).when(on, |b| b.bg(theme::selection()))
         };
@@ -865,6 +872,23 @@ impl Canvas {
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_size(window, cx))),
             )
             .children(size_fields)
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        small_button(
+                            "canvas-style",
+                            format!("{} ▾", controls_paint::current().name()),
+                            true,
+                        )
+                        .debug_selector(|| "canvas-style".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.style_menu = !this.style_menu;
+                            cx.notify();
+                        })),
+                    )
+                    .children(style_menu),
+            )
             .child(div().flex().gap_1().children(swatches))
             .child(
                 div()
@@ -907,6 +931,65 @@ impl Canvas {
                             .on_click(cx.listener(|this, _, _, cx| this.fit_selection(cx))),
                     ),
             )
+    }
+
+    /// The Qt Quick Controls styles, to draw controls in and save as the project's style.
+    fn style_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = controls_paint::current();
+        div()
+            .occlude()
+            .absolute()
+            .top(px(22.))
+            .left_0()
+            .flex()
+            .flex_col()
+            .py_1()
+            .bg(theme::header_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_lg()
+            .text_xs()
+            .whitespace_nowrap()
+            .children(controls_paint::Style::ALL.into_iter().map(|style| {
+                div()
+                    .id(SharedString::from(format!("style-{}", style.name())))
+                    .debug_selector(move || format!("style-{}", style.name()))
+                    .px_3()
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .text_color(theme::text())
+                    .when(style == current, |el| el.bg(theme::selection()))
+                    .hover(|el| el.bg(theme::selection()))
+                    .child(style.name())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_style(style, cx)))
+            }))
+    }
+
+    /// Draws controls in `style` and saves it as the project's style in
+    /// `qtquickcontrols2.conf`, where Qt reads it.
+    pub fn set_style(&mut self, style: controls_paint::Style, cx: &mut Context<Self>) {
+        self.style_menu = false;
+        controls_paint::set_current(style);
+        let path = self.document.read(cx).path().map(|p| p.to_path_buf());
+        if let Some((file, dir)) = path.as_deref().and_then(|p| Some((p, p.parent()?))) {
+            let conf = controls_paint::find_conf(dir).unwrap_or_else(|| {
+                crate::handoff::find_project(file)
+                    .and_then(|project| project.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_else(|| dir.to_path_buf())
+                    .join(controls_paint::CONF_FILE)
+            });
+            let old = std::fs::read_to_string(&conf).unwrap_or_default();
+            let new = controls_paint::write_style(&old, style);
+            if new != old {
+                if let Err(err) = std::fs::write(&conf, new) {
+                    let message = format!("Could not save the style to {}: {err}", conf.display());
+                    self.document
+                        .update(cx, |doc, cx| doc.report_error(message, cx));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn zoom_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1038,6 +1121,19 @@ impl Render for Canvas {
         );
         if serial != self.seen_file && w > 0. {
             self.seen_file = serial;
+            // Controls draw in the style the file's project sets.
+            let dir = self
+                .document
+                .read(cx)
+                .path()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let style = dir
+                .as_deref()
+                .and_then(controls_paint::find_conf)
+                .and_then(|conf| std::fs::read_to_string(conf).ok())
+                .and_then(|text| controls_paint::read_style(&text))
+                .unwrap_or(controls_paint::Style::Basic);
+            controls_paint::set_current(style);
             // Another file starts at 100%, or zoomed out to fit.
             self.zoom = if (root.x > w || root.y > h) && root.x > 0. && root.y > 0. {
                 ((w / root.x).min(h / root.y) * 0.9).clamp(MIN_ZOOM, MAX_ZOOM)
@@ -1269,5 +1365,47 @@ impl Render for Canvas {
                         ))
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use crate::controls_paint::{self, Style};
+    use crate::workspace::Workspace;
+
+    #[gpui::test]
+    fn the_style_picker_draws_and_saves_the_projects_style(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("App.qmlproject"), "Project {}\n").unwrap();
+        let content = dir.path().join("content");
+        std::fs::create_dir(&content).unwrap();
+        let file = content.join("Screen.ui.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\nimport QtQuick.Controls\n\nItem {\n    width: 200\n    height: 100\n    Button { text: \"Go\" }\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector}"))
+                .center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        click("canvas-style", cx);
+        click("style-Material", cx);
+        assert_eq!(controls_paint::current(), Style::Material);
+        // Saved beside the project file, where Qt reads it.
+        let conf = std::fs::read_to_string(dir.path().join(controls_paint::CONF_FILE)).unwrap();
+        assert_eq!(conf, "[Controls]\nStyle=Material\n");
+        assert!(cx.debug_bounds("style-Basic").is_none(), "the menu closes");
+        controls_paint::set_current(Style::Basic);
     }
 }

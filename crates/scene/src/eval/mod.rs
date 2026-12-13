@@ -610,13 +610,20 @@ impl<'a> Evaluator<'a> {
         let Some(item) = self.doc.item(id) else {
             return Vec::new();
         };
-        // A Flipable shows its first visual child, or turned around, its second.
-        let flip_side = (item.type_name == "FlipableItem").then(|| {
-            let back = crate::studio_shapes::shows_back(
+        // A Flipable shows its first visual child, or turned around, its second; a stack
+        // shows its current one.
+        let flip_side = match item.type_name.as_str() {
+            "FlipableItem" => Some(usize::from(crate::studio_shapes::shows_back(
                 self.raw(id, "flipAngle").as_number().unwrap_or(0.),
-            );
-            usize::from(back)
-        });
+            ))),
+            "StackLayout" | "SwipeView" => Some(
+                self.raw(id, "currentIndex")
+                    .as_number()
+                    .unwrap_or(0.)
+                    .max(0.) as usize,
+            ),
+            _ => None,
+        };
         let mut children: Vec<(f64, ItemId)> = item
             .children
             .iter()
