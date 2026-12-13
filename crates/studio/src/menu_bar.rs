@@ -52,6 +52,7 @@ pub fn menus() -> Vec<MenuSpec> {
                 cmd("New Project...", Some("ctrl-shift-n"), NewProject),
                 Separator,
                 cmd("Open...", Some("ctrl-o"), OpenFile),
+                cmd("Import Design (Qt Bridge)...", None, ImportDesign),
                 Separator,
                 cmd("Save", Some("ctrl-s"), Save),
                 cmd("Save As...", Some("ctrl-shift-s"), SaveAs),

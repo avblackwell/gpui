@@ -64,6 +64,8 @@ actions!(
         GoIntoComponent,
         /// Return from a component to the file it was entered from.
         GoBackFromComponent,
+        /// Import a Qt Bridge export from a design tool.
+        ImportDesign,
     ]
 );
 

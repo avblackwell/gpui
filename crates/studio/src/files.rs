@@ -293,6 +293,72 @@ pub fn file_types(path: &Path) -> scene::TypeRegistry {
     }
 }
 
+/// Asks for a Qt Bridge export (`.qtbridge`, or its `.metadata` file) and imports it into
+/// the open file's folder, merging with an earlier import. Logs what changed to Output and
+/// opens the first imported screen.
+pub fn import_design(
+    document: Entity<Document>,
+    output: Entity<crate::output::OutputLog>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()> {
+    let Some(project) = document
+        .read(cx)
+        .path()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        document.update(cx, |doc, cx| {
+            doc.report_error(
+                "Save the file first: the design is imported into its folder.",
+                cx,
+            )
+        });
+        return Task::ready(());
+    };
+    window.spawn(cx, async move |cx| {
+        let Ok(prompt) = cx.update(|_, cx| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Import".into()),
+            })
+        }) else {
+            return;
+        };
+        let Ok(Ok(Some(paths))) = prompt.await else {
+            return;
+        };
+        let Some(package) = paths.into_iter().next() else {
+            return;
+        };
+        let target = project.clone();
+        let result = cx
+            .background_spawn(async move {
+                let package = crate::bridge_import::read_package(&package)?;
+                crate::bridge_import::import(&package, &target)
+            })
+            .await;
+        let _ = cx.update(|_, cx| match result {
+            Ok(report) => {
+                output.update(cx, |log, cx| {
+                    log.push(crate::output::Source::Editor, false, report.summary(), cx)
+                });
+                if let Some(first) = report.files.first() {
+                    open_path(document.clone(), first.clone(), cx).detach();
+                }
+            }
+            Err(message) => {
+                output.update(cx, |log, cx| {
+                    log.push(crate::output::Source::Editor, true, message.clone(), cx)
+                });
+                document.update(cx, |doc, cx| doc.report_error(message, cx));
+            }
+        });
+    })
+}
+
 /// Starts a new, untitled file next to the files already open.
 pub fn new_document(document: Entity<Document>, _: &mut Window, cx: &mut App) -> Task<()> {
     document.update(cx, |doc, cx| doc.open_scene(blank_scene(), None, cx));
@@ -633,5 +699,60 @@ mod tests {
         let leftovers = std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(leftovers, 1, "no temporary files are left behind");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn import_design_writes_and_opens_the_screen(cx: &mut TestAppContext) {
+        let dir = TempDir::new("import-design");
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let output = workspace.read_with(cx, |w, _| w.output().clone());
+
+        // Without a saved file there is no folder to import into.
+        cx.update(|window, cx| import_design(document.clone(), output.clone(), window, cx))
+            .detach();
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_new_path());
+        document.read_with(cx, |doc, _| {
+            assert!(doc.last_error().unwrap().contains("Save the file first"))
+        });
+
+        let main = dir.0.join("main.qml");
+        std::fs::write(&main, scene::sample::screen01().to_qml()).unwrap();
+        cx.update(|_, cx| open_path(document.clone(), main.clone(), cx))
+            .detach();
+        cx.run_until_parked();
+        let metadata = dir.0.join("design.metadata");
+        std::fs::write(
+            &metadata,
+            r#"{"documentInfo":{"name":"Home"},"artboards":[{"name":"Home","x":0,"y":0,
+            "width":320,"height":480,"layerIndex":0,
+            "metadata":{"qmlId":"home","uuid":"u1","exportType":"component"},
+            "children":[{"name":"Hello","x":10,"y":20,"width":100,"height":30,"layerIndex":0,
+            "metadata":{"qmlId":"hello","uuid":"u2","exportType":"child",
+            "textDetails":{"fontSize":20,"contents":"Hello"}}}]}]}"#,
+        )
+        .unwrap();
+        cx.update(|window, cx| import_design(document.clone(), output.clone(), window, cx))
+            .detach();
+        cx.run_until_parked();
+        cx.simulate_path_prompt_response(|_| Some(vec![metadata]));
+        cx.run_until_parked();
+
+        let home = dir.0.join("Home.qml");
+        assert!(home.exists());
+        document.read_with(cx, |doc, _| {
+            assert_eq!(doc.path(), Some(home.as_path()));
+            assert!(doc.scene().find_by_name("hello").is_some());
+        });
+        output.read_with(cx, |log, _| {
+            let last = log.lines().back().unwrap();
+            assert!(
+                last.text.starts_with("Imported Home as 1 file"),
+                "{}",
+                last.text
+            );
+            assert!(!last.error);
+        });
     }
 }
