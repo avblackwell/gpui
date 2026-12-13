@@ -228,3 +228,59 @@ fn placeholder_models_and_context_fill_in_what_the_file_lacks() {
     assert_eq!(rows[0]["name"], PropValue::String("Ariane".into()));
     assert_eq!(doc.to_qml(), doc_text);
 }
+
+/// Delegates as hand-written QML has them: the Repeater's delegate as its default
+/// property, and `required property` for the model's roles.
+#[test]
+fn repeater_default_delegates_and_required_roles() {
+    let text = r##"import QtQuick
+
+Column {
+    id: column
+    Repeater {
+        model: ListModel {
+            ListElement { name: "Alpha" }
+            ListElement { name: "Beta" }
+        }
+        Text {
+            required property string name
+            text: name
+            font.pixelSize: 40
+        }
+    }
+}
+"##;
+    let doc = load(text);
+    let repeater = doc.item(doc.root()).unwrap().children[0];
+    assert!(doc.item(repeater).unwrap().children.is_empty());
+    assert!(doc.delegate(repeater).unwrap().starts_with("Text {"));
+    assert_eq!(doc.to_qml(), text);
+
+    let delegate = doc.delegate_document(repeater).unwrap();
+    let rows = scene::Evaluator::new(&doc, None).model_rows(repeater);
+    assert_eq!(rows.len(), 2);
+    let mut with_row = delegate.clone();
+    let mut globals = (**with_row.globals()).clone();
+    globals.extend(rows[1].clone());
+    with_row.set_globals(std::sync::Arc::new(globals));
+    let eval = scene::Evaluator::new(&with_row, None);
+    assert_eq!(eval.text(with_row.root(), "text").as_deref(), Some("Beta"));
+    let cells = scene::Evaluator::new(&doc, None).repeater_cells(repeater);
+    assert_eq!(cells.len(), 2);
+    assert!(cells[1].origin.y > 0.);
+}
+
+/// A component's `required property string title`, which has no value of its own,
+/// reads as what the instance sets.
+#[test]
+fn required_properties_read_what_is_passed() {
+    let text = "import QtQuick\n\nRectangle {\n    id: card\n    required property string title\n    Text { id: label; text: card.title }\n}\n";
+    let doc = load(text);
+    let eval = scene::Evaluator::new(&doc, None).with_override(
+        doc.root(),
+        "title",
+        scene::PropValue::String("Featured".into()),
+    );
+    let label = doc.find_by_name("label").unwrap().id;
+    assert_eq!(eval.text(label, "text").as_deref(), Some("Featured"));
+}

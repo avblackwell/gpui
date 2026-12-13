@@ -763,6 +763,19 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                     None => draft.entries.push(text_entry(member)),
                 }
             }
+            // A Repeater's default property is its delegate: `Repeater { Text { ... } }`.
+            MemberKind::Object(_)
+                if draft.type_name.rsplit('.').next() == Some("Repeater")
+                    && draft.delegate.is_none() =>
+            {
+                let read = dedent(member.text, member.column);
+                draft.delegate = Some(read.clone());
+                draft.entries.push(DraftEntry::Done(Entry::Delegate {
+                    read,
+                    text: format!("{}{}", member.text, member.trailing),
+                    column: member.column,
+                }));
+            }
             MemberKind::Object(child) if types.get(child.type_name).is_some() => {
                 draft.children.push(self::draft(child, types, false));
                 draft.entries.push(DraftEntry::Done(Entry::Child));

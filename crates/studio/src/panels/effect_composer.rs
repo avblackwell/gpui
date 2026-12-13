@@ -272,6 +272,7 @@ impl EffectComposerView {
         let measure = GpuiMeasure {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
+            base_dir: None,
         };
         let eval = Evaluator::with_measure(&loaded.document, None, &measure);
         let mut renderer = SceneRenderer {

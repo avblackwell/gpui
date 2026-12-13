@@ -67,6 +67,7 @@ impl Render for ItemPreview {
         let measure = GpuiMeasure {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
+            base_dir: doc.path().and_then(|p| p.parent()).map(|p| p.to_path_buf()),
         };
         let eval = Evaluator::with_measure(doc.scene(), doc.active_state(), &measure)
             .with_timeline(doc.timeline(), doc.frame());

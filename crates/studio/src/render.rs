@@ -82,6 +82,8 @@ pub struct GpuiMeasure<'a> {
     pub text_system: &'a WindowTextSystem,
     /// The default font, for Text items that set no family.
     pub default_font: gpui::Font,
+    /// The open file's folder, where Image sources are found.
+    pub base_dir: Option<PathBuf>,
 }
 
 /// The family Qt draws text in when an item sets none: on Linux, fontconfig's
@@ -125,6 +127,15 @@ impl GpuiMeasure<'_> {
 }
 
 impl TextMeasure for GpuiMeasure<'_> {
+    fn image_size(&self, source: &str) -> Option<Vec2> {
+        let path = find_image(self.base_dir.as_deref(), source)?;
+        let size = imagesize::size(path).ok()?;
+        Some(Vec2 {
+            x: size.width as f64,
+            y: size.height as f64,
+        })
+    }
+
     fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2 {
         let line_height = font.line_height();
         if text.is_empty() {

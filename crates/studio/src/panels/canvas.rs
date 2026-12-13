@@ -1479,6 +1479,10 @@ impl Render for Canvas {
         let measure = GpuiMeasure {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
+            base_dir: document
+                .path()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf()),
         };
         let root_id = document.scene().root();
         // An enabled timeline's values at the playhead win, as in Document::resolve.
