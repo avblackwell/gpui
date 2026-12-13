@@ -377,7 +377,7 @@ runs:
   what they return; each script is run again when it changes. Anything else evaluates to
   the type's default, and binding loops are cut.
 - **Geometry** follows anchors (`fill`, `centerIn`, edges, centers, margins and offsets),
-  positioners (`Row`, `Column`, `Grid`) and layouts (`RowLayout`, `ColumnLayout`, `GridLayout`
+  positioners (`Row`, `Column`, `Grid`, and `Flow`, which wraps at its width) and layouts (`RowLayout`, `ColumnLayout`, `GridLayout`
   with `Layout.fillWidth`, preferred, minimum and maximum sizes, and alignment). Text and
   positioners without a size take their content's size.
 - The active state's overrides are used, so switching states shows that state.
