@@ -3,7 +3,9 @@
 mod actions;
 mod commands;
 mod document;
+mod easing_editor;
 mod files;
+mod graph;
 mod panels;
 mod selection;
 mod state_commands;
