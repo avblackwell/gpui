@@ -34,6 +34,7 @@ mod profiler;
 mod recent;
 mod render;
 mod rotated_paint;
+mod run;
 mod selection;
 mod settings;
 mod shape_paint;

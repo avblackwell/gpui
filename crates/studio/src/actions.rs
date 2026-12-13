@@ -84,6 +84,14 @@ actions!(
         StepOut,
         /// Write CMake build files and C++ and Python entry points for the project.
         GenerateBuildFiles,
+        /// Start or stop the whole project in Qt's QML runtime, from its saved files.
+        RunProject,
+        /// Show the file shown before this one.
+        GoBack,
+        /// Show the file walked back from.
+        GoForward,
+        /// Show the next open file.
+        NextFile,
     ]
 );
 
@@ -126,6 +134,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f2", GoIntoComponent, Some("Navigator")),
         KeyBinding::new("f2", GoIntoComponent, Some("Canvas")),
         KeyBinding::new("alt-p", TogglePreview, None),
+        KeyBinding::new(secondary!("r"), RunProject, None),
+        KeyBinding::new("alt-left", GoBack, Some("Workspace")),
+        KeyBinding::new("alt-right", GoForward, Some("Workspace")),
+        KeyBinding::new("ctrl-tab", NextFile, None),
         KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
         KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),
         KeyBinding::new("alt-b", ShowAll, Some("Navigator")),
