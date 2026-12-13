@@ -469,6 +469,8 @@ mod tests {
             name: "Demo".into(),
             location: dir.to_path_buf(),
             preset: ProjectPreset::Empty,
+            style: crate::controls_paint::Style::Basic,
+            qt_version: "6.8".into(),
             width: 640,
             height: 480,
         };

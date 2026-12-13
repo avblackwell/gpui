@@ -76,7 +76,7 @@ pub struct Workspace {
     #[cfg_attr(not(test), allow(dead_code))]
     components: Entity<Components>,
     dock: Entity<DockHost>,
-    new_dialog: Entity<NewDialog>,
+    pub(crate) new_dialog: Entity<NewDialog>,
     welcome: Entity<Welcome>,
     /// Whether the Welcome page shows instead of the editor.
     show_welcome: bool,

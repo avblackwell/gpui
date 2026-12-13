@@ -3,8 +3,16 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
+use crate::controls_paint::Style;
+
+/// The Qt versions New Project targets, newest first: written as the project's
+/// `quickVersion`.
+pub const QT_VERSIONS: [&str; 5] = ["6.8", "6.7", "6.6", "6.5", "6.4"];
+
 /// A starting point for a new project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectPreset {
     Empty,
     Scroll,
@@ -60,6 +68,63 @@ pub struct ProjectSpec {
     pub width: u32,
     pub height: u32,
     pub preset: ProjectPreset,
+    /// The Qt Quick Controls style, written to `qtquickcontrols2.conf`.
+    pub style: Style,
+    /// One of [`QT_VERSIONS`].
+    pub qt_version: String,
+}
+
+/// New Project settings saved under a name of the user's, listed after the built-in
+/// presets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomPreset {
+    pub name: String,
+    pub base: ProjectPreset,
+    pub width: u32,
+    pub height: u32,
+    pub style: String,
+    pub qt_version: String,
+}
+
+/// Where custom presets are kept: next to the saved workspaces.
+pub fn custom_presets_path() -> Option<PathBuf> {
+    crate::dock::workspaces::default_path().map(|p| p.with_file_name("presets.json"))
+}
+
+/// The custom presets in `file`, or none if it is missing or unreadable.
+pub fn load_custom_presets(file: &Path) -> Vec<CustomPreset> {
+    std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Adds `preset` to `file`, replacing one of the same name, and returns the new list.
+pub fn save_custom_preset(file: &Path, preset: CustomPreset) -> Result<Vec<CustomPreset>, String> {
+    if preset.name.trim().is_empty() {
+        return Err("Name the preset first.".into());
+    }
+    let mut presets = load_custom_presets(file);
+    presets.retain(|p| p.name != preset.name);
+    presets.push(preset);
+    write_custom_presets(file, &presets)?;
+    Ok(presets)
+}
+
+/// Removes the preset named `name` from `file`, and returns the new list.
+pub fn delete_custom_preset(file: &Path, name: &str) -> Result<Vec<CustomPreset>, String> {
+    let mut presets = load_custom_presets(file);
+    presets.retain(|p| p.name != name);
+    write_custom_presets(file, &presets)?;
+    Ok(presets)
+}
+
+fn write_custom_presets(file: &Path, presets: &[CustomPreset]) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(presets).map_err(|e| e.to_string())?;
+    std::fs::write(file, text).map_err(|e| format!("Could not save the preset: {e}"))
 }
 
 /// Whether `name` can name a project or file: a letter, then letters, digits or `_`.
@@ -80,8 +145,13 @@ pub fn project_files(spec: &ProjectSpec) -> Vec<(PathBuf, String)> {
         (
             format!("{name}.qmlproject").into(),
             format!(
-                "import QmlProject\n\nProject {{\n    mainFile: \"content/App.qml\"\n    mainUiFile: \"{MAIN_UI_FILE}\"\n\n    QmlFiles {{\n        directory: \"content\"\n    }}\n\n    QmlFiles {{\n        directory: \"imports\"\n    }}\n\n    ImageFiles {{\n        directory: \"content\"\n    }}\n\n    FontFiles {{\n        directory: \"fonts\"\n    }}\n\n    importPaths: [ \"imports\", \".\" ]\n    fileSelectors: [ \"WindowSize\" ]\n    qt6Project: true\n    qdsVersion: \"4.7\"\n    quickVersion: \"6.8\"\n}}\n"
+                "import QmlProject\n\nProject {{\n    mainFile: \"content/App.qml\"\n    mainUiFile: \"{MAIN_UI_FILE}\"\n\n    QmlFiles {{\n        directory: \"content\"\n    }}\n\n    QmlFiles {{\n        directory: \"imports\"\n    }}\n\n    ImageFiles {{\n        directory: \"content\"\n    }}\n\n    FontFiles {{\n        directory: \"fonts\"\n    }}\n\n    importPaths: [ \"imports\", \".\" ]\n    fileSelectors: [ \"WindowSize\" ]\n    qt6Project: true\n    qdsVersion: \"4.7\"\n    quickVersion: \"{qt}\"\n\n    Files {{\n        filter: \"qtquickcontrols2.conf\"\n    }}\n\n    Environment {{\n        QT_QUICK_CONTROLS_CONF: \"qtquickcontrols2.conf\"\n    }}\n}}\n",
+                qt = spec.qt_version
             ),
+        ),
+        (
+            crate::controls_paint::CONF_FILE.into(),
+            format!("[Controls]\nStyle={}\n", spec.style.name()),
         ),
         (
             "content/App.qml".into(),
@@ -410,6 +480,8 @@ mod tests {
             width: 800,
             height: 600,
             preset: ProjectPreset::Empty,
+            style: crate::controls_paint::Style::Basic,
+            qt_version: "6.8".into(),
         };
         let main = create_project(&spec).unwrap();
         assert_eq!(main, dir.join("Demo/content/Screen01.ui.qml"));
