@@ -23,6 +23,7 @@ use crate::actions::{
 use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
 use crate::commands;
+use crate::design_tokens::TokenStore;
 use crate::dock::{
     self,
     host::{DockEvent, DockHost, TitleFn},
@@ -45,6 +46,7 @@ use crate::panels::{
     small_button,
     states::StatesView,
     timeline::Timeline,
+    tokens::TokensView,
     transitions::TransitionsView,
 };
 use crate::recent::{self, RecentProjects};
@@ -84,7 +86,9 @@ impl Workspace {
         let show_welcome = path.is_none() && !cfg!(test);
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
-        let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
+        let tokens = cx.new(|cx| TokenStore::new(document.clone(), cx));
+        let properties =
+            cx.new(|cx| Properties::new(document.clone(), selection.clone(), tokens.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
         let easing_editor = cx.new(|_| EasingEditor::new(document.clone()));
         let annotation_editor = cx.new(|_| AnnotationEditor::new(document.clone()));
@@ -169,6 +173,7 @@ impl Workspace {
         let projects = cx.new(|cx| ProjectsView::new(document.clone(), cx));
         let file_system = cx.new(|cx| FileSystemView::new(document.clone(), cx));
         let open_documents = cx.new(|cx| OpenDocumentsView::new(document.clone(), cx));
+        let tokens_view = cx.new(|cx| TokensView::new(tokens.clone(), document.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -184,6 +189,7 @@ impl Workspace {
             (ViewId::Projects, projects.into()),
             (ViewId::FileSystem, file_system.into()),
             (ViewId::OpenDocuments, open_documents.into()),
+            (ViewId::DesignTokens, tokens_view.into()),
         ]
         .into_iter()
         .collect();

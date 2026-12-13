@@ -517,6 +517,16 @@ impl<'a> Evaluator<'a> {
                 }
             }
             Value::Group(target, group) => self.value(target, &format!("{group}.{name}")),
+            Value::Namespace(ns)
+                if self.doc.global(&format!("{ns}.{name}")).is_some()
+                    || self.doc.has_global_prefix(&format!("{ns}.{name}")) =>
+            {
+                let path = format!("{ns}.{name}");
+                match self.doc.global(&path) {
+                    Some(value) => Value::from_prop(value),
+                    None => Value::Namespace(path),
+                }
+            }
             Value::Namespace(ns) => match (ns.as_str(), name) {
                 ("Math", "PI") => Value::Number(std::f64::consts::PI),
                 ("Math", "E") => Value::Number(std::f64::consts::E),

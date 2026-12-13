@@ -111,3 +111,33 @@ fn known_properties_and_bad_names_are_refused() {
     ));
     assert!(doc.apply(set("anchors.top", "  ")).is_err());
 }
+
+#[test]
+fn bindings_read_globals_by_dotted_name() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let mut doc = scene::SceneDocument::from_qml(
+        "import QtQuick\nimport Generated.DesignSystem\nRectangle {\n    id: root\n    width: Brand.numbers.size * 2\n    color: Brand.colors.primary\n}\n",
+    )
+    .unwrap()
+    .document;
+    let root = doc.root();
+    assert_ne!(
+        scene::Evaluator::new(&doc, None).number(root, "width"),
+        Some(42.),
+        "unknown until set"
+    );
+    doc.set_globals(Arc::new(HashMap::from([
+        (
+            "Brand.numbers.size".to_string(),
+            scene::PropValue::Number(21.),
+        ),
+        (
+            "Brand.colors.primary".to_string(),
+            scene::PropValue::Color(scene::Rgba::rgb(0xff0000)),
+        ),
+    ])));
+    let eval = scene::Evaluator::new(&doc, None);
+    assert_eq!(eval.number(root, "width"), Some(42.));
+    assert_eq!(eval.color(root, "color"), Some(scene::Rgba::rgb(0xff0000)));
+}

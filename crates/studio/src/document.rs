@@ -80,6 +80,8 @@ pub struct Document {
     current: usize,
     /// Counts the times another file was put in place, for views that reset per file.
     file_serial: u64,
+    /// Values bindings read by dotted name: the project's design tokens.
+    globals: std::sync::Arc<std::collections::HashMap<String, PropValue>>,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -124,6 +126,7 @@ impl Document {
             open: vec![None],
             current: 0,
             file_serial: 0,
+            globals: Default::default(),
         }
         .with_first_timeline()
     }
@@ -174,6 +177,27 @@ impl Document {
                 },
             })
             .collect()
+    }
+
+    /// Sets the values bindings read by dotted name, such as design tokens, and redraws.
+    pub fn set_globals(
+        &mut self,
+        globals: std::sync::Arc<std::collections::HashMap<String, PropValue>>,
+        cx: &mut Context<Self>,
+    ) {
+        if *self.globals == *globals {
+            return;
+        }
+        self.globals = globals.clone();
+        self.scene.set_globals(globals);
+        let touched = self.scene.items().map(|item| item.id).collect();
+        self.emit_changed(
+            Changes {
+                touched,
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     /// Changes whenever another file is put in place: opened, switched to or closed.
@@ -305,6 +329,7 @@ impl Document {
         self.recording = false;
         self.last_error = None;
         self.file_serial += 1;
+        self.scene.set_globals(self.globals.clone());
         self.selection.update(cx, |s, cx| s.set(selection, cx));
         self.emit_changed(
             Changes {
