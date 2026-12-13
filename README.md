@@ -230,6 +230,12 @@ The window shows a sample scene from the shared document model:
   one undo step. The effect's properties are all editable; the canvas shows its shadow or
   glow, colorization and brightness, blur and mask. Remove
   Effect shows the item again. Items placed by a layout must be wrapped first.
+- **Effect Composer** (bottom panel): stack Blur, Drop Shadow, Glow, Colorize,
+  Brightness and Contrast, and Saturation nodes, switch each on or off and tune it with
+  live preview. An effect is saved as a component beside the open file whose root is Qt
+  Quick's `MultiEffect`; Apply to Selected puts it over the selected item. Nodes run in
+  MultiEffect's fixed order (brightness, contrast and saturation, then colorize, then
+  blur, then shadow), so they cannot be reordered.
 - **State groups**: the bar above the States view switches between the root's own
   states (Default) and each `StateGroup`, an independent set of states with its own
   transitions. + Group adds one; Delete Group removes it with its states and transitions.
