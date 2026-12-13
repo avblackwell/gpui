@@ -124,6 +124,11 @@ pub enum Op {
         id: ItemId,
         connections: Vec<Connection>,
     },
+    /// Replaces the whole document, as when its QML is edited as text. Item ids derive from
+    /// QML ids, so items that keep their id stay the same item.
+    ReplaceDocument {
+        document: Box<SceneDocument>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -276,6 +281,14 @@ impl Changes {
             Op::RemoveTimeline { .. } => self.timelines_changed = true,
             Op::SetCustomProperties { id, .. } | Op::SetConnections { id, .. } => {
                 self.touched.insert(*id);
+                self.logic_changed = true;
+            }
+            Op::ReplaceDocument { document } => {
+                self.touched.extend(document.items().map(|item| item.id));
+                self.structure_changed = true;
+                self.states_changed = true;
+                self.transitions_changed = true;
+                self.timelines_changed = true;
                 self.logic_changed = true;
             }
         }
@@ -719,6 +732,7 @@ impl SceneDocument {
                 }
                 Ok(())
             }
+            Op::ReplaceDocument { .. } => Ok(()),
             Op::SetConnections { id, connections } => {
                 self.check_item(*id)?;
                 for c in connections {
@@ -933,6 +947,15 @@ impl SceneDocument {
                     connections,
                 ),
             },
+            Op::ReplaceDocument { document } => {
+                let mut document = *document;
+                document.revision = self.revision;
+                document.types = self.types.clone();
+                let old = std::mem::replace(self, document);
+                Op::ReplaceDocument {
+                    document: Box::new(old),
+                }
+            }
         }
     }
 }

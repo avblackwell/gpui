@@ -42,6 +42,9 @@ pub struct Loaded {
     /// Parts of the file kept as text that the user may expect to edit, such as states
     /// using `AnchorChanges`. Saving still writes them back.
     pub warnings: Vec<String>,
+    /// Where each item's object starts in the text read (the byte offset of its type
+    /// name), for jumping from an item to its code.
+    pub offsets: HashMap<ItemId, usize>,
 }
 
 /// Why a file could not be loaded.

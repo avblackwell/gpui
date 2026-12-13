@@ -2,6 +2,7 @@
 
 mod actions;
 mod assets;
+mod code;
 mod commands;
 mod document;
 mod easing_editor;

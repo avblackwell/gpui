@@ -159,6 +159,11 @@ impl SceneDocument {
         &self.types
     }
 
+    /// The type registry, to read other text with the same types.
+    pub fn types_arc(&self) -> Arc<TypeRegistry> {
+        self.types.clone()
+    }
+
     pub fn item(&self, id: ItemId) -> Option<&Item> {
         self.items.get(&id)
     }
