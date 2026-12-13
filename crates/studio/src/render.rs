@@ -672,6 +672,29 @@ impl SceneRenderer<'_> {
     /// What an instance of a project component looks like: the component file drawn at
     /// the instance's size, with the values the instance sets. Its items are not
     /// selectable: only the instance's box is recorded.
+    /// What a Loader loads: its `sourceComponent: Type { ... }`, or the file its `source`
+    /// names, beside the open file.
+    fn loaded_document(&self, id: ItemId) -> Option<scene::SceneDocument> {
+        let eval = self.eval;
+        let doc = eval.document();
+        if eval.is_declared(id, "active") && !eval.value(id, "active").truthy() {
+            return None;
+        }
+        if let Some(inline) = doc.delegate_document(id) {
+            return Some(inline);
+        }
+        let source = eval.text(id, "source").filter(|s| !s.is_empty())?;
+        let source = source
+            .trim_start_matches("qrc:/")
+            .trim_start_matches("file://");
+        let path = self.base_dir.as_deref()?.join(source);
+        let text = std::fs::read_to_string(&path).ok()?;
+        let types = scene::components::file_types(&path, &scene::TypeRegistry::builtin());
+        scene::SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(types))
+            .ok()
+            .map(|loaded| loaded.document)
+    }
+
     fn component_instance(&self, id: ItemId, size: Vec2) -> Option<AnyElement> {
         use std::cell::Cell;
         thread_local! {
@@ -681,14 +704,22 @@ impl SceneRenderer<'_> {
         let doc = eval.document();
         let item = doc.item(id)?;
         let info = doc.types().get(&item.type_name)?;
-        if !scene::components::is_component(info) {
+        let loader = item.type_name == "Loader";
+        if !loader && !scene::components::is_component(info) {
             return None;
         }
         // A component that holds itself, directly or not, stops somewhere.
         if DEPTH.with(Cell::get) >= 8 {
             return None;
         }
-        let mut file = component_document(self.base_dir.as_deref()?, info.name)?;
+        let mut file = if loader {
+            self.loaded_document(id)?
+        } else {
+            match doc.inline_component(info.name) {
+                Some(inline) => inline,
+                None => component_document(self.base_dir.as_deref()?, info.name)?,
+            }
+        };
         // The component sees the same singletons and data as the file it is used in.
         file.set_globals(doc.globals().clone());
         let root = file.root();
@@ -698,7 +729,7 @@ impl SceneRenderer<'_> {
             ("width", scene::PropValue::Number(size.x)),
             ("height", scene::PropValue::Number(size.y)),
         ];
-        for spec in &info.props {
+        for spec in info.props.iter().filter(|_| !loader) {
             if matches!(spec.name, "x" | "y" | "z" | "width" | "height")
                 || !eval.is_declared(id, spec.name)
             {

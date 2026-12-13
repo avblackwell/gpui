@@ -395,3 +395,59 @@ fn a_component_sized_by_a_singleton_has_that_size() {
         PropValue::Number(1080.)
     );
 }
+
+/// Inline components (`component Badge: Rectangle { ... }`) are types of their file, and
+/// a Loader's `sourceComponent` object is kept as a document of its own.
+#[test]
+fn inline_components_and_loaders() {
+    let text = r##"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    component Badge: Rectangle {
+        property alias label: badgeText.text
+        width: 60
+        height: 24
+        color: "#ff9800"
+        Text {
+            id: badgeText
+        }
+    }
+
+    Badge {
+        id: badge
+        label: "NEW"
+    }
+
+    Loader {
+        id: loader
+        width: 160
+        height: 90
+        sourceComponent: Badge {
+            label: "Loaded"
+        }
+    }
+}
+"##;
+    let doc = SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let badge = doc.find_by_name("badge").unwrap();
+    assert_eq!(badge.type_name, "Badge");
+    let info = doc.types().get("Badge").unwrap();
+    assert!(is_component(info));
+    assert!(info.prop("label").is_some());
+    let eval = scene::Evaluator::new(&doc, None);
+    let size = eval.geometry(badge.id).size;
+    assert_eq!((size.x, size.y), (60., 24.));
+    let inline = doc.inline_component("Badge").unwrap();
+    assert!(inline.find_by_name("badgeText").is_some());
+
+    let loader = doc.find_by_name("loader").unwrap().id;
+    let loaded = doc.delegate_document(loader).expect("the loaded object");
+    let root = loaded.item(loaded.root()).unwrap();
+    assert_eq!(root.type_name, "Badge");
+    assert!(loaded.inline_component("Badge").is_some());
+}

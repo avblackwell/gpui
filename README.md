@@ -317,7 +317,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   Layouts and Qt Quick Controls) and of the project's own components: the `.qml` and
   `.ui.qml` files beside the file (`Card.ui.qml` is used as `Card`), and those of the
   project modules it imports, as a Qt Design Studio project keeps them (`import MyProject`
-  with `Card 1.0 Card.ui.qml` in `MyProject/qmldir`). Their `id`, literal property values, bindings as text,
+  with `Card 1.0 Card.ui.qml` in `MyProject/qmldir`), and inline components
+  (`component Badge: Rectangle { ... }`). A Loader draws what it loads: its
+  `sourceComponent: Type { ... }` or the file its `source` names. Their `id`, literal property values, bindings as text,
   the root's `states` (with `when` and `extend`), default `state` and `transitions`, and its
   `Timeline` objects (QtQuick.Timeline: keyframe groups, timeline animations and the
   `PropertyChanges` that bind them to states).
