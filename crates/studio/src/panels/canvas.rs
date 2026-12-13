@@ -244,7 +244,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn step_zoom(&mut self, up: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step_zoom(&mut self, up: bool, cx: &mut Context<Self>) {
         let next = if up {
             ZOOM_LEVELS.iter().copied().find(|z| *z > self.zoom + 1e-6)
         } else {
@@ -289,7 +289,7 @@ impl Canvas {
         cx.notify();
     }
 
-    fn fit_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn fit_all(&mut self, cx: &mut Context<Self>) {
         let root = self.root_size(cx);
         self.fit(
             Rect {
@@ -300,7 +300,7 @@ impl Canvas {
         );
     }
 
-    fn fit_selection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn fit_selection(&mut self, cx: &mut Context<Self>) {
         let selected = self.selection.read(cx).items().to_vec();
         let rects = selected
             .iter()
