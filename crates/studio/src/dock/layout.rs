@@ -24,10 +24,11 @@ pub enum ViewId {
     FileSystem,
     OpenDocuments,
     DesignTokens,
+    Translations,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 15] = [
+    pub const ALL: [ViewId; 16] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -43,6 +44,7 @@ impl ViewId {
         ViewId::FileSystem,
         ViewId::OpenDocuments,
         ViewId::DesignTokens,
+        ViewId::Translations,
     ];
 
     pub fn title(self) -> &'static str {
@@ -62,6 +64,7 @@ impl ViewId {
             ViewId::FileSystem => "File System",
             ViewId::OpenDocuments => "Open Documents",
             ViewId::DesignTokens => "Design Tokens",
+            ViewId::Translations => "Translations",
         }
     }
 
@@ -443,6 +446,7 @@ pub fn preset(name: &str) -> Option<Layout> {
                 Curves,
                 Connections,
                 DesignTokens,
+                Translations,
             ])],
             240.,
         ),

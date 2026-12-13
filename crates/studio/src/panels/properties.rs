@@ -1877,6 +1877,30 @@ impl Properties {
                             },
                         )),
                     );
+                // A plain string can be marked for translation, and a qsTr string unmarked.
+                let translation = match doc.resolve(id, prop) {
+                    Some(PropValue::String(text)) => Some((
+                        "Mark for Translation",
+                        PropValue::Binding(scene::Expr::new(crate::translations::wrap(&text))),
+                    )),
+                    Some(PropValue::Binding(expr)) => {
+                        match crate::translations::parse_translatable(&expr.source) {
+                            Some((key, false)) => {
+                                Some(("Unmark for Translation", PropValue::String(key)))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((label, value)) = translation {
+                    menu = menu.child(item(5, label.into(), true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            this.set_value(prop, Some(value.clone()), cx);
+                        },
+                    )));
+                }
             }
             Menu::Tokens(prop) => {
                 let kind = doc

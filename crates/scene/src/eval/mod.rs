@@ -31,6 +31,10 @@ use crate::{Expr, ItemId, PropValue, Rgba, SceneDocument, StateId, TimelineId, V
 use expr::Ast;
 use layout::Placement;
 
+/// Globals named with this prefix and a `qsTr` source text or `qsTrId` id are what those
+/// calls return: the translation in the language being previewed.
+pub const TRANSLATION_PREFIX: &str = "tr:";
+
 /// A Rectangle's `gradient: Gradient { ... }`, as read from the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
@@ -641,9 +645,15 @@ impl<'a> Evaluator<'a> {
                 let args = args_v();
                 let arg = |ix: usize| args.get(ix).cloned().unwrap_or(Value::Undefined);
                 match name.as_str() {
-                    "qsTr" | "qsTrId" | "QT_TR_NOOP" | "QT_TRID_NOOP" => {
-                        Value::String(arg(0).to_text())
+                    "qsTr" | "qsTrId" => {
+                        // The previewed language's translation, when there is one.
+                        let key = arg(0).to_text();
+                        match self.doc.global(&format!("{TRANSLATION_PREFIX}{key}")) {
+                            Some(PropValue::String(text)) => Value::String(text.clone()),
+                            _ => Value::String(key),
+                        }
                     }
+                    "QT_TR_NOOP" | "QT_TRID_NOOP" => Value::String(arg(0).to_text()),
                     "qsTranslate" | "QT_TRANSLATE_NOOP" => Value::String(arg(1).to_text()),
                     "String" => Value::String(arg(0).to_text()),
                     "Number" | "parseFloat" => Value::Number(arg(0).to_number()),
