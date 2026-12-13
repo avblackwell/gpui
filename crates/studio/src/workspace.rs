@@ -20,9 +20,9 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    assets::AssetsView, canvas::Canvas, curves::CurvesView, navigator::Navigator,
-    properties::Properties, small_button, states::StatesView, timeline::Timeline,
-    transitions::TransitionsView,
+    assets::AssetsView, canvas::Canvas, connections::ConnectionsView, curves::CurvesView,
+    navigator::Navigator, properties::Properties, small_button, states::StatesView,
+    timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -33,6 +33,7 @@ enum BottomTab {
     Transitions,
     Timeline,
     Curves,
+    Connections,
 }
 
 pub struct Workspace {
@@ -49,6 +50,7 @@ pub struct Workspace {
     transitions: Entity<TransitionsView>,
     /// Which view the dock below the canvas shows.
     bottom_tab: BottomTab,
+    connections: Entity<ConnectionsView>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -68,6 +70,8 @@ impl Workspace {
         let curves = cx.new(|cx| CurvesView::new(document.clone(), easing_editor.clone(), cx));
         let transitions =
             cx.new(|cx| TransitionsView::new(document.clone(), easing_editor.clone(), cx));
+        let connections =
+            cx.new(|cx| ConnectionsView::new(document.clone(), selection.clone(), cx));
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -80,6 +84,7 @@ impl Workspace {
             let states = states.clone();
             let transitions = transitions.clone();
             let timeline = timeline.clone();
+            let connections = connections.clone();
             move |window, cx| {
                 if closing.get() {
                     return true;
@@ -88,6 +93,7 @@ impl Workspace {
                 states.update(cx, |states, cx| states.commit_drafts(cx));
                 transitions.update(cx, |transitions, cx| transitions.commit_drafts(cx));
                 timeline.update(cx, |timeline, cx| timeline.commit_drafts(cx));
+                connections.update(cx, |connections, cx| connections.commit_drafts(cx));
                 if !document.read(cx).is_dirty() {
                     return true;
                 }
@@ -117,6 +123,7 @@ impl Workspace {
             states,
             transitions,
             bottom_tab: BottomTab::States,
+            connections,
             document,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -148,6 +155,8 @@ impl Workspace {
             .update(cx, |transitions, cx| transitions.commit_drafts(cx));
         self.timeline
             .update(cx, |timeline, cx| timeline.commit_drafts(cx));
+        self.connections
+            .update(cx, |connections, cx| connections.commit_drafts(cx));
         self.file_busy.set(true);
         let task = flow(self.document.clone(), window, cx);
         let busy = self.file_busy.clone();
@@ -327,6 +336,10 @@ impl Workspace {
             0 => "Timeline".to_string(),
             n => format!("Timeline ({n})"),
         };
+        let connections_label = match doc.scene().connections().len() {
+            0 => "Connections".to_string(),
+            n => format!("Connections ({n})"),
+        };
         let transitions_label = format!("Transitions ({})", doc.scene().transitions().len());
         let editing = match doc.active_state().and_then(|s| doc.scene().state(s)) {
             Some(state) => format!("Editing state \"{}\"", state.name),
@@ -351,6 +364,12 @@ impl Workspace {
             ))
             .child(tab("tab-timeline", timeline_label, BottomTab::Timeline, cx))
             .child(tab("tab-curves", "Curves".into(), BottomTab::Curves, cx))
+            .child(tab(
+                "tab-connections",
+                connections_label,
+                BottomTab::Connections,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 div()
@@ -364,6 +383,7 @@ impl Workspace {
             BottomTab::Transitions => self.transitions.clone().into_any_element(),
             BottomTab::Timeline => self.timeline.clone().into_any_element(),
             BottomTab::Curves => self.curves.clone().into_any_element(),
+            BottomTab::Connections => self.connections.clone().into_any_element(),
         };
         div()
             .flex()

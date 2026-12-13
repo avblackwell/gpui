@@ -5,7 +5,10 @@ use std::fmt;
 
 use crate::document::{is_valid_name, Item, SceneDocument, State};
 use crate::value::Expr;
-use crate::{ItemId, PropName, PropValue, StateId, Timeline, TimelineId, Transition, TransitionId};
+use crate::{
+    Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline, TimelineId,
+    Transition, TransitionId,
+};
 
 /// A detached item together with its descendants and the state overrides that refer to
 /// them, so a removed subtree can be put back exactly.
@@ -111,6 +114,16 @@ pub enum Op {
     SetTimeline {
         timeline: Timeline,
     },
+    /// Replaces an item's custom property declarations.
+    SetCustomProperties {
+        id: ItemId,
+        properties: Vec<CustomProperty>,
+    },
+    /// Replaces the `Connections` objects inside an item.
+    SetConnections {
+        id: ItemId,
+        connections: Vec<Connection>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -196,6 +209,8 @@ pub struct Changes {
     pub transitions_changed: bool,
     /// Timelines were added, removed or edited.
     pub timelines_changed: bool,
+    /// Custom properties or connections were edited.
+    pub logic_changed: bool,
 }
 
 impl Changes {
@@ -205,6 +220,7 @@ impl Changes {
             && !self.states_changed
             && !self.transitions_changed
             && !self.timelines_changed
+            && !self.logic_changed
     }
 
     pub fn extend(&mut self, other: Changes) {
@@ -213,6 +229,7 @@ impl Changes {
         self.states_changed |= other.states_changed;
         self.transitions_changed |= other.transitions_changed;
         self.timelines_changed |= other.timelines_changed;
+        self.logic_changed |= other.logic_changed;
     }
 
     /// Records what `op` touches. Call it for both an op and its inverse, so a removal
@@ -257,6 +274,10 @@ impl Changes {
                 self.timelines_changed = true
             }
             Op::RemoveTimeline { .. } => self.timelines_changed = true,
+            Op::SetCustomProperties { id, .. } | Op::SetConnections { id, .. } => {
+                self.touched.insert(*id);
+                self.logic_changed = true;
+            }
         }
     }
 }
@@ -675,6 +696,48 @@ impl SceneDocument {
                     .ok_or(OpError::MissingTimeline(timeline.id))?;
                 self.check_timeline(timeline)
             }
+            Op::SetCustomProperties { id, properties } => {
+                let item = self.check_item(*id)?;
+                let info = self.types.get(&item.type_name);
+                let mut seen = std::collections::HashSet::new();
+                for p in properties {
+                    let valid = p
+                        .name
+                        .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        && p.name
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && !p.type_name.trim().is_empty();
+                    if !valid {
+                        return Err(OpError::InvalidName(p.name.clone()));
+                    }
+                    if !seen.insert(p.name.as_str())
+                        || info.is_some_and(|info| info.prop(&p.name).is_some())
+                    {
+                        return Err(OpError::DuplicateName(p.name.clone()));
+                    }
+                }
+                Ok(())
+            }
+            Op::SetConnections { id, connections } => {
+                self.check_item(*id)?;
+                for c in connections {
+                    if let crate::ConnectionTarget::Item(target) = c.target {
+                        self.check_item(target)?;
+                    }
+                    if let Some(name) = &c.name {
+                        let owned = self.item(*id).is_some_and(|item| {
+                            item.connections
+                                .iter()
+                                .any(|o| o.name.as_ref() == Some(name))
+                        });
+                        if !owned && self.name_in_use(name) {
+                            return Err(OpError::DuplicateName(name.clone()));
+                        }
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -856,6 +919,20 @@ impl SceneDocument {
                     timeline: std::mem::replace(&mut self.timelines[index], timeline),
                 }
             }
+            Op::SetCustomProperties { id, properties } => Op::SetCustomProperties {
+                id,
+                properties: std::mem::replace(
+                    &mut self.items.get_mut(&id).unwrap().custom,
+                    properties,
+                ),
+            },
+            Op::SetConnections { id, connections } => Op::SetConnections {
+                id,
+                connections: std::mem::replace(
+                    &mut self.items.get_mut(&id).unwrap().connections,
+                    connections,
+                ),
+            },
         }
     }
 }

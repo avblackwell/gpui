@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod canvas;
+pub mod connections;
 pub mod curves;
 pub mod navigator;
 pub mod properties;

@@ -14,6 +14,7 @@ mod easing;
 pub mod eval;
 mod history;
 mod id;
+mod logic;
 mod op;
 mod qml;
 pub mod sample;
@@ -29,7 +30,12 @@ pub use easing::{
 };
 pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
-pub use id::{ItemId, StateId, TimelineId, TransitionId};
+pub use id::{ConnectionId, ItemId, StateId, TimelineId, TransitionId};
+pub use logic::{
+    default_value, handler_name, js_string, parse_js_string, signal_of, signals, Action, Compare,
+    Comparison, Connection, ConnectionTarget, CustomProperty, Handler, Statement,
+    CUSTOM_PROPERTY_TYPES,
+};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
 pub use qml::{LoadError, Loaded, FILE_EXTENSION};
 pub use timeline::{

@@ -2,10 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::connections::write_connection;
 use super::timeline::{self as tl, TimelineWriter};
 use super::{format_value, quote, Entry, ItemLayout};
 use crate::{
-    Animation, Easing, Item, ItemId, PropValue, SceneDocument, StateMatch, TimelineId, Transition,
+    Animation, ConnectionId, ConnectionTarget, Easing, Item, ItemId, PropValue, SceneDocument,
+    StateMatch, TimelineId, Transition,
 };
 
 pub(super) const INDENT: &str = "    ";
@@ -57,6 +59,13 @@ fn referenced_items(doc: &SceneDocument) -> HashSet<ItemId> {
     for transition in doc.transitions() {
         referenced.extend(transition.animations.iter().filter_map(|a| a.target));
     }
+    for item in doc.items() {
+        for connection in &item.connections {
+            if let ConnectionTarget::Item(id) = connection.target {
+                referenced.insert(id);
+            }
+        }
+    }
     for timeline in doc.timelines() {
         referenced.extend(timeline.targets());
         if timeline
@@ -81,6 +90,8 @@ enum Out<'a> {
     DefaultState,
     Transitions,
     Timeline(TimelineId),
+    Custom(&'a str, Option<&'a Entry>),
+    Connection(ConnectionId),
 }
 
 struct Writer<'d> {
@@ -152,10 +163,57 @@ impl<'d> Writer<'d> {
                 Out::DefaultState => self.default_state(inner),
                 Out::Transitions => self.transitions(inner),
                 Out::Timeline(id) => self.timeline(id, inner),
+                Out::Custom(name, entry) => self.custom(item, name, entry, inner),
+                Out::Connection(id) => self.connection(item, id, inner),
             }
         }
         self.indent(depth);
         self.out.push('}');
+    }
+
+    fn custom(&mut self, item: &Item, name: &str, entry: Option<&Entry>, depth: usize) {
+        let Some(property) = item.custom.iter().find(|p| p.name == name) else {
+            return;
+        };
+        match entry {
+            Some(Entry::Custom {
+                read, text, column, ..
+            }) if read == property => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => self.text_block(depth, &property.to_qml(), 0),
+        }
+    }
+
+    fn connection(&mut self, item: &Item, id: ConnectionId, depth: usize) {
+        let Some(connection) = item.connections.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let target = match &connection.target {
+            ConnectionTarget::Item(target) => self.names.get(target).cloned().unwrap_or_default(),
+            ConnectionTarget::Expr(text) => text.clone(),
+        };
+        match self.doc.qml.connections.get(&id) {
+            Some((read, text, column))
+                if read == connection
+                    && match &read.target {
+                        // A renamed target needs the new name written.
+                        ConnectionTarget::Item(_) => text.contains(&format!("target: {target}")),
+                        ConnectionTarget::Expr(_) => true,
+                    } =>
+            {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                self.indent(depth);
+                let mut out = String::new();
+                write_connection(connection, &target, depth, &mut out);
+                self.out.push_str(&out);
+                self.out.push('\n');
+            }
+        }
     }
 
     fn value_text(&self, item: &Item, value: &PropValue) -> String {
@@ -199,6 +257,8 @@ impl<'d> Writer<'d> {
         let mut has_default = false;
         let mut has_transitions = false;
         let mut timelines_written = HashSet::new();
+        let mut custom_written: HashSet<&str> = HashSet::new();
+        let mut connections_written = HashSet::new();
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -250,7 +310,40 @@ impl<'d> Writer<'d> {
                         plan.push(Out::Timeline(*id));
                     }
                 }
+                Entry::Custom { name, .. } => {
+                    if item.custom.iter().any(|p| &p.name == name)
+                        && custom_written.insert(name.as_str())
+                    {
+                        plan.push(Out::Custom(name, Some(entry)));
+                    }
+                }
+                Entry::Connection(id) => {
+                    if item.connections.iter().any(|c| c.id == *id)
+                        && connections_written.insert(*id)
+                    {
+                        plan.push(Out::Connection(*id));
+                    }
+                }
             }
+        }
+
+        // Declarations added since loading go after the id and the other declarations.
+        let new_custom: Vec<&str> = item
+            .custom
+            .iter()
+            .map(|p| p.name.as_str())
+            .filter(|name| !custom_written.contains(name))
+            .collect();
+        if !new_custom.is_empty() {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Custom(..)))
+                .or_else(|| plan.iter().position(|out| matches!(out, Out::Id)))
+                .map_or(0, |i| i + 1);
+            plan.splice(
+                at..at,
+                new_custom.into_iter().map(|name| Out::Custom(name, None)),
+            );
         }
 
         // Properties set since loading go after the last property, in the type's order.
@@ -287,6 +380,12 @@ impl<'d> Writer<'d> {
             plan.insert(0, Out::Id);
         }
         plan.extend(children.map(Out::Child));
+        plan.extend(
+            item.connections
+                .iter()
+                .filter(|c| !connections_written.contains(&c.id))
+                .map(|c| Out::Connection(c.id)),
+        );
         if is_root {
             for timeline in doc.timelines() {
                 if !timelines_written.contains(&timeline.id) {
