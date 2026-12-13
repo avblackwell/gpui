@@ -38,7 +38,7 @@ fn every_component_can_be_added_and_saved() {
     };
     assert_eq!(types(&loaded), types(&doc));
     assert!(text.starts_with(
-        "import QtQuick\nimport QtQuick.Controls\nimport QtQuick.Layouts\nimport QtQuick.Studio.LogicHelper\n\n"
+        "import QtQuick\nimport QtQuick.Controls\nimport QtQuick.Layouts\nimport QtQuick.Studio.Components\nimport QtQuick.Studio.LogicHelper\n\n"
     ));
 }
 

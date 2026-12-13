@@ -330,6 +330,9 @@ impl TypeRegistry {
             crate::multi_effect::MULTI_EFFECT,
             crate::multi_effect::own_props(),
         ));
+        for info in crate::studio_shapes::types(ty_in) {
+            registry.register(info);
+        }
         register_more(&mut registry, ty_in);
         registry.register(TypeInfo {
             name: crate::list_model::LIST_MODEL,

@@ -10,6 +10,14 @@ The window shows a sample scene from the shared document model:
   drop point; onto a navigator row to add it inside that item (or after it, if the item is not
   a container); or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
+- **Studio Components shapes** (Components > Studio Components, from
+  `QtQuick.Studio.Components`): Rectangle with per-corner radii and bevels, Border (each side
+  can be left out), Ellipse, Triangle (with margins), Arc (a stroke, or an outlined band with
+  round ends), Pie, and Flipable, which draws its first child or, turned past 90°, its
+  second. Fill and stroke colours, stroke width, dashed strokes (`dashPattern`) and miter,
+  bevel or round joins draw on the canvas. The Gradient section gives a shape Vertical,
+  Horizontal, Radial or Conical gradients, written as Qt Quick Shapes `LinearGradient`,
+  `RadialGradient` and `ConicalGradient` (adding `import QtQuick.Shapes`).
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder,
   ← moves the selection out of its parent and → into the item above it; drag rows onto
   the middle of another row to move them inside it, or onto its top or bottom edge to place

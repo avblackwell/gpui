@@ -52,6 +52,7 @@ fn edited_gradients_are_rewritten_read_back_and_undone() {
     let card = doc.find_by_name("card").unwrap().id;
     let gradient = Gradient {
         horizontal: true,
+        kind: Default::default(),
         stops: vec![
             stop("0", "\"#ff0000\""),
             stop("0.5", "\"#00ff00\""),
@@ -91,6 +92,7 @@ fn gradients_can_be_added_and_removed() {
             id: a,
             gradient: Some(Gradient {
                 horizontal: false,
+                kind: Default::default(),
                 stops: vec![stop("0", "\"white\""), stop("1", "\"black\"")],
             }),
         })
@@ -109,6 +111,7 @@ fn bad_gradients_are_refused() {
     let root = doc.root();
     let empty = Gradient {
         horizontal: false,
+        kind: Default::default(),
         stops: Vec::new(),
     };
     assert!(doc
@@ -119,6 +122,7 @@ fn bad_gradients_are_refused() {
         .is_err());
     let broken = Gradient {
         horizontal: false,
+        kind: Default::default(),
         stops: vec![stop("0", "(")],
     };
     assert!(doc
@@ -143,4 +147,116 @@ fn bad_gradients_are_refused() {
         })
         .is_ok());
     assert_eq!(doc.to_qml(), FILE);
+}
+
+const SHAPES: &str = r##"import QtQuick
+import QtQuick.Shapes
+import QtQuick.Studio.Components
+
+Item {
+    id: root
+    width: 400
+    height: 300
+
+    RectangleItem {
+        id: radial
+        width: 100
+        height: 80
+        gradient: RadialGradient {
+            centerX: 50
+            centerY: 40
+            centerRadius: 40
+            focalX: 50
+            focalY: 40
+            GradientStop { position: 0; color: "white" }
+            GradientStop { position: 1; color: "#000000" }
+        }
+    }
+
+    EllipseItem {
+        id: conical
+        width: 100
+        height: 100
+        gradient: ConicalGradient {
+            centerX: 50
+            centerY: 50
+            angle: 90
+            GradientStop { position: 0; color: "red" }
+            GradientStop { position: 1; color: "blue" }
+        }
+    }
+
+    TriangleItem {
+        id: linear
+        width: 100
+        height: 100
+        gradient: LinearGradient {
+            x1: 0
+            y1: 0
+            x2: width
+            y2: 0
+            GradientStop { position: 0; color: "red" }
+            GradientStop { position: 1; color: "blue" }
+        }
+    }
+}
+"##;
+
+#[test]
+fn shape_gradients_are_read_evaluated_and_written() {
+    use scene::eval::{GradientGeometry, GradientKind};
+    let mut doc = load(SHAPES);
+    assert_eq!(doc.to_qml(), SHAPES, "kept as written");
+    let id = |name: &str| doc.find_by_name(name).unwrap().id;
+    let (radial, conical, linear) = (id("radial"), id("conical"), id("linear"));
+    {
+        let eval = Evaluator::new(&doc, None);
+        let (geometry, stops) = eval.gradient_geometry(radial).unwrap();
+        assert_eq!(
+            geometry,
+            GradientGeometry::Radial {
+                center: (50., 40.),
+                radius: 40.
+            }
+        );
+        assert_eq!(stops.len(), 2);
+        assert_eq!(
+            eval.gradient_geometry(conical).unwrap().0,
+            GradientGeometry::Conical {
+                center: (50., 50.),
+                angle: 90.
+            }
+        );
+        // Bindings are evaluated in the item's scope.
+        assert_eq!(
+            eval.gradient_geometry(linear).unwrap().0,
+            GradientGeometry::Linear {
+                from: (0., 0.),
+                to: (100., 0.)
+            }
+        );
+    }
+
+    // An edited gradient is written as its own kind.
+    let mut gradient = doc.file_gradient(conical).unwrap().clone();
+    gradient.kind = GradientKind::Conical {
+        center_x: Expr::new("50"),
+        center_y: Expr::new("50"),
+        angle: Expr::new("45"),
+    };
+    doc.apply(Op::SetGradient {
+        id: conical,
+        gradient: Some(gradient),
+    })
+    .unwrap();
+    let qml = doc.to_qml();
+    assert!(
+        qml.contains("gradient: ConicalGradient {\n            centerX: 50\n            centerY: 50\n            angle: 45\n            GradientStop { position: 0; color: \"red\" }"),
+        "{qml}"
+    );
+    let reread = load(&qml);
+    assert_eq!(
+        reread.file_gradient(conical).unwrap().kind,
+        doc.file_gradient(conical).unwrap().kind
+    );
 }

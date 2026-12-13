@@ -10,7 +10,7 @@ use gpui::{
     Context, Entity, EventEmitter, MouseButton, MouseDownEvent, Pixels, Point, Render,
     Subscription, Window,
 };
-use scene::eval::{Gradient, GradientStop};
+use scene::eval::{Gradient, GradientKind, GradientStop};
 use scene::{Evaluator, Expr, ItemId, Op, Rgba};
 
 use crate::color_picker::{hsla, ColorPicker};
@@ -68,11 +68,14 @@ pub const PRESETS: &[Preset] = &[
     ),
 ];
 
+const SHAPES_MODULE: &str = "QtQuick.Shapes";
+
 /// A preset as a gradient.
 pub fn preset(index: usize) -> Option<Gradient> {
     let (_, horizontal, stops) = PRESETS.get(index)?;
     Some(Gradient {
         horizontal: *horizontal,
+        kind: Default::default(),
         stops: stops
             .iter()
             .map(|(position, color)| stop(*position, Rgba::rgb(*color)))
@@ -135,6 +138,62 @@ pub fn segments(stops: &[(f64, Rgba)]) -> Vec<(f64, f64, Rgba, Rgba)> {
         .collect()
 }
 
+/// Which way a gradient runs, as the editor offers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Vertical,
+    Horizontal,
+    Radial,
+    Conical,
+}
+
+impl Shape {
+    pub fn of(gradient: &Gradient) -> Shape {
+        match &gradient.kind {
+            GradientKind::Plain if gradient.horizontal => Shape::Horizontal,
+            GradientKind::Plain => Shape::Vertical,
+            GradientKind::Linear { y1, y2, .. } if y1 == y2 => Shape::Horizontal,
+            GradientKind::Linear { .. } => Shape::Vertical,
+            GradientKind::Radial { .. } => Shape::Radial,
+            GradientKind::Conical { .. } => Shape::Conical,
+        }
+    }
+}
+
+/// `gradient` reshaped to run `shape`'s way. A Rectangle takes a plain `Gradient`; a
+/// Studio Components shape (`for_shape`) takes a Qt Quick Shapes one, whose geometry is
+/// written as numbers for a `w` by `h` item, as Qt Design Studio does.
+pub fn reshape(mut gradient: Gradient, shape: Shape, for_shape: bool, w: f64, h: f64) -> Gradient {
+    let n = |v: f64| Expr::new(number_text(v));
+    gradient.horizontal = shape == Shape::Horizontal;
+    gradient.kind = match (for_shape, shape) {
+        (false, _) => GradientKind::Plain,
+        (true, Shape::Vertical) => GradientKind::Linear {
+            x1: n(0.),
+            y1: n(0.),
+            x2: n(0.),
+            y2: n(h),
+        },
+        (true, Shape::Horizontal) => GradientKind::Linear {
+            x1: n(0.),
+            y1: n(0.),
+            x2: n(w),
+            y2: n(0.),
+        },
+        (true, Shape::Radial) => GradientKind::Radial {
+            center_x: n(w / 2.),
+            center_y: n(h / 2.),
+            center_radius: n(w.max(h) / 2.),
+        },
+        (true, Shape::Conical) => GradientKind::Conical {
+            center_x: n(w / 2.),
+            center_y: n(h / 2.),
+            angle: n(0.),
+        },
+    };
+    gradient
+}
+
 /// The default gradient for a Rectangle of `color`: the color fading to a darker shade.
 pub fn starting_gradient(color: Rgba) -> Gradient {
     let darker = Rgba {
@@ -145,6 +204,7 @@ pub fn starting_gradient(color: Rgba) -> Gradient {
     };
     Gradient {
         horizontal: false,
+        kind: Default::default(),
         stops: vec![stop(0., color), stop(1., darker)],
     }
 }
@@ -246,9 +306,29 @@ impl GradientEditor {
     /// file had, such as a preset name.
     fn set(&mut self, label: &str, gradient: Option<Gradient>, cx: &mut Context<Self>) {
         let Some(id) = self.id else { return };
+        // A shape's gradient keeps its kind, or becomes a Qt Quick Shapes one.
+        let gradient = gradient.map(|g| match self.shape_size(cx) {
+            Some((w, h)) if g.kind == GradientKind::Plain => {
+                let shape = self
+                    .gradient(cx)
+                    .filter(|old| old.kind != GradientKind::Plain)
+                    .map_or(Shape::of(&g), |old| Shape::of(&old));
+                reshape(g, shape, true, w, h)
+            }
+            _ => g,
+        });
         self.document.update(cx, |doc, cx| {
             let binding = doc.scene().file_binding(id, "gradient").is_some();
+            let needs_import = gradient
+                .as_ref()
+                .is_some_and(|g| g.kind != GradientKind::Plain)
+                && !doc.scene().has_import(SHAPES_MODULE);
             let _ = doc.transact(label.to_string(), None, cx, |tx| {
+                if needs_import {
+                    tx.apply(Op::AddImport {
+                        module: SHAPES_MODULE.into(),
+                    })?;
+                }
                 if binding && gradient.is_some() {
                     tx.apply(Op::SetFileBinding {
                         id,
@@ -260,6 +340,30 @@ impl GradientEditor {
             });
         });
         cx.notify();
+    }
+
+    /// For a Studio Components shape, its size; `None` for a Rectangle.
+    fn shape_size(&self, cx: &gpui::App) -> Option<(f64, f64)> {
+        let id = self.id?;
+        let doc = self.document.read(cx).scene();
+        if !scene::studio_shapes::is_shape(&doc.item(id)?.type_name) {
+            return None;
+        }
+        let size = Evaluator::new(doc, None).geometry(id).size;
+        Some((size.x, size.y))
+    }
+
+    /// Makes the gradient run `shape`'s way.
+    fn set_shape(&mut self, shape: Shape, cx: &mut Context<Self>) {
+        let Some(gradient) = self.gradient(cx) else {
+            return;
+        };
+        let (for_shape, (w, h)) = match self.shape_size(cx) {
+            Some(size) => (true, size),
+            None => (false, (0., 0.)),
+        };
+        let gradient = reshape(gradient, shape, for_shape, w, h);
+        self.set("Set gradient shape", Some(gradient), cx);
     }
 
     fn edit(&mut self, label: &str, cx: &mut Context<Self>, change: impl FnOnce(&mut Gradient)) {
@@ -275,7 +379,14 @@ impl GradientEditor {
         let color = self
             .document
             .read(cx)
-            .resolve(id, "color")
+            .resolve(
+                id,
+                if self.shape_size(cx).is_some() {
+                    "fillColor"
+                } else {
+                    "color"
+                },
+            )
             .and_then(|v| v.as_color())
             .unwrap_or(Rgba::rgb(0xffffff));
         self.selected = 0;
@@ -497,7 +608,8 @@ impl Render for GradientEditor {
             position.update(cx, |field, cx| field.set_text(shown, cx));
         }
 
-        let horizontal = gradient.horizontal;
+        let current = Shape::of(&gradient);
+        let is_shape = self.shape_size(cx).is_some();
         let orientation = |label: &'static str, on: bool| {
             div()
                 .id(label)
@@ -521,22 +633,30 @@ impl Render for GradientEditor {
                 .cursor_pointer()
                 .child(label)
         };
-        let header = row()
-            .child(
-                orientation("Vertical", !horizontal).on_click(cx.listener(|this, _, _, cx| {
-                    this.edit("Set gradient orientation", cx, |g| g.horizontal = false)
-                })),
-            )
-            .child(
-                orientation("Horizontal", horizontal).on_click(cx.listener(|this, _, _, cx| {
-                    this.edit("Set gradient orientation", cx, |g| g.horizontal = true)
-                })),
-            )
-            .child(presets_button)
-            .child(
-                small_button("gradient-remove", "Remove", true)
-                    .on_click(cx.listener(|this, _, _, cx| this.set("Remove gradient", None, cx))),
+        let mut header = row().flex_wrap().h_auto().py_1();
+        let shapes: &[(&'static str, Shape)] = if is_shape {
+            &[
+                ("Vertical", Shape::Vertical),
+                ("Horizontal", Shape::Horizontal),
+                ("Radial", Shape::Radial),
+                ("Conical", Shape::Conical),
+            ]
+        } else {
+            &[
+                ("Vertical", Shape::Vertical),
+                ("Horizontal", Shape::Horizontal),
+            ]
+        };
+        for &(label, shape) in shapes {
+            header = header.child(
+                orientation(label, current == shape)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_shape(shape, cx))),
             );
+        }
+        let header = header.child(presets_button).child(
+            small_button("gradient-remove", "Remove", true)
+                .on_click(cx.listener(|this, _, _, cx| this.set("Remove gradient", None, cx))),
+        );
 
         let bar = div()
             .id("gradient-bar")
@@ -692,5 +812,67 @@ mod tests {
         assert_eq!(gradient.stops[1].color.source, "\"#ff7a59\"");
         assert_eq!(stop(0.3333, Rgba::rgb(0)).position.source, "0.333");
         assert!(PRESETS.iter().all(|(_, _, stops)| stops.len() >= 2));
+    }
+
+    #[gpui::test]
+    fn shapes_take_linear_radial_and_conical_gradients(cx: &mut gpui::TestAppContext) {
+        use crate::selection::Selection;
+        use gpui::AppContext as _;
+        let qml = "import QtQuick\nimport QtQuick.Studio.Components\n\nItem {\n    id: root\n    RectangleItem {\n        id: card\n        width: 200\n        height: 100\n        fillColor: \"#ff0000\"\n    }\n}\n";
+        let document = cx.new(|cx| {
+            let selection = cx.new(|_| Selection::default());
+            Document::new(
+                scene::SceneDocument::from_qml(qml).unwrap().document,
+                selection,
+            )
+        });
+        let picker = cx.new(|_| ColorPicker::new(document.clone()));
+        let editor = cx.new(|cx| GradientEditor::new(document.clone(), picker, cx));
+        let card = document.read_with(cx, |doc, _| doc.scene().find_by_name("card").unwrap().id);
+        editor.update(cx, |editor, cx| {
+            editor.show(card);
+            editor.add(cx);
+        });
+        document.read_with(cx, |doc, _| {
+            let g = doc.scene().file_gradient(card).unwrap();
+            assert_eq!(Shape::of(g), Shape::Vertical);
+            assert!(
+                matches!(g.kind, GradientKind::Linear { .. }),
+                "{:?}",
+                g.kind
+            );
+            assert_eq!(
+                g.stops[0].color.source, "\"#ff0000\"",
+                "from the fill colour"
+            );
+            assert!(doc.scene().has_import("QtQuick.Shapes"));
+        });
+        editor.update(cx, |editor, cx| editor.set_shape(Shape::Radial, cx));
+        document.read_with(cx, |doc, _| {
+            let qml = doc.scene().to_qml();
+            assert!(qml.contains("gradient: RadialGradient {"), "{qml}");
+            assert!(qml.contains("centerX: 100\n"), "{qml}");
+            assert!(qml.contains("centerRadius: 100\n"), "{qml}");
+            assert!(qml.contains("import QtQuick.Shapes"), "{qml}");
+        });
+        // A preset keeps the shape's kind.
+        editor.update(cx, |editor, cx| {
+            editor.set("Apply gradient preset", preset(0), cx)
+        });
+        document.read_with(cx, |doc, _| {
+            let g = doc.scene().file_gradient(card).unwrap();
+            assert_eq!(Shape::of(g), Shape::Radial);
+        });
+        editor.update(cx, |editor, cx| editor.set_shape(Shape::Conical, cx));
+        document.read_with(cx, |doc, _| {
+            assert!(doc.scene().to_qml().contains("gradient: ConicalGradient {"));
+        });
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            assert_eq!(
+                Shape::of(doc.scene().file_gradient(card).unwrap()),
+                Shape::Radial
+            )
+        });
     }
 }

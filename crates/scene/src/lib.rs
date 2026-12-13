@@ -28,6 +28,7 @@ mod op;
 pub mod placeholder;
 mod qml;
 pub mod sample;
+pub mod studio_shapes;
 mod timeline;
 mod transition;
 mod types;
