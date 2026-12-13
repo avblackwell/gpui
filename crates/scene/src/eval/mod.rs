@@ -366,6 +366,8 @@ pub struct Evaluator<'a> {
     parts: RefCell<HashMap<(ItemId, String), Option<SceneDocument>>>,
     /// Names declared in code kept as text, see [`SceneDocument::kept_names`].
     kept: std::cell::OnceCell<HashSet<String>>,
+    /// How many times a loop was cut, see [`Evaluator::keeps`].
+    loops: std::cell::Cell<usize>,
     /// Component instances' sizes worked out from the values they pass.
     instances: RefCell<HashMap<ItemId, Option<Vec2>>>,
 }
@@ -399,6 +401,7 @@ impl<'a> Evaluator<'a> {
             parts: RefCell::default(),
             kept: std::cell::OnceCell::new(),
             instances: RefCell::default(),
+            loops: std::cell::Cell::new(0),
         }
     }
 
@@ -553,6 +556,18 @@ impl<'a> Evaluator<'a> {
 
     /// Runs `f` unless the same computation is already running further up the stack, in
     /// which case it returns `fallback`.
+    /// Whether a result worked out since `loops_before` cuts were counted can be cached:
+    /// not when a loop was cut inside a computation that is still running, since that
+    /// one may settle the value once it finishes, as a Column's child whose `y` the
+    /// Column is working out.
+    pub(super) fn loops_now(&self) -> usize {
+        self.loops.get()
+    }
+
+    pub(super) fn keeps(&self, loops_before: usize) -> bool {
+        self.loops.get() == loops_before || self.busy.borrow().is_empty()
+    }
+
     fn guarded<T>(
         &self,
         key: (ItemId, &'static str, &str),
@@ -561,6 +576,7 @@ impl<'a> Evaluator<'a> {
     ) -> T {
         let key = (key.0, key.1, key.2.to_string());
         if !self.busy.borrow_mut().insert(key.clone()) {
+            self.loops.set(self.loops.get() + 1);
             return fallback();
         }
         let out = f();

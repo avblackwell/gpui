@@ -636,3 +636,58 @@ fn items_sized_by_a_child_get_its_size() {
     let size = scene::Evaluator::new(&doc, None).geometry(doc.root()).size;
     assert_eq!((size.x, size.y), (65., 65.));
 }
+
+/// A component whose root is a popup is hidden until opened, like any popup: kept as
+/// code where it is used, without a warning.
+#[test]
+fn popup_components_stay_as_text() {
+    let dir = std::env::temp_dir().join(format!("popup-component-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("UrlPopup.qml"),
+        "import QtQuick\nimport QtQuick.Controls\n\nPopup {\n    width: 200\n    height: 100\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("Main.qml");
+    let text = "import QtQuick\n\nItem {\n    width: 300\n    height: 200\n    UrlPopup {\n        id: urlPopup\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("UrlPopup").is_none());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    assert!(doc.find_by_name("urlPopup").is_none());
+    assert_eq!(scene::diagnostics::check(&doc), vec![]);
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Lists in an anchored Column that are as wide as the Column, and one that reads its own
+/// `y`, stack one under another: the Column's width comes from its anchors, and a
+/// position read while the Column is placing its children is not kept.
+#[test]
+fn column_children_may_read_the_column_and_their_place() {
+    let dir = std::env::temp_dir().join(format!("column-lists-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("TaskList.qml"),
+        "import QtQuick\nimport QtQuick.Layouts\n\nColumn {\n    id: list\n    property int maxHeight: 400\n    spacing: 4\n    RowLayout {\n        width: list.width\n        height: 20\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("Lists.qml");
+    let text = "import QtQuick\n\nItem {\n    width: 400\n    height: 600\n    Column {\n        id: column\n        anchors.fill: parent\n        spacing: 14\n        TaskList {\n            id: today\n            width: column.width\n            maxHeight: 180\n        }\n        TaskList {\n            id: week\n            width: column.width\n            maxHeight: column.height - y - 60\n        }\n        TaskList {\n            id: later\n            width: column.width\n            maxHeight: column.height - y\n        }\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    let eval = scene::Evaluator::new(&doc, None);
+    let rect = |name: &str| {
+        let r = eval.geometry(doc.find_by_name(name).unwrap().id);
+        (r.origin.y, r.size.x, r.size.y)
+    };
+    assert_eq!(rect("today"), (0., 400., 20.));
+    assert_eq!(rect("week"), (34., 400., 20.));
+    assert_eq!(rect("later"), (68., 400., 20.));
+    std::fs::remove_dir_all(&dir).ok();
+}

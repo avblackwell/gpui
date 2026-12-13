@@ -562,6 +562,7 @@ impl Evaluator<'_> {
             return *len;
         }
         let prop = if horizontal { "width" } else { "height" };
+        let loops = self.loops_now();
         let len = self.guarded(
             (id, "size", prop),
             || 0.,
@@ -580,7 +581,9 @@ impl Evaluator<'_> {
                 }
             },
         );
-        self.sizes.borrow_mut().insert((id, horizontal), len);
+        if self.keeps(loops) {
+            self.sizes.borrow_mut().insert((id, horizontal), len);
+        }
         len
     }
 
@@ -615,6 +618,7 @@ impl Evaluator<'_> {
         } else {
             ("y", "height")
         };
+        let loops = self.loops_now();
         let axis = self.guarded(
             (id, "geometry", len_prop),
             || {
@@ -625,7 +629,9 @@ impl Evaluator<'_> {
             },
             || self.compute_axis(id, horizontal),
         );
-        self.geometry.borrow_mut().insert((id, horizontal), axis);
+        if self.keeps(loops) {
+            self.geometry.borrow_mut().insert((id, horizontal), axis);
+        }
         axis
     }
 
@@ -792,7 +798,23 @@ impl Evaluator<'_> {
         if let Some(axis) = self.proxied_axis(id, horizontal) {
             return axis;
         }
-        let mut len = self.size_axis(id, horizontal);
+        // An item whose anchors stretch it gets its length from them; its own size is
+        // not worked out, since a Column's comes from children that may read it.
+        let stretched = {
+            let set = |name: &str| self.doc.file_binding(id, &format!("anchors.{name}")).is_some();
+            let (start, end) = if horizontal { ("left", "right") } else { ("top", "bottom") };
+            set("fill") || (set(start) && set(end))
+        };
+        let parent_arranges = self
+            .doc
+            .item(id)
+            .and_then(|item| item.parent)
+            .is_some_and(|parent| self.arranger(parent).is_some());
+        let mut len = if stretched && !parent_arranges && id != self.doc.root() {
+            0.
+        } else {
+            self.size_axis(id, horizontal)
+        };
         let Some(parent) = self
             .doc
             .item(id)
@@ -848,7 +870,13 @@ impl Evaluator<'_> {
             .iter()
             .filter(|spec| spec.group == "Component" && self.is_declared(id, spec.name))
             .collect();
-        if passed.is_empty() || DEPTH.with(Cell::get) >= 4 {
+        // A width given without a height (or the other way) is passed too, since the
+        // component's other side may follow it, as a Column of rows `width: root.width`.
+        let sides: Vec<&str> = ["width", "height"]
+            .into_iter()
+            .filter(|prop| self.is_declared(id, prop))
+            .collect();
+        if (passed.is_empty() && sides.len() != 1) || DEPTH.with(Cell::get) >= 4 {
             return None;
         }
         let mut file = match self.doc.inline_component(info.name) {
@@ -871,6 +899,11 @@ impl Evaluator<'_> {
                 Some((target, prop)) => inner.with_override(target, &prop, value),
                 None => inner.with_override(root, spec.name, value),
             };
+        }
+        for prop in sides {
+            let horizontal = prop == "width";
+            let len = self.size_axis(id, horizontal);
+            inner = inner.with_override(root, prop, crate::PropValue::Number(len));
         }
         DEPTH.with(|d| d.set(d.get() + 1));
         let size = inner.geometry(root).size;

@@ -156,6 +156,10 @@ fn with_inline_components(
         pending.retain(|(name, body)| {
             let text = format!("{}{body}\n", file.header);
             match super::read::read(&text, shared.clone()) {
+                Ok(loaded) if crate::components::is_popup_root(&loaded.document) => {
+                    out.mark_non_visual(name);
+                    false
+                }
                 Ok(loaded) => {
                     out.register(crate::components::component_type(name, &loaded.document));
                     read.push((name.clone(), body.clone()));
