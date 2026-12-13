@@ -403,6 +403,52 @@ impl<'a> Evaluator<'a> {
         self
     }
 
+    /// Gives a root that has no size of its own on an axis [`DEFAULT_ROOT_SIZE`] there:
+    /// when it would be empty, or when it leaves its size to its parent and its children
+    /// stretch to fill it, as a form does (`Page` in a `.ui.qml` with a `StackView`
+    /// anchored to its edges). The document is not changed.
+    pub fn with_default_root_size(mut self) -> Self {
+        let root = self.doc.root();
+        let size = self.geometry(root).size;
+        let children: Vec<ItemId> = self
+            .doc
+            .item(root)
+            .map(|item| item.children.clone())
+            .unwrap_or_default();
+        let to_parent = |child: ItemId, name: &str| {
+            self.doc
+                .file_binding(child, &format!("anchors.{name}"))
+                .is_some_and(|expr| expr.source.trim().starts_with("parent"))
+        };
+        let stretched = |edges: [&str; 2]| {
+            children.iter().any(|&child| {
+                to_parent(child, "fill") || edges.iter().all(|edge| to_parent(child, edge))
+            })
+        };
+        let mut changed = false;
+        for (prop, len, default, edges) in [
+            ("width", size.x, DEFAULT_ROOT_SIZE.x, ["left", "right"]),
+            ("height", size.y, DEFAULT_ROOT_SIZE.y, ["top", "bottom"]),
+        ] {
+            let key = (root, prop.to_string());
+            let no_size = !self.is_declared(root, prop)
+                && !self.is_declared(root, &format!("implicit{}", &capitalized(prop)));
+            let wanted = len < 1. || (no_size && len < default && stretched(edges));
+            if wanted && !self.overrides.contains_key(&key) {
+                self.overrides.insert(key, PropValue::Number(default));
+                changed = true;
+            }
+        }
+        if changed {
+            self.values.borrow_mut().clear();
+            self.sizes.borrow_mut().clear();
+            self.geometry.borrow_mut().clear();
+            self.arranged.borrow_mut().clear();
+            self.bars.borrow_mut().clear();
+        }
+        self
+    }
+
     /// Shows `value` for `prop` of `id` without changing the document, as the canvas does
     /// to preview the root at another size.
     pub fn with_override(mut self, id: ItemId, prop: &str, value: PropValue) -> Self {
@@ -1286,6 +1332,17 @@ fn is_builtin_prop(name: &str) -> bool {
             | "childrenRect"
     )
 }
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// The size the canvas shows a root that has none of its own at.
+pub const DEFAULT_ROOT_SIZE: Vec2 = Vec2 { x: 640., y: 480. };
 
 /// A color role of Qt Quick Controls' Basic style palette.
 fn palette_color(role: &str) -> Option<Rgba> {

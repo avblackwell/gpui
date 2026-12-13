@@ -433,3 +433,24 @@ fn palette_roles_have_the_basic_colors() {
     assert!(eval.unresolved_names(id(&doc, "root"), "palette.window").is_empty());
     assert!(scene::diagnostics::check(&doc).is_empty());
 }
+
+/// A form that leaves its size to its parent is shown at 640 x 480 on the canvas; one
+/// with a size, or sized by its content, keeps its own.
+#[test]
+fn unsized_forms_get_a_default_size() {
+    let form = load("import QtQuick\n\nItem {\n    Rectangle {\n        id: content\n        anchors.left: parent.left\n        anchors.right: parent.right\n        height: 40\n    }\n}\n");
+    let eval = Evaluator::new(&form, None).with_default_root_size();
+    let root = eval.geometry(form.root());
+    assert_eq!((root.size.x, root.size.y), (640., 480.));
+    assert_eq!(eval.geometry(id(&form, "content")).size.x, 640.);
+    // The document is unchanged.
+    assert!(form.item(form.root()).unwrap().props.get("width").is_none());
+
+    let sized = load("import QtQuick\n\nItem {\n    width: 100\n    height: 50\n    Rectangle { anchors.fill: parent }\n}\n");
+    let eval = Evaluator::new(&sized, None).with_default_root_size();
+    assert_eq!(eval.geometry(sized.root()).size, Vec2 { x: 100., y: 50. });
+
+    let by_content = load("import QtQuick\n\nColumn {\n    Rectangle { width: 30; height: 20 }\n}\n");
+    let eval = Evaluator::new(&by_content, None).with_default_root_size();
+    assert_eq!(eval.geometry(by_content.root()).size, Vec2 { x: 30., y: 20. });
+}

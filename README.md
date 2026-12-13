@@ -351,6 +351,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 - New, Open and closing the window ask to save unsaved changes first.
 - Saving keeps the undo history; opening a file starts a fresh one. Files are written to a
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
+- A root that leaves its size to its parent (a `.ui.qml` form whose content is anchored to
+  its edges, or one that would be empty) is shown at 640 x 480 on the canvas. Nothing is
+  written to the file.
 - A file whose root is a `Window` or `ApplicationWindow` (a project's `App.qml`, or a
   hand-written app) opens with its content drawn on the window's `color`. An
   `ApplicationWindow`'s `menuBar` and `header`, and a `Page`'s `header`, are drawn across
