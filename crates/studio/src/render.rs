@@ -130,6 +130,8 @@ pub struct SceneRenderer<'a> {
     pub hidden: HashSet<ItemId>,
     /// Items drawn without their own look, only as a frame for their children.
     pub bare: HashSet<ItemId>,
+    /// An item drawn even though it is not visible: the source a 2D effect shows.
+    pub force_visible: Option<ItemId>,
 }
 
 impl SceneRenderer<'_> {
@@ -150,7 +152,7 @@ impl SceneRenderer<'_> {
         clip: Option<(f64, f64, f64, f64)>,
     ) -> Option<AnyElement> {
         let eval = self.eval;
-        if !eval.visible(id) || self.hidden.contains(&id) {
+        if (!eval.visible(id) && self.force_visible != Some(id)) || self.hidden.contains(&id) {
             return None;
         }
         let geometry = eval.geometry(id);
@@ -225,6 +227,7 @@ impl SceneRenderer<'_> {
             .filter_map(|child| self.render_item(child, content_origin, child_clip))
             .collect();
         children.extend(self.delegates(id, geometry.size));
+        children.extend(self.effect_source(id, geometry.size));
         if offset.x != 0. || offset.y != 0. {
             let content = div()
                 .absolute()
@@ -235,6 +238,90 @@ impl SceneRenderer<'_> {
             return Some(el.child(content).into_any_element());
         }
         Some(el.children(children).into_any_element())
+    }
+
+    /// What a 2D effect draws: its source item, with the shadow or glow, colorization and
+    /// brightness the canvas can show. Blur and masks show in Live Preview only.
+    fn effect_source(&self, id: ItemId, size: Vec2) -> Option<AnyElement> {
+        let eval = self.eval;
+        let doc = eval.document();
+        if doc.item(id)?.type_name != scene::multi_effect::MULTI_EFFECT {
+            return None;
+        }
+        let scene::Value::Item(source) = eval.value(id, "source") else {
+            return None;
+        };
+        // An effect inside its own source would draw itself forever.
+        if doc.is_ancestor_or_self(source, id) {
+            return None;
+        }
+        let mut sub = SceneRenderer {
+            eval,
+            base_dir: self.base_dir.clone(),
+            boxes: Vec::new(),
+            scale: self.scale,
+            hidden: self.hidden.clone(),
+            bare: HashSet::new(),
+            force_visible: Some(source),
+        };
+        let element = sub.render_item(source, Vec2::default(), None)?;
+        let source_geometry = eval.geometry(source);
+        let radius = if doc.item(source)?.type_name == "Rectangle" {
+            eval.number(source, "radius").unwrap_or(0.).max(0.)
+        } else {
+            0.
+        };
+        let flag = |prop: &str| eval.bool(id, prop).unwrap_or(false);
+        let num = |prop: &str, default: f64| eval.number(id, prop).unwrap_or(default);
+        let layer = || {
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(self.f(size.x))
+                .h(self.f(size.y))
+                .rounded(self.f(radius))
+        };
+        let mut out = div().absolute().left_0().top_0().size_full();
+        if flag("shadowEnabled") {
+            let color = eval.color(id, "shadowColor").unwrap_or(Rgba::rgb(0x000000));
+            let opacity = num("shadowOpacity", 1.).clamp(0., 1.) as f32;
+            out = out.child(layer().shadow(vec![gpui::BoxShadow {
+                color: hsla(color).opacity(opacity),
+                offset: gpui::point(
+                    self.f(num("shadowHorizontalOffset", 0.)),
+                    self.f(num("shadowVerticalOffset", 0.)),
+                ),
+                blur_radius: self.f(num("shadowBlur", 1.).clamp(0., 1.) * num("blurMax", 32.)),
+                spread_radius: self.f(0.),
+                inset: false,
+            }]));
+        }
+        out = out.child(
+            div()
+                .absolute()
+                .left(self.f(-source_geometry.origin.x))
+                .top(self.f(-source_geometry.origin.y))
+                .size_full()
+                .child(element),
+        );
+        let colorization = num("colorization", 0.).clamp(0., 1.) as f32;
+        if colorization > 0. {
+            let color = eval
+                .color(id, "colorizationColor")
+                .unwrap_or(Rgba::rgb(0xff0000));
+            out = out.child(layer().bg(hsla(color).opacity(colorization)));
+        }
+        let brightness = num("brightness", 0.).clamp(-1., 1.) as f32;
+        if brightness != 0. {
+            let tint = if brightness > 0. {
+                gpui::white()
+            } else {
+                gpui::black()
+            };
+            out = out.child(layer().bg(tint.opacity(brightness.abs() * 0.6)));
+        }
+        Some(out.into_any_element())
     }
 
     /// A view's delegate drawn once per model row, laid out the way the view arranges
@@ -324,6 +411,7 @@ impl SceneRenderer<'_> {
                 scale: self.scale,
                 hidden: HashSet::new(),
                 bare: HashSet::new(),
+                force_visible: None,
             };
             if let Some(element) = renderer.render_root() {
                 out.push(

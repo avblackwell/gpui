@@ -1057,6 +1057,7 @@ impl Render for Canvas {
             scale: zoom,
             hidden,
             bare,
+            force_visible: None,
         };
         let scene = renderer.render_root();
         self.boxes = renderer.boxes;
