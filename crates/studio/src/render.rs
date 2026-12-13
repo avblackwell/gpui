@@ -15,6 +15,18 @@ use gpui::{
 use scene::eval::{Font, TextMeasure};
 use scene::{Evaluator, ItemId, Rect, Rgba, Vec2};
 
+thread_local! {
+    /// How long each list's and grid's content is along the way it scrolls, from the
+    /// last time it was drawn: what Play mode scrolls it within.
+    static VIEW_EXTENTS: std::cell::RefCell<std::collections::HashMap<ItemId, f64>> =
+        Default::default();
+}
+
+/// How long the content of the list or grid `id` was when last drawn.
+pub fn view_extent(id: ItemId) -> Option<f64> {
+    VIEW_EXTENTS.with(|extents| extents.borrow().get(&id).copied())
+}
+
 /// An item's box in scene coordinates (relative to the root's top-left), with the clip
 /// its ancestors apply. Used for hit testing and selection outlines.
 #[derive(Clone, Copy, Debug)]
@@ -657,11 +669,23 @@ impl SceneRenderer<'_> {
         };
         let mut out = Vec::new();
         let mut cursor = 0.;
-        for (index, row) in rows.into_iter().enumerate() {
-            // A list stops drawing once it is past its own size.
-            if kind == "ListView" && cursor > if horizontal { size.x } else { size.y } {
-                break;
+        // A list or grid scrolled to `contentX` and `contentY` (in Play mode) shows its
+        // delegates moved up and left, and only those in view, as Qt creates them.
+        let scroll = if matches!(kind, "ListView" | "GridView") {
+            Vec2 {
+                x: eval.number(id, "contentX").unwrap_or(0.),
+                y: eval.number(id, "contentY").unwrap_or(0.),
             }
+        } else {
+            Vec2::default()
+        };
+        let (along, scrolled) = if horizontal {
+            (size.x, scroll.x)
+        } else {
+            (size.y, scroll.y)
+        };
+        let mut extent = 0.;
+        for (index, row) in rows.into_iter().enumerate() {
             let mut delegate = base.clone();
             let mut globals = (**delegate.globals()).clone();
             globals.extend(row);
@@ -684,17 +708,36 @@ impl SceneRenderer<'_> {
             let offset = match kind {
                 "ListView" => {
                     let at = cursor;
-                    cursor += if horizontal { item_size.x } else { item_size.y } + spacing;
+                    let length = if horizontal { item_size.x } else { item_size.y };
+                    cursor += length + spacing;
+                    extent = at + length;
+                    // Only what is in view is drawn; the rest is measured for scrolling.
+                    if at + length - scrolled < 0. || at - scrolled > along {
+                        continue;
+                    }
                     if horizontal {
-                        Vec2 { x: at, y: 0. }
+                        Vec2 {
+                            x: at - scrolled,
+                            y: 0.,
+                        }
                     } else {
-                        Vec2 { x: 0., y: at }
+                        Vec2 {
+                            x: 0.,
+                            y: at - scrolled,
+                        }
                     }
                 }
-                "GridView" => Vec2 {
-                    x: (index % columns) as f64 * cell_w,
-                    y: (index / columns) as f64 * cell_h,
-                },
+                "GridView" => {
+                    let y = (index / columns) as f64 * cell_h;
+                    extent = y + cell_h;
+                    if y + cell_h - scroll.y < 0. || y - scroll.y > size.y {
+                        continue;
+                    }
+                    Vec2 {
+                        x: (index % columns) as f64 * cell_w - scroll.x,
+                        y: y - scroll.y,
+                    }
+                }
                 "Repeater" => cells.get(index).map_or(Vec2::default(), |cell| cell.origin),
                 // Centered on its point along the path.
                 "PathView" if path_points.is_some() => {
@@ -736,6 +779,9 @@ impl SceneRenderer<'_> {
                         .into_any_element(),
                 );
             }
+        }
+        if matches!(kind, "ListView" | "GridView") {
+            VIEW_EXTENTS.with(|extents| extents.borrow_mut().insert(id, extent));
         }
         out
     }

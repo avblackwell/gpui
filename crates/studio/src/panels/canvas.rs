@@ -317,6 +317,9 @@ impl Canvas {
             .map(|p| p.to_path_buf());
         let play = crate::play::Play::new(document.scene(), dir.as_deref());
         let timers = play.runtime.has_timers();
+        // Keys go to the design now, so nothing selected may be deleted or nudged.
+        self.selection
+            .update(cx, |selection, cx| selection.set(Vec::new(), cx));
         self.play = Some(play);
         self.gesture = None;
         self.flush_play_messages();
@@ -369,8 +372,69 @@ impl Canvas {
             .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
         let local = (point.0 - origin.0, point.1 - origin.1);
         if let Some(play) = &mut self.play {
-            play.press(id, target, local);
+            play.press(id, target, local, point);
         }
+        self.flush_play_messages();
+        cx.notify();
+    }
+
+    /// A point in the scene in `id`'s own coordinates, from its last drawn box.
+    fn local_in(&self, id: ItemId, point: (f64, f64)) -> (f64, f64) {
+        let origin = self
+            .box_of(id)
+            .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        (point.0 - origin.0, point.1 - origin.1)
+    }
+
+    /// The pointer moved in Play mode: hover, a pressed MouseArea's moves and its drag.
+    fn play_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let point = self.to_scene(position);
+        let Some(mut play) = self.play.take() else {
+            return;
+        };
+        let document = self.document.read(cx);
+        play.pointer_moved(document.scene(), &self.boxes, point, |id| {
+            self.local_in(id, point)
+        });
+        self.play = Some(play);
+        self.flush_play_messages();
+        cx.notify();
+    }
+
+    /// The wheel in Play mode: a MouseArea's wheel handler, or a Flickable, list or grid
+    /// scrolls. Whether the design took it.
+    fn play_wheel(
+        &mut self,
+        position: Point<Pixels>,
+        delta: (f64, f64),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let point = self.to_scene(position);
+        let Some(mut play) = self.play.take() else {
+            return false;
+        };
+        let document = self.document.read(cx);
+        let zoom = self.zoom;
+        let took = play.wheel(
+            document.scene(),
+            &self.boxes,
+            point,
+            (delta.0 / zoom, delta.1 / zoom),
+            |id| self.local_in(id, point),
+            crate::render::view_extent,
+        );
+        self.play = Some(play);
+        self.flush_play_messages();
+        cx.notify();
+        took
+    }
+
+    /// A key in Play mode goes to the design's focused item.
+    fn play_key(&mut self, keystroke: &gpui::Keystroke, pressed: bool, cx: &mut Context<Self>) {
+        let Some(play) = &mut self.play else { return };
+        let key = qt_key(&keystroke.key);
+        let text = keystroke.key_char.clone().unwrap_or_default();
+        play.key(&key, &text, pressed);
         self.flush_play_messages();
         cx.notify();
     }
@@ -498,6 +562,14 @@ impl Canvas {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(20.));
+        let zooming = event.modifiers.secondary(cx) || event.modifiers.control;
+        if self.play.is_some() && !zooming {
+            let delta = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
+            if self.play_wheel(event.position, delta, cx) {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if event.modifiers.secondary(cx) || event.modifiers.control {
             let factor = (f64::from(f32::from(delta.y)) * 0.005).exp();
             self.set_zoom(self.zoom * factor, Some(event.position), cx);
@@ -1851,6 +1923,23 @@ impl Render for Canvas {
                         cx.listener(|this, _, window, cx| this.on_drag_end(window, cx)),
                     )
                     .on_scroll(cx.listener(Self::on_scroll))
+                    .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if this.play.is_some() {
+                            this.play_move(event.position, cx);
+                        }
+                    }))
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        if this.play.is_some() {
+                            this.play_key(&event.keystroke, true, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                        if this.play.is_some() {
+                            this.play_key(&event.keystroke, false, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .on_drop(cx.listener(Self::on_asset_drop))
                     .child(capture_bounds(self.surface.clone()))
                     .child(screen)
@@ -1862,6 +1951,54 @@ impl Render for Canvas {
                         ))
                     }),
             )
+    }
+}
+
+/// Qt's name for a key, as `Keys` handlers compare `event.key` with `Qt.Key_Return`.
+fn qt_key(key: &str) -> String {
+    let named = match key {
+        "enter" => "Return",
+        "escape" => "Escape",
+        "space" => "Space",
+        "tab" => "Tab",
+        "backspace" => "Backspace",
+        "delete" => "Delete",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "PageUp",
+        "pagedown" => "PageDown",
+        "insert" => "Insert",
+        "shift" => "Shift",
+        "control" => "Control",
+        "alt" => "Alt",
+        "platform" | "cmd" | "super" => "Meta",
+        "-" => "Minus",
+        "=" => "Equal",
+        "+" => "Plus",
+        "*" => "Asterisk",
+        "#" => "NumberSign",
+        "," => "Comma",
+        "." => "Period",
+        "/" => "Slash",
+        ";" => "Semicolon",
+        "'" => "Apostrophe",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return format!("Key_{named}");
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphanumeric() => format!("Key_{}", c.to_ascii_uppercase()),
+        // Function keys: f1 to f35.
+        (Some('f'), Some(_)) if key[1..].chars().all(|c| c.is_ascii_digit()) => {
+            format!("Key_F{}", &key[1..])
+        }
+        _ => format!("Key_{key}"),
     }
 }
 
@@ -1920,6 +2057,122 @@ mod tests {
         // Back in Design mode, the design shows as the file has it.
         canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
         assert!(!canvas.read_with(cx, |canvas, _| canvas.is_playing()));
+    }
+
+    #[gpui::test]
+    fn play_mode_hovers_drags_scrolls_and_takes_keys(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        let text = r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+    property string log: ""
+
+    Rectangle {
+        id: knob
+        width: 50
+        height: 50
+        color: hover.containsMouse ? "red" : "blue"
+
+        MouseArea {
+            id: hover
+            anchors.fill: parent
+            hoverEnabled: true
+            drag.target: knob
+            drag.maximumX: 100
+            drag.axis: Drag.XAxis
+            onEntered: root.log = root.log + "in "
+            onExited: root.log = root.log + "out "
+            onClicked: root.log = root.log + "click "
+        }
+    }
+
+    Flickable {
+        id: flick
+        x: 200
+        width: 200
+        height: 100
+        contentHeight: 400
+
+        Rectangle {
+            width: 200
+            height: 400
+        }
+    }
+
+    Item {
+        id: keys
+        focus: true
+        Keys.onLeftPressed: root.log = root.log + "left "
+    }
+}
+"#;
+        std::fs::write(&file, text).unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let canvas = workspace.read_with(cx, |w, _| w.canvas().clone());
+        let (root, knob, flick) = document.read_with(cx, |doc, _| {
+            let find = |name: &str| doc.scene().find_by_name(name).unwrap().id;
+            (doc.scene().root(), find("knob"), find("flick"))
+        });
+        canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
+        cx.run_until_parked();
+        let screen = cx.debug_bounds("canvas-screen").unwrap();
+        let k = f32::from(screen.size.width) / 400.;
+        let at = |x: f32, y: f32| {
+            gpui::point(
+                screen.origin.x + gpui::px(x * k),
+                screen.origin.y + gpui::px(y * k),
+            )
+        };
+        let value = |cx: &mut gpui::VisualTestContext, id, prop: &str| {
+            canvas.read_with(cx, |canvas, _| {
+                canvas.play.as_ref().unwrap().runtime.value(id, prop)
+            })
+        };
+        // Hover in and out.
+        cx.simulate_mouse_move(at(25., 25.), None, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            value(cx, knob, "color").to_color(),
+            Some(scene::Rgba::rgb(0xff0000))
+        );
+        cx.simulate_mouse_move(at(150., 150.), None, Modifiers::none());
+        // Drag the knob along x, past its maximum: it is not a click.
+        cx.simulate_mouse_move(at(25., 25.), None, Modifiers::none());
+        cx.simulate_mouse_down(at(25., 25.), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(85., 45.), gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(value(cx, knob, "x"), scene::Value::Number(60.));
+        assert_eq!(value(cx, knob, "y"), scene::Value::Number(0.));
+        cx.simulate_mouse_move(at(225., 25.), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(225., 25.), gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(value(cx, knob, "x"), scene::Value::Number(100.));
+        // The wheel scrolls the Flickable within its content.
+        for _ in 0..3 {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: at(300., 50.),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-150. * k))),
+                ..Default::default()
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(value(cx, flick, "contentY"), scene::Value::Number(300.));
+        // Keys go to the focused item.
+        cx.simulate_keystrokes("left");
+        cx.run_until_parked();
+        assert_eq!(
+            value(cx, root, "log"),
+            scene::Value::String("in out in out left ".into())
+        );
+        document.read_with(cx, |doc, _| assert_eq!(doc.scene().to_qml(), text));
     }
 
     #[gpui::test]

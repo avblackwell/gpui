@@ -208,7 +208,7 @@ function __object(i, type, name, local) {
             if (typeof k !== 'string') return undefined;
             if (k in __members[i]) return __members[i][k];
             if (k === 'toString') return function () { return __types[i] + '(' + (__names[i] || i) + ')'; };
-            if (k === 'forceActiveFocus') return function () {};
+            if (k === 'forceActiveFocus') return function () { __setFocus(i); };
             return __read(i, k);
         },
         set: function (t, k, v) { __write(i, k, v); return true; },
@@ -404,4 +404,42 @@ function __advance(ms) {
 function __runningTimers() {
     for (var n = 0; n < __timers.length; n++) if (__peek(__timers[n].i, 'running')) return true;
     return false;
+}
+
+// Keyboard focus: the object `forceActiveFocus()` was last called on, or -1 for the
+// one whose `focus` is set.
+var __focus = -1;
+function __setFocus(i) {
+    if (__focus === i) return;
+    if (__focus >= 0) __input(__focus, 'activeFocus', false);
+    __focus = i;
+    __input(i, 'activeFocus', true);
+    __settle();
+}
+// A key press or release for object `i`: its specific handler (`Keys.onReturnPressed`,
+// accepted unless it says otherwise), then `Keys.onPressed` (not accepted unless it
+// says so), then the same on its parents until one accepts it.
+function __key(i, generic, specific, eventJson) {
+    var j = i, guard = 0;
+    while (j !== undefined && j !== null && guard++ < 100) {
+        var hs = specific ? __handlers[j]['keys.' + specific] : null;
+        var hg = __handlers[j]['keys.' + generic];
+        var accepted = false;
+        if (hs) {
+            var e1 = JSON.parse(eventJson);
+            e1.accepted = true;
+            __emitArgs(j, 'keys.' + specific, [e1]);
+            accepted = e1.accepted;
+        }
+        if (!accepted && hg) {
+            var e2 = JSON.parse(eventJson);
+            e2.accepted = false;
+            __emitArgs(j, 'keys.' + generic, [e2]);
+            accepted = e2.accepted;
+        }
+        if (accepted) break;
+        var p = __local[j] ? null : __peek(j, 'parent');
+        j = p && p.__idx !== undefined ? p.__idx : null;
+    }
+    __settle();
 }
