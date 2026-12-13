@@ -72,6 +72,11 @@ server headers are needed. The UI fonts (IBM Plex Sans, plus a DejaVu Sans subse
 UI's arrows and symbols) are built in, since the browser has no system fonts GPUI can read.
 The download is about 24 MB, 7.6 MB compressed; serve it with gzip or Brotli.
 
+**Files in the browser:** Open shows the browser's file picker for one `.qml` file, and
+Save (or Save As) downloads the file. The file being edited is also kept in the browser's
+local storage, written a moment after each change, and reopens on the next visit, so a
+reload or a closed tab loses nothing. Projects with several files, assets and imports
+need the desktop app.
+
 What the browser version cannot do, and says so when asked: start Qt (Live Preview, Run,
-Debug), call the Anthropic API (AI Assistant), fetch the Qt news feed, or read and write
-files on disk; opening and saving single files through the browser comes next.
+Debug), call the Anthropic API (AI Assistant) or fetch the Qt news feed.

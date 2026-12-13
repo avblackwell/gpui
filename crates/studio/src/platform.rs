@@ -26,3 +26,12 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
         .or_else(|| var("HOME").map(|home| home.join(".config")))?;
     Some(base.join("design-studio"))
 }
+
+/// Whether a failed read means there is no such file: missing, or, in the browser build,
+/// no file system at all. Loaders treat both as "nothing saved yet".
+pub fn is_missing(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
+    )
+}

@@ -156,7 +156,7 @@ impl TokenSet {
     pub fn load(root: &Path) -> Result<Self, String> {
         match std::fs::read_to_string(Self::file(root)) {
             Ok(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) if crate::platform::is_missing(&e) => Ok(Self::default()),
             Err(e) => Err(e.to_string()),
         }
     }

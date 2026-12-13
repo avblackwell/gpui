@@ -65,6 +65,11 @@ pub fn save(
 }
 
 async fn save_in(document: Entity<Document>, save_as: bool, cx: &mut AsyncWindowContext) -> bool {
+    // The browser has no save dialog or disk: the file is downloaded instead.
+    if cfg!(target_family = "wasm") {
+        #[cfg(target_family = "wasm")]
+        return crate::web_files::save(document, cx).await;
+    }
     let current = document.read_with(cx, |doc, _| doc.path().map(Path::to_path_buf));
     let path = match current {
         Some(path) if !save_as => path,
@@ -207,6 +212,11 @@ pub fn close(
 
 /// Asks for a scene file and opens it next to the files already open.
 pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Task<()> {
+    #[cfg(target_family = "wasm")]
+    return window.spawn(cx, async move |cx| {
+        crate::web_files::open(document, cx).await
+    });
+    #[cfg(not(target_family = "wasm"))]
     window.spawn(cx, async move |cx| {
         let Ok(prompt) = cx.update(|_, cx| {
             cx.prompt_for_paths(PathPromptOptions {
