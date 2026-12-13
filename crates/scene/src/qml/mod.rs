@@ -146,6 +146,8 @@ pub(crate) struct ItemLayout {
     pub extras: BTreeMap<PropName, Expr>,
     /// The `gradient` of a Rectangle.
     pub gradient: Option<Gradient>,
+    /// A PathView's `path`, when it is one the model reads.
+    pub view_path: Option<crate::view_path::ViewPath>,
     /// A ListModel's elements: as now, and as read from the file.
     pub elements: Option<Vec<ListElement>>,
     pub elements_read: Vec<ListElement>,
@@ -194,6 +196,12 @@ pub(crate) enum Entry {
     /// A `DesignEffect` object, as read and with its text.
     Effect {
         read: crate::DesignEffect,
+        text: String,
+        column: usize,
+    },
+    /// A PathView's `path: Path { ... }`, as read and with its text.
+    ViewPath {
+        read: crate::view_path::ViewPath,
         text: String,
         column: usize,
     },
@@ -293,6 +301,11 @@ impl SceneDocument {
     /// The Rectangle `gradient` read from the file, if any.
     pub fn file_gradient(&self, id: ItemId) -> Option<&Gradient> {
         self.qml.items.get(&id)?.gradient.as_ref()
+    }
+
+    /// A PathView's path, when the model reads it (see [`crate::view_path`]).
+    pub fn view_path(&self, id: ItemId) -> Option<&crate::view_path::ViewPath> {
+        self.qml.items.get(&id)?.view_path.as_ref()
     }
 
     /// The elements of a ListModel item, or of a view's inline `model: ListModel { ... }`.

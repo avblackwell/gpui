@@ -203,6 +203,81 @@ impl Evaluator<'_> {
         Arranger::of(&self.doc.item(id)?.type_name)
     }
 
+    /// Where a Repeater's delegates go, relative to the Repeater: one after another along
+    /// a Row or Column parent (with its spacing), in cells of a Grid parent, else at their
+    /// own `x` and `y`.
+    pub fn repeater_cells(&self, id: ItemId) -> Vec<Rect> {
+        let Some(item) = self.doc.item(id) else {
+            return Vec::new();
+        };
+        if item.type_name != "Repeater" {
+            return Vec::new();
+        }
+        let Some(base) = self.doc.delegate_document(id) else {
+            return Vec::new();
+        };
+        let boxes: Vec<Rect> = self
+            .model_rows(id)
+            .into_iter()
+            .map(|row| {
+                let mut delegate = base.clone();
+                let mut globals = (**delegate.globals()).clone();
+                globals.extend(row);
+                delegate.set_globals(std::sync::Arc::new(globals));
+                let eval = Evaluator::with_measure(&delegate, None, self.measure);
+                eval.geometry(delegate.root())
+            })
+            .collect();
+        let parent = item.parent;
+        let spacing = parent.and_then(|p| self.num(p, "spacing")).unwrap_or(0.);
+        let mut cursor = 0.;
+        match parent.and_then(|p| self.arranger(p)) {
+            Some(Arranger::Row | Arranger::RowLayout) => boxes
+                .into_iter()
+                .map(|b| {
+                    let at = cursor;
+                    cursor += b.size.x + spacing;
+                    Rect {
+                        origin: Vec2 { x: at, y: 0. },
+                        size: b.size,
+                    }
+                })
+                .collect(),
+            Some(Arranger::Column | Arranger::ColumnLayout) => boxes
+                .into_iter()
+                .map(|b| {
+                    let at = cursor;
+                    cursor += b.size.y + spacing;
+                    Rect {
+                        origin: Vec2 { x: 0., y: at },
+                        size: b.size,
+                    }
+                })
+                .collect(),
+            Some(Arranger::Grid | Arranger::GridLayout) => {
+                let columns = parent
+                    .and_then(|p| self.num(p, "columns"))
+                    .filter(|c| *c >= 1.)
+                    .unwrap_or(4.) as usize;
+                let (cw, ch) = boxes
+                    .iter()
+                    .fold((0f64, 0f64), |(w, h), b| (w.max(b.size.x), h.max(b.size.y)));
+                boxes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| Rect {
+                        origin: Vec2 {
+                            x: (i % columns) as f64 * (cw + spacing),
+                            y: (i / columns) as f64 * (ch + spacing),
+                        },
+                        size: b.size,
+                    })
+                    .collect()
+            }
+            _ => boxes,
+        }
+    }
+
     /// Whether `id` is a positioner or layout (`Row`, `ColumnLayout`, ...) that places its
     /// children, so anchors and positions on them have no effect.
     pub fn arranges_children(&self, id: ItemId) -> bool {
@@ -326,6 +401,15 @@ impl Evaluator<'_> {
                 }
             }
             "TextField" => Vec2 { x: 200., y: 40. },
+            // A Repeater takes the room its delegates fill, so a positioner places what
+            // follows it after them.
+            "Repeater" => self
+                .repeater_cells(id)
+                .iter()
+                .fold(Vec2::default(), |size, cell| Vec2 {
+                    x: size.x.max(cell.origin.x + cell.size.x),
+                    y: size.y.max(cell.origin.y + cell.size.y),
+                }),
             name if crate::controls::implicit_size(name, 0.).is_some() => {
                 let text = if crate::controls::has_text(name) {
                     let text = self.raw(id, "text").as_text().unwrap_or_default();

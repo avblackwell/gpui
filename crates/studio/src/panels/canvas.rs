@@ -128,6 +128,13 @@ enum Gesture {
         start: Point<Pixels>,
         start_pan: Point<f32>,
     },
+    /// Dragging a point of a PathView's path.
+    PathPoint {
+        id: ItemId,
+        index: usize,
+        start: Point<Pixels>,
+        path: scene::view_path::ViewPath,
+    },
 }
 
 pub struct Canvas {
@@ -611,6 +618,28 @@ impl Canvas {
         cx.notify();
     }
 
+    fn begin_path_point(
+        &mut self,
+        id: ItemId,
+        index: usize,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some(path) = self.document.read(cx).scene().view_path(id).cloned() else {
+            return;
+        };
+        self.document
+            .update(cx, |doc, cx| doc.begin_gesture("Edit path", cx));
+        self.gesture = Some(Gesture::PathPoint {
+            id,
+            index,
+            start: position,
+            path,
+        });
+        cx.notify();
+    }
+
     fn begin_rotate(&mut self, id: ItemId, position: Point<Pixels>, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let Some(b) = self.box_of(id).copied() else {
@@ -779,6 +808,21 @@ impl Canvas {
                     modifiers.alt,
                 );
                 vec![set(*id, "rotation", r, false)]
+            }
+            Some(Gesture::PathPoint {
+                id,
+                index,
+                start,
+                path,
+            }) => {
+                let dx = f64::from(f32::from(position.x - start.x)) / zoom;
+                let dy = f64::from(f32::from(position.y - start.y)) / zoom;
+                let (from, _) = path.handles()[*index];
+                let to = ((from.0 + dx).round(), (from.1 + dy).round());
+                vec![Op::SetViewPath {
+                    id: *id,
+                    path: Some(path.with_handle(*index, to)),
+                }]
             }
             _ => return,
         };
@@ -1198,6 +1242,7 @@ impl Canvas {
                     .into_any_element(),
             );
         }
+        out.extend(self.path_handles(id, cx));
         // A turned item is resized in Properties; its frame keeps only the turn zones.
         for handle in Handle::ALL.into_iter().filter(|_| !turned) {
             let x = l + w * f64::from(handle.x + 1) / 2.;
@@ -1227,6 +1272,115 @@ impl Canvas {
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             window.focus(&this.focus_handle, cx);
                             this.begin_resize(id, handle, event.position, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+impl Canvas {
+    /// A PathView's path drawn over it, with a handle on each point (round) and control
+    /// point (square) to drag.
+    fn path_handles(&self, id: ItemId, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(b) = self.box_of(id).filter(|b| b.quad.is_none()) else {
+            return Vec::new();
+        };
+        let Some(path) = self.document.read(cx).scene().view_path(id).cloned() else {
+            return Vec::new();
+        };
+        let z = self.zoom;
+        let (l, t) = (b.rect.origin.x, b.rect.origin.y);
+        let to_screen = move |(x, y): (f64, f64)| ((l + x) * z, (t + y) * z);
+        let line: Vec<(f64, f64)> = path.polyline(24).into_iter().map(to_screen).collect();
+        // Control points are tied to the points they shape by thin lines.
+        let mut ties = Vec::new();
+        let mut from = (path.start_x, path.start_y);
+        for segment in &path.segments {
+            match *segment {
+                scene::view_path::PathSegment::Quad {
+                    x,
+                    y,
+                    control_x,
+                    control_y,
+                } => {
+                    ties.push((to_screen(from), to_screen((control_x, control_y))));
+                    ties.push((to_screen((x, y)), to_screen((control_x, control_y))));
+                }
+                scene::view_path::PathSegment::Cubic {
+                    x,
+                    y,
+                    control1_x,
+                    control1_y,
+                    control2_x,
+                    control2_y,
+                } => {
+                    ties.push((to_screen(from), to_screen((control1_x, control1_y))));
+                    ties.push((to_screen((x, y)), to_screen((control2_x, control2_y))));
+                }
+                scene::view_path::PathSegment::Line { .. } => {}
+            }
+            from = segment.end();
+        }
+        let mut out = vec![canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let at = |(x, y): (f64, f64)| {
+                    point(
+                        bounds.origin.x + px(x as f32),
+                        bounds.origin.y + px(y as f32),
+                    )
+                };
+                let mut builder = gpui::PathBuilder::stroke(px(1.5));
+                if let Some(first) = line.first() {
+                    builder.move_to(at(*first));
+                    for p in &line[1..] {
+                        builder.line_to(at(*p));
+                    }
+                }
+                if let Ok(built) = builder.build() {
+                    window.paint_path(built, theme::accent());
+                }
+                let mut builder = gpui::PathBuilder::stroke(px(1.));
+                for (a, b) in &ties {
+                    builder.move_to(at(*a));
+                    builder.line_to(at(*b));
+                }
+                if let Ok(built) = builder.build() {
+                    window.paint_path(built, theme::accent().opacity(0.6));
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()];
+        for (index, (p, kind)) in path.handles().into_iter().enumerate() {
+            let (x, y) = to_screen(p);
+            let control = kind == scene::view_path::HandleKind::Control;
+            out.push(
+                div()
+                    .id(("path-handle", index))
+                    .debug_selector(move || format!("path-handle-{index}"))
+                    .absolute()
+                    .left(px(x as f32 - MARKER / 2. - 1.))
+                    .top(px(y as f32 - MARKER / 2. - 1.))
+                    .size(px(MARKER + 2.))
+                    .bg(if control {
+                        theme::accent()
+                    } else {
+                        gpui::white()
+                    })
+                    .border_1()
+                    .border_color(theme::accent())
+                    .when(!control, |d| d.rounded_full())
+                    .cursor(CursorStyle::Crosshair)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.begin_path_point(id, index, event.position, cx);
                         }),
                     )
                     .into_any_element(),
@@ -1388,6 +1542,7 @@ impl Render for Canvas {
             .collect();
         let markers = match (selected.as_slice(), &self.gesture) {
             ([id], None | Some(Gesture::Resize { .. })) => self.markers(*id, cx),
+            ([id], Some(Gesture::PathPoint { .. })) => self.path_handles(*id, cx),
             _ => Vec::new(),
         };
 
@@ -1510,6 +1665,59 @@ mod tests {
 
     use crate::controls_paint::{self, Style};
     use crate::workspace::Workspace;
+
+    #[gpui::test]
+    fn a_path_views_points_are_dragged_on_the_canvas(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\n\nItem {\n    width: 400\n    height: 300\n\n    PathView {\n        id: view\n        width: 250\n        height: 250\n        path: Path {\n            startX: 20\n            startY: 100\n            PathQuad { x: 220; y: 100; controlX: 120; controlY: 20 }\n        }\n    }\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let view = document.read_with(cx, |doc, _| doc.scene().find_by_name("view").unwrap().id);
+        document.update(cx, |doc, cx| {
+            doc.selection().update(cx, |s, cx| s.select(view, cx));
+        });
+        cx.run_until_parked();
+        let screen = cx.debug_bounds("canvas-screen").unwrap();
+        let k = f32::from(screen.size.width) / 400.;
+        // Three handles: the start, the end and the control point.
+        assert!(cx.debug_bounds("path-handle-2").is_some());
+        assert!(cx.debug_bounds("path-handle-3").is_none());
+        let from = cx.debug_bounds("path-handle-2").unwrap().center();
+        let to = gpui::point(from.x + gpui::px(30. * k), from.y + gpui::px(40. * k));
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        document.read_with(cx, |doc, _| {
+            let path = doc.scene().view_path(view).unwrap();
+            assert_eq!(
+                path.segments[0],
+                scene::view_path::PathSegment::Quad {
+                    x: 220.,
+                    y: 100.,
+                    control_x: 150.,
+                    control_y: 60.
+                }
+            );
+            assert_eq!(doc.undo_label(), Some("Edit path"));
+            assert!(doc.scene().to_qml().contains("controlX: 150; controlY: 60"));
+        });
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            assert_eq!(
+                doc.scene().to_qml(),
+                std::fs::read_to_string(&file).unwrap()
+            );
+        });
+    }
 
     #[gpui::test]
     fn snapping_with_anchors_anchors_the_moved_item(cx: &mut TestAppContext) {

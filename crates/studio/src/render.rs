@@ -714,7 +714,20 @@ impl SceneRenderer<'_> {
             eval.number(id, "cellHeight").unwrap_or(100.).max(1.),
         );
         let columns = ((size.x / cell_w).floor() as usize).max(1);
+        let mut rows = rows;
+        // A PathView shows pathItemCount delegates at most, spread along its path.
+        if kind == "PathView" {
+            if let Some(limit) = eval.number(id, "pathItemCount").filter(|n| *n > 0.) {
+                rows.truncate(limit as usize);
+            }
+        }
         let count = rows.len();
+        let path_points = doc.view_path(id).map(|path| path.item_positions(count));
+        let cells = if kind == "Repeater" {
+            eval.repeater_cells(id)
+        } else {
+            Vec::new()
+        };
         let mut out = Vec::new();
         let mut cursor = 0.;
         for (index, row) in rows.into_iter().enumerate() {
@@ -755,7 +768,16 @@ impl SceneRenderer<'_> {
                     x: (index % columns) as f64 * cell_w,
                     y: (index / columns) as f64 * cell_h,
                 },
-                // Around an ellipse inside the view, a stand-in for its path.
+                "Repeater" => cells.get(index).map_or(Vec2::default(), |cell| cell.origin),
+                // Centered on its point along the path.
+                "PathView" if path_points.is_some() => {
+                    let (x, y) = path_points.as_ref().expect("checked")[index];
+                    Vec2 {
+                        x: x - item_size.x / 2.,
+                        y: y - item_size.y / 2.,
+                    }
+                }
+                // Around an ellipse inside the view, a stand-in for a path kept as text.
                 "PathView" => {
                     let angle = std::f64::consts::TAU * index as f64 / count.max(1) as f64
                         - std::f64::consts::FRAC_PI_2;

@@ -35,6 +35,7 @@ mod timeline;
 mod transition;
 mod types;
 mod value;
+pub mod view_path;
 
 pub use annotation::{Annotation, Comment, FileAnnotation, ReviewStatus};
 pub use document::{EditorFlags, Item, SceneDocument, State, STATE_GROUP};

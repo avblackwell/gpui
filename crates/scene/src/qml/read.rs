@@ -31,6 +31,7 @@ struct Draft<'a> {
     /// Bindings on properties the model does not know, such as `anchors.fill`.
     extras: Vec<(PropName, String)>,
     gradient: Option<Gradient>,
+    view_path: Option<crate::view_path::ViewPath>,
     elements: Vec<crate::list_model::ListElement>,
     delegate: Option<String>,
     inline_model: Option<Vec<crate::list_model::ListElement>>,
@@ -595,6 +596,7 @@ fn layout(
             .map(|(name, raw)| (name.clone(), Expr::new(raw.clone())))
             .collect(),
         gradient: draft.gradient.clone(),
+        view_path: draft.view_path.clone(),
         elements: (draft.type_name == crate::list_model::LIST_MODEL)
             .then(|| draft.elements.clone()),
         elements_read: draft.elements.clone(),
@@ -633,6 +635,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         states: None,
         extras: Vec::new(),
         gradient: None,
+        view_path: None,
         elements: Vec::new(),
         delegate: None,
         inline_model: None,
@@ -825,6 +828,20 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 None => draft.entries.push(text_entry(member)),
             },
             MemberKind::Property {
+                name: "path",
+                value: Value::Object(object),
+            } if draft.type_name == "PathView" => match read_view_path(object) {
+                Some(path) if draft.view_path.is_none() => {
+                    draft.view_path = Some(path.clone());
+                    draft.entries.push(DraftEntry::Done(Entry::ViewPath {
+                        read: path,
+                        text: format!("{}{}", member.text, member.trailing),
+                        column: member.column,
+                    }));
+                }
+                _ => draft.entries.push(text_entry(member)),
+            },
+            MemberKind::Property {
                 name: "gradient",
                 value: Value::Object(object),
             } => match read_gradient(object) {
@@ -857,6 +874,95 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         }
     }
     draft
+}
+
+/// A `Path` of `PathLine`, `PathQuad` and `PathCubic` with number literals. `None` for
+/// anything else, which stays as text.
+fn read_view_path(object: &Object<'_>) -> Option<crate::view_path::ViewPath> {
+    use crate::view_path::{PathSegment, ViewPath};
+    if object.type_name.rsplit('.').next() != Some("Path") {
+        return None;
+    }
+    let numbers = |nodes: &[Node<'_>]| -> Option<Vec<(String, f64)>> {
+        let mut out = Vec::new();
+        for node in nodes {
+            match node {
+                Node::Member(Member {
+                    kind:
+                        MemberKind::Property {
+                            name,
+                            value: Value::Expr(raw),
+                        },
+                    ..
+                }) => out.push((name.to_string(), raw.trim().parse::<f64>().ok()?)),
+                Node::Member(_) => return None,
+                _ => {}
+            }
+        }
+        Some(out)
+    };
+    let mut path = ViewPath {
+        start_x: 0.,
+        start_y: 0.,
+        segments: Vec::new(),
+    };
+    for node in &object.nodes {
+        let Node::Member(member) = node else { continue };
+        match &member.kind {
+            MemberKind::Property {
+                name,
+                value: Value::Expr(raw),
+            } => {
+                let value = raw.trim().parse::<f64>().ok()?;
+                match *name {
+                    "startX" => path.start_x = value,
+                    "startY" => path.start_y = value,
+                    _ => return None,
+                }
+            }
+            MemberKind::Object(element) => {
+                let props = numbers(&element.nodes)?;
+                let get = |name: &str| {
+                    props
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map_or(0., |(_, v)| *v)
+                };
+                let known: &[&str] = match element.type_name.rsplit('.').next()? {
+                    "PathLine" => &["x", "y"],
+                    "PathQuad" => &["x", "y", "controlX", "controlY"],
+                    "PathCubic" => &["x", "y", "control1X", "control1Y", "control2X", "control2Y"],
+                    _ => return None,
+                };
+                if props.iter().any(|(n, _)| !known.contains(&n.as_str())) {
+                    return None;
+                }
+                path.segments
+                    .push(match element.type_name.rsplit('.').next()? {
+                        "PathLine" => PathSegment::Line {
+                            x: get("x"),
+                            y: get("y"),
+                        },
+                        "PathQuad" => PathSegment::Quad {
+                            x: get("x"),
+                            y: get("y"),
+                            control_x: get("controlX"),
+                            control_y: get("controlY"),
+                        },
+                        _ => PathSegment::Cubic {
+                            x: get("x"),
+                            y: get("y"),
+                            control1_x: get("control1X"),
+                            control1_y: get("control1Y"),
+                            control2_x: get("control2X"),
+                            control2_y: get("control2Y"),
+                        },
+                    });
+            }
+            _ => return None,
+        }
+    }
+    (!path.segments.is_empty()).then_some(path)
 }
 
 /// `Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "red" } }`,
