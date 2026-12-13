@@ -19,10 +19,13 @@ mod connections;
 mod designer;
 mod effects;
 mod read;
-mod syntax;
+pub(crate) mod syntax;
 mod timeline;
 mod write;
 
+pub(crate) use write::INDENT;
+
+use crate::list_model::ListElement;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -139,6 +142,13 @@ pub(crate) struct ItemLayout {
     pub extras: BTreeMap<PropName, Expr>,
     /// The `gradient` of a Rectangle.
     pub gradient: Option<Gradient>,
+    /// A ListModel's elements: as now, and as read from the file.
+    pub elements: Option<Vec<ListElement>>,
+    pub elements_read: Vec<ListElement>,
+    /// A view's `delegate` object as source text, its first line at column 0.
+    pub delegate: Option<String>,
+    /// A view's inline `model: ListModel { ... }`, kept as text and shown on the canvas.
+    pub inline_model: Option<Vec<ListElement>>,
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +199,23 @@ pub(crate) enum Entry {
         text: String,
         column: usize,
     },
+    /// One `ListElement` of a ListModel, with its text.
+    Element {
+        text: String,
+        column: usize,
+    },
+    /// A view's `model: ListModel { ... }`, as read and with its whole text.
+    InlineModel {
+        read: Vec<ListElement>,
+        text: String,
+        column: usize,
+    },
+    /// A view's `delegate: Type { ... }`, as read and with its whole text.
+    Delegate {
+        read: String,
+        text: String,
+        column: usize,
+    },
     /// A binding kept as text, with its expression and its whole text as read. While the
     /// expression is unchanged the text is written back as it was.
     Extra {
@@ -235,6 +262,49 @@ impl SceneDocument {
     /// The Rectangle `gradient` read from the file, if any.
     pub fn file_gradient(&self, id: ItemId) -> Option<&Gradient> {
         self.qml.items.get(&id)?.gradient.as_ref()
+    }
+
+    /// The elements of a ListModel item, or of a view's inline `model: ListModel { ... }`.
+    /// `None` for other items and for views without an inline model.
+    pub fn list_elements(&self, id: ItemId) -> Option<&[ListElement]> {
+        let layout = self.qml.items.get(&id);
+        if self.item(id)?.type_name == crate::list_model::LIST_MODEL {
+            return Some(layout.and_then(|l| l.elements.as_deref()).unwrap_or(&[]));
+        }
+        layout?.inline_model.as_deref()
+    }
+
+    /// A view's `delegate` object as QML source, if it has one.
+    pub fn delegate(&self, id: ItemId) -> Option<&str> {
+        self.qml.items.get(&id)?.delegate.as_deref()
+    }
+
+    /// A view's inline `model: ListModel { ... }` elements, if it has one.
+    pub fn inline_model(&self, id: ItemId) -> Option<&[ListElement]> {
+        self.qml.items.get(&id)?.inline_model.as_deref()
+    }
+
+    /// A view's delegate as a document of its own, with this file's imports and types and
+    /// its values from outside the file. `None` without a delegate or if it does not read.
+    pub fn delegate_document(&self, id: ItemId) -> Option<SceneDocument> {
+        let source = self.delegate(id)?;
+        let mut text = self
+            .qml
+            .header
+            .as_deref()
+            .unwrap_or(write::DEFAULT_HEADER)
+            .to_string();
+        for module in &self.imports {
+            text.push_str(&format!("import {module}\n"));
+        }
+        text.push('\n');
+        text.push_str(source);
+        text.push('\n');
+        let mut doc = Self::from_qml_with_types(&text, self.types_arc())
+            .ok()?
+            .document;
+        doc.set_globals(self.globals().clone());
+        Some(doc)
     }
 
     /// The document as QML text. Deterministic: the same content and source layout always

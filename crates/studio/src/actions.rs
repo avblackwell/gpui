@@ -44,6 +44,8 @@ actions!(
         EditAnnotation,
         /// Edit the file's annotation and review status.
         EditFileAnnotation,
+        /// Edit the selected list model, or the model of the selected view, as a grid.
+        EditListModel,
     ]
 );
 

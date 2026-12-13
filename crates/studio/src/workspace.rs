@@ -16,9 +16,9 @@ use gpui::{
 use scene::sample;
 
 use crate::actions::{
-    Cancel, CloseFile, DeleteSelection, EditAnnotation, EditFileAnnotation, IsolateSelection,
-    JumpToCode, NewFile, NewFileFromTemplate, NewProject, OpenFile, Redo, Save, SaveAs, ShowAll,
-    ShowDesign, ShowWelcome, TogglePreview, Undo,
+    Cancel, CloseFile, DeleteSelection, EditAnnotation, EditFileAnnotation, EditListModel,
+    IsolateSelection, JumpToCode, NewFile, NewFileFromTemplate, NewProject, OpenFile, Redo, Save,
+    SaveAs, ShowAll, ShowDesign, ShowWelcome, TogglePreview, Undo,
 };
 use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
@@ -33,6 +33,7 @@ use crate::dock::{
 use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
+use crate::list_model_editor::ListModelEditor;
 use crate::new_dialog::{NewDialog, NewKind};
 use crate::panels::{
     assets::AssetsView,
@@ -63,6 +64,7 @@ pub struct Workspace {
     timeline: Entity<Timeline>,
     easing_editor: Entity<EasingEditor>,
     annotation_editor: Entity<AnnotationEditor>,
+    list_model_editor: Entity<ListModelEditor>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
     connections: Entity<ConnectionsView>,
@@ -95,6 +97,7 @@ impl Workspace {
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
         let easing_editor = cx.new(|_| EasingEditor::new(document.clone()));
         let annotation_editor = cx.new(|_| AnnotationEditor::new(document.clone()));
+        let list_model_editor = cx.new(|_| ListModelEditor::new(document.clone()));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), easing_editor.clone(), cx));
         let curves = cx.new(|cx| CurvesView::new(document.clone(), easing_editor.clone(), cx));
         let transitions =
@@ -219,6 +222,7 @@ impl Workspace {
             timeline,
             easing_editor,
             annotation_editor,
+            list_model_editor,
             states,
             transitions,
             connections,
@@ -340,6 +344,11 @@ impl Workspace {
         }
         if self.annotation_editor.read(cx).is_open() {
             self.annotation_editor
+                .update(cx, |editor, cx| editor.close(window, cx));
+            return;
+        }
+        if self.list_model_editor.read(cx).is_open() {
+            self.list_model_editor
                 .update(cx, |editor, cx| editor.close(window, cx));
             return;
         }
@@ -588,6 +597,13 @@ impl Render for Workspace {
                     });
                 }
             }))
+            .on_action(cx.listener(|this, _: &EditListModel, window, cx| {
+                let primary = this.document.read(cx).selection().read(cx).primary();
+                if let Some(id) = primary {
+                    this.list_model_editor
+                        .update(cx, |editor, cx| editor.open(id, window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &EditFileAnnotation, window, cx| {
                 this.annotation_editor.update(cx, |editor, cx| {
                     editor.open(AnnotationTarget::File, window, cx)
@@ -613,6 +629,9 @@ impl Render for Workspace {
             })
             .when(self.annotation_editor.read(cx).is_open(), |el| {
                 el.child(self.annotation_editor.clone())
+            })
+            .when(self.list_model_editor.read(cx).is_open(), |el| {
+                el.child(self.list_model_editor.clone())
             })
             .when(self.new_dialog.read(cx).is_open(), |el| {
                 el.child(self.new_dialog.clone())

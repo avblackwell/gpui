@@ -77,6 +77,31 @@ impl Component {
             parent,
             index,
         });
+        // Views start with a sample model and a delegate that shows it, as in Qt Design
+        // Studio.
+        if let Some((delegate, extra)) = view_template(self.type_name) {
+            ops.push(Op::SetListElements {
+                id,
+                elements: Some(sample_elements()),
+            });
+            ops.push(Op::SetDelegate {
+                id,
+                source: Some(delegate.to_string()),
+            });
+            for (name, value) in extra {
+                ops.push(Op::SetFileBinding {
+                    id,
+                    name: name.to_string(),
+                    value: Some(value.to_string()),
+                });
+            }
+        }
+        if self.type_name == crate::list_model::LIST_MODEL {
+            ops.push(Op::SetListElements {
+                id,
+                elements: Some(sample_elements()),
+            });
+        }
         (id, ops)
     }
 
@@ -108,6 +133,42 @@ impl Component {
         query
             .split_whitespace()
             .all(|word| haystack.contains(&word.to_lowercase()))
+    }
+}
+
+/// Four elements with a `name` and a `colorCode`, the model new views start with.
+fn sample_elements() -> Vec<crate::list_model::ListElement> {
+    [
+        ("Grey", "grey"),
+        ("Red", "red"),
+        ("Blue", "blue"),
+        ("Green", "green"),
+    ]
+    .into_iter()
+    .map(|(name, color)| {
+        vec![
+            ("name".to_string(), format!("\"{name}\"")),
+            ("colorCode".to_string(), format!("\"{color}\"")),
+        ]
+    })
+    .collect()
+}
+
+/// A new view's delegate source and any bindings kept as text that it needs.
+fn view_template(type_name: &str) -> Option<(&'static str, Vec<(&'static str, &'static str)>)> {
+    const LIST: &str = "Item {\n    x: 5\n    width: 80\n    height: 40\n\n    Row {\n        spacing: 10\n\n        Rectangle {\n            width: 40\n            height: 40\n            color: colorCode\n        }\n\n        Text {\n            text: name\n            anchors.verticalCenter: parent.verticalCenter\n            font.bold: true\n        }\n    }\n}";
+    const CELL: &str = "Item {\n    width: 70\n    height: 70\n\n    Column {\n        spacing: 5\n        anchors.horizontalCenter: parent.horizontalCenter\n\n        Rectangle {\n            width: 40\n            height: 40\n            color: colorCode\n            anchors.horizontalCenter: parent.horizontalCenter\n        }\n\n        Text {\n            text: name\n            font.bold: true\n            anchors.horizontalCenter: parent.horizontalCenter\n        }\n    }\n}";
+    match type_name {
+        "ListView" => Some((LIST, vec![])),
+        "GridView" => Some((CELL, vec![])),
+        "PathView" => Some((
+            CELL,
+            vec![(
+                "path",
+                "Path {\n    startX: 120\n    startY: 100\n    PathQuad { x: 120; y: 25; controlX: 260; controlY: 75 }\n    PathQuad { x: 120; y: 100; controlX: -20; controlY: 75 }\n}",
+            )],
+        )),
+        _ => None,
     }
 }
 
@@ -337,6 +398,7 @@ fn build() -> Vec<Component> {
         entry("Views", "PathView", "Path View", size(250., 250.)),
         entry("Views", "SwipeView", "Swipe View", size(200., 200.)),
         entry("Views", "StackView", "Stack View", size(200., 200.)),
+        entry("Views", "ListModel", "List Model", vec![]),
         // Instancers.
         entry(
             "Instancers",

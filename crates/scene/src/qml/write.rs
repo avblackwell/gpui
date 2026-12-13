@@ -10,7 +10,7 @@ use crate::{
     StateMatch, TimelineId, Transition,
 };
 
-pub(super) const INDENT: &str = "    ";
+pub(crate) const INDENT: &str = "    ";
 pub(super) const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
 
 pub(super) fn write(doc: &SceneDocument) -> String {
@@ -145,6 +145,10 @@ enum Out<'a> {
     Extra(&'a str, Option<&'a Entry>),
     Effect(Option<&'a Entry>),
     Gradient(Option<&'a Entry>),
+    /// All of a ListModel's elements, written fresh.
+    Elements,
+    Delegate(Option<&'a Entry>),
+    InlineModel(Option<&'a Entry>),
 }
 
 struct Writer<'d> {
@@ -221,6 +225,19 @@ impl<'d> Writer<'d> {
                 Out::Extra(name, entry) => self.extra(id, name, entry, inner),
                 Out::Effect(entry) => self.effect(item, entry, inner),
                 Out::Gradient(entry) => self.gradient(id, entry, inner),
+                Out::Elements => {
+                    let elements = doc
+                        .qml
+                        .items
+                        .get(&id)
+                        .and_then(|l| l.elements.clone())
+                        .unwrap_or_default();
+                    for element in &elements {
+                        self.text_block(inner, &crate::list_model::write_element(element), 0);
+                    }
+                }
+                Out::Delegate(entry) => self.delegate(id, entry, inner),
+                Out::InlineModel(entry) => self.inline_model(id, entry, inner),
             }
         }
         self.indent(depth);
@@ -306,6 +323,52 @@ impl<'d> Writer<'d> {
         }
     }
 
+    fn inline_model(&mut self, id: ItemId, entry: Option<&Entry>, depth: usize) {
+        let Some(elements) = self
+            .doc
+            .qml
+            .items
+            .get(&id)
+            .and_then(|l| l.inline_model.clone())
+        else {
+            return;
+        };
+        match entry {
+            Some(Entry::InlineModel { read, text, column }) if *read == elements => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                let mut text = String::from("model: ListModel {\n");
+                for element in &elements {
+                    for line in crate::list_model::write_element(element).split('\n') {
+                        text.push_str(INDENT);
+                        text.push_str(line);
+                        text.push('\n');
+                    }
+                }
+                text.push('}');
+                self.text_block(depth, &text, 0);
+            }
+        }
+    }
+
+    fn delegate(&mut self, id: ItemId, entry: Option<&Entry>, depth: usize) {
+        let Some(source) = self.doc.delegate(id) else {
+            return;
+        };
+        match entry {
+            Some(Entry::Delegate { read, text, column }) if read == source => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                let text = format!("delegate: {source}");
+                self.text_block(depth, &text, 0);
+            }
+        }
+    }
+
     fn extra(&mut self, id: ItemId, name: &str, entry: Option<&Entry>, depth: usize) {
         let Some(expr) = self
             .doc
@@ -377,6 +440,15 @@ impl<'d> Writer<'d> {
         let mut has_effect = false;
         let mut has_gradient = false;
         let has_file_gradient = layout.is_some_and(|l| l.gradient.is_some());
+        let elements_changed =
+            layout.is_some_and(|l| l.elements.as_ref().is_some_and(|e| *e != l.elements_read));
+        let has_elements =
+            layout.is_some_and(|l| l.elements.as_ref().is_some_and(|e| !e.is_empty()));
+        let mut elements_placed = false;
+        let has_delegate = layout.is_some_and(|l| l.delegate.is_some());
+        let has_inline_model = layout.is_some_and(|l| l.inline_model.is_some());
+        let mut inline_model_placed = false;
+        let mut delegate_placed = false;
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -440,6 +512,27 @@ impl<'d> Writer<'d> {
                     if item.effect.is_some() {
                         plan.push(Out::Effect(Some(entry)));
                     }
+                }
+                Entry::Element { text, column } => {
+                    if !elements_changed {
+                        plan.push(Out::Text(text, *column));
+                        elements_placed = true;
+                    } else if !elements_placed {
+                        plan.push(Out::Elements);
+                        elements_placed = true;
+                    }
+                }
+                Entry::InlineModel { .. } => {
+                    if has_inline_model && !inline_model_placed {
+                        plan.push(Out::InlineModel(Some(entry)));
+                    }
+                    inline_model_placed = true;
+                }
+                Entry::Delegate { .. } => {
+                    if has_delegate && !delegate_placed {
+                        plan.push(Out::Delegate(Some(entry)));
+                    }
+                    delegate_placed = true;
                 }
                 Entry::Gradient { .. } => {
                     if has_file_gradient && !has_gradient {
@@ -525,6 +618,35 @@ impl<'d> Writer<'d> {
                 at..at,
                 new_extras.into_iter().map(|name| Out::Extra(name, None)),
             );
+        }
+        // An inline model added since loading goes after the properties.
+        if has_inline_model && !inline_model_placed {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::InlineModel(None));
+        }
+        // A delegate added since loading goes after the properties and the model.
+        if has_delegate && !delegate_placed {
+            let at = plan
+                .iter()
+                .rposition(|out| {
+                    matches!(
+                        out,
+                        Out::Prop(..) | Out::Id | Out::Extra(..) | Out::InlineModel(..)
+                    )
+                })
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::Delegate(None));
+        }
+        // Elements added to a model that had none go after the properties.
+        if has_elements && !elements_placed {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::Elements);
         }
         // A gradient added since loading goes after the properties.
         if has_file_gradient && !has_gradient {

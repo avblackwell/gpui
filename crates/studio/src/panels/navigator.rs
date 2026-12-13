@@ -13,7 +13,9 @@ use scene::ItemId;
 use super::assets::AssetDrag;
 use super::components::DraggedComponent;
 use super::{panel_header, small_button};
-use crate::actions::{EditAnnotation, EditFileAnnotation, IsolateSelection, JumpToCode, ShowAll};
+use crate::actions::{
+    EditAnnotation, EditFileAnnotation, EditListModel, IsolateSelection, JumpToCode, ShowAll,
+};
 use crate::commands;
 use crate::document::{DocEvent, Document};
 use crate::navigator_commands::{self as nav, Arrange, Flag};
@@ -324,6 +326,8 @@ impl Navigator {
         let primary = doc.selection().read(cx).primary();
         let has = primary.is_some_and(|id| id != doc.scene().root());
         let isolated = doc.isolated().is_some();
+        let has_model = primary
+            .is_some_and(|id| crate::list_model_editor::model_target(doc.scene(), id).is_some());
         let exported = primary
             .and_then(|id| nav::alias_of(doc.scene(), id))
             .is_some();
@@ -468,6 +472,14 @@ impl Navigator {
                     window.dispatch_action(Box::new(EditAnnotation), cx);
                     close(this, cx);
                 })),
+            )
+            .child(
+                row("nav-list-model", "Edit List Model...".into(), has_model).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        window.dispatch_action(Box::new(EditListModel), cx);
+                        close(this, cx);
+                    }),
+                ),
             )
             .child(
                 row(

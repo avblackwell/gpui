@@ -14,6 +14,7 @@ mod files;
 mod gradient_editor;
 mod graph;
 mod layout_commands;
+mod list_model_editor;
 mod logic_commands;
 mod navigator_commands;
 mod new_dialog;

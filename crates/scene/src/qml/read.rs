@@ -31,6 +31,9 @@ struct Draft<'a> {
     /// Bindings on properties the model does not know, such as `anchors.fill`.
     extras: Vec<(PropName, String)>,
     gradient: Option<Gradient>,
+    elements: Vec<crate::list_model::ListElement>,
+    delegate: Option<String>,
+    inline_model: Option<Vec<crate::list_model::ListElement>>,
     default_state: Option<&'a Member<'a>>,
     transitions: Option<&'a Member<'a>>,
     /// The root's `Timeline` objects, with the id each will have.
@@ -459,6 +462,11 @@ fn layout(
             .map(|(name, raw)| (name.clone(), Expr::new(raw.clone())))
             .collect(),
         gradient: draft.gradient.clone(),
+        elements: (draft.type_name == crate::list_model::LIST_MODEL)
+            .then(|| draft.elements.clone()),
+        elements_read: draft.elements.clone(),
+        delegate: draft.delegate.clone(),
+        inline_model: draft.inline_model.clone(),
     }
 }
 
@@ -491,6 +499,9 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         states: None,
         extras: Vec::new(),
         gradient: None,
+        elements: Vec::new(),
+        delegate: None,
+        inline_model: None,
         default_state: None,
         transitions: None,
         timelines: Vec::new(),
@@ -545,6 +556,21 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                     Some(connection) => {
                         draft.connections.push((connection, text, member.column));
                         draft.entries.push(DraftEntry::Done(Entry::Connection(id)));
+                    }
+                    None => draft.entries.push(text_entry(member)),
+                }
+            }
+            MemberKind::Object(child)
+                if draft.type_name == crate::list_model::LIST_MODEL
+                    && child.type_name == "ListElement" =>
+            {
+                match crate::list_model::read_element(child) {
+                    Some(element) => {
+                        draft.elements.push(element);
+                        draft.entries.push(DraftEntry::Done(Entry::Element {
+                            text: format!("{}{}", member.text, member.trailing),
+                            column: member.column,
+                        }));
                     }
                     None => draft.entries.push(text_entry(member)),
                 }
@@ -632,6 +658,36 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                     column: member.column,
                 }));
             }
+            MemberKind::Property {
+                name: "delegate",
+                value: Value::Object(_),
+            } if draft.delegate.is_none() => {
+                let source = member
+                    .text
+                    .split_once(':')
+                    .map_or("", |(_, rest)| rest.trim_start());
+                let read = dedent(source, member.column);
+                draft.delegate = Some(read.clone());
+                draft.entries.push(DraftEntry::Done(Entry::Delegate {
+                    read,
+                    text: format!("{}{}", member.text, member.trailing),
+                    column: member.column,
+                }));
+            }
+            MemberKind::Property {
+                name: "model",
+                value: Value::Object(object),
+            } if draft.inline_model.is_none() => match crate::list_model::read_model(object) {
+                Some(elements) => {
+                    draft.inline_model = Some(elements.clone());
+                    draft.entries.push(DraftEntry::Done(Entry::InlineModel {
+                        read: elements,
+                        text: format!("{}{}", member.text, member.trailing),
+                        column: member.column,
+                    }));
+                }
+                None => draft.entries.push(text_entry(member)),
+            },
             MemberKind::Property {
                 name: "gradient",
                 value: Value::Object(object),

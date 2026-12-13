@@ -17,6 +17,7 @@ mod effect;
 pub mod eval;
 mod history;
 mod id;
+pub mod list_model;
 mod logic;
 pub mod logic_helper;
 mod op;

@@ -325,6 +325,13 @@ impl TypeRegistry {
             ],
         ));
         register_more(&mut registry, ty_in);
+        registry.register(TypeInfo {
+            name: crate::list_model::LIST_MODEL,
+            module: QUICK,
+            container: false,
+            visual: false,
+            props: Vec::new(),
+        });
         for info in crate::logic_helper::types() {
             registry.register(info);
         }
@@ -511,6 +518,7 @@ fn register_more(
             false,
             "ListView",
             vec![
+                int("List View", "model", "Model", 0),
                 num("List View", "spacing", "Spacing", 0.),
                 p(
                     "List View",
@@ -526,6 +534,7 @@ fn register_more(
             false,
             "GridView",
             vec![
+                int("Grid View", "model", "Model", 0),
                 num("Grid View", "cellWidth", "Cell width", 100.),
                 num("Grid View", "cellHeight", "Cell height", 100.),
             ],
@@ -534,7 +543,10 @@ fn register_more(
             QUICK,
             false,
             "PathView",
-            vec![flag("Path View", "interactive", "Interactive", true)],
+            vec![
+                int("Path View", "model", "Model", 0),
+                flag("Path View", "interactive", "Interactive", true),
+            ],
         ),
         ty(
             QUICK,

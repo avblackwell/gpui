@@ -317,6 +317,69 @@ impl<'a> Evaluator<'a> {
         self.doc.animated_value(timeline, frame, id, prop)
     }
 
+    /// How this evaluator measures text.
+    pub fn measure(&self) -> &'a dyn TextMeasure {
+        self.measure
+    }
+
+    /// The rows a view shows: for each, its model's roles plus `index` (and `modelData`
+    /// for a number or array model), named as a delegate sees them, bare and as `model.*`.
+    /// Inline models and ListModel items give their elements; a number gives that many
+    /// rows.
+    pub fn model_rows(&self, view: ItemId) -> Vec<HashMap<String, PropValue>> {
+        const LIMIT: usize = 200;
+        let to_prop = |value: Value| match value {
+            Value::Number(n) => PropValue::Number(n),
+            Value::Bool(b) => PropValue::Bool(b),
+            Value::Color(c) => PropValue::Color(c),
+            other => PropValue::String(other.to_text()),
+        };
+        let row = |index: usize, roles: Vec<(String, PropValue)>| {
+            let mut out = HashMap::new();
+            out.insert("index".to_string(), PropValue::Number(index as f64));
+            out.insert("model.index".to_string(), PropValue::Number(index as f64));
+            for (role, value) in roles {
+                out.insert(format!("model.{role}"), value.clone());
+                out.insert(role, value);
+            }
+            out
+        };
+        let elements = |elements: &[crate::list_model::ListElement]| {
+            elements
+                .iter()
+                .take(LIMIT)
+                .enumerate()
+                .map(|(i, element)| {
+                    let roles = element
+                        .iter()
+                        .map(|(role, source)| (role.clone(), to_prop(self.eval(view, source))))
+                        .collect();
+                    row(i, roles)
+                })
+                .collect()
+        };
+        if let Some(inline) = self.doc.inline_model(view) {
+            return elements(inline);
+        }
+        match self.raw(view, "model") {
+            Value::Item(model) => self
+                .doc
+                .list_elements(model)
+                .map(elements)
+                .unwrap_or_default(),
+            Value::Number(n) if n.is_finite() && n > 0. => (0..(n as usize).min(LIMIT))
+                .map(|i| row(i, vec![("modelData".into(), PropValue::Number(i as f64))]))
+                .collect(),
+            Value::Array(values) => values
+                .into_iter()
+                .take(LIMIT)
+                .enumerate()
+                .map(|(i, v)| row(i, vec![("modelData".into(), to_prop(v))]))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn document(&self) -> &'a SceneDocument {
         self.doc
     }
@@ -625,6 +688,13 @@ impl<'a> Evaluator<'a> {
         let root = self.doc.root();
         if self.has_prop(root, name) {
             return self.value(root, name);
+        }
+        // Values from outside the file, such as a delegate's model roles.
+        if let Some(value) = self.doc.global(name) {
+            return Value::from_prop(value);
+        }
+        if self.doc.has_global_prefix(name) {
+            return Value::Namespace(name.to_string());
         }
         match name {
             "NaN" => Value::Number(f64::NAN),

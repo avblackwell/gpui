@@ -181,6 +181,11 @@ impl SceneDocument {
         self.globals = globals;
     }
 
+    /// Every value from outside the file.
+    pub fn globals(&self) -> &Arc<HashMap<String, PropValue>> {
+        &self.globals
+    }
+
     /// The value of a dotted name from outside the file, if set.
     pub fn global(&self, name: &str) -> Option<&PropValue> {
         self.globals.get(name)
