@@ -99,6 +99,11 @@ enum Gesture {
         /// The moved items' bounds in scene units, for snapping.
         bounds: Rect,
         targets: Targets,
+        /// The siblings the targets' sibling lines belong to, in order.
+        siblings: Vec<ItemId>,
+        /// What each axis snapped to on the last move, and the ops that moved them.
+        hits: (Option<snap::Hit>, Option<snap::Hit>),
+        last_ops: Vec<Op>,
         moved: bool,
     },
     Resize {
@@ -141,6 +146,8 @@ pub struct Canvas {
     /// Offset of the design from the center of the working area, in pixels.
     pan: Point<f32>,
     snapping: bool,
+    /// Snapping also anchors a moved item to what it snapped to.
+    snap_anchors: bool,
     show_bounds: bool,
     /// Lines snapped to during the current drag: `(vertical, position in scene units)`.
     guides: Vec<(bool, f64)>,
@@ -199,6 +206,7 @@ impl Canvas {
             zoom: 1.,
             pan: point(0., 0.),
             snapping: true,
+            snap_anchors: false,
             show_bounds: false,
             guides: Vec::new(),
             override_size: None,
@@ -380,23 +388,91 @@ impl Canvas {
 
     /// Lines to snap to for items inside `parent`, leaving out those being edited.
     fn targets(&self, parent: Option<ItemId>, moving: &[ItemId], cx: &App) -> Targets {
+        self.targets_with_siblings(parent, moving, cx).0
+    }
+
+    /// The snap lines for items inside `parent`, and the siblings their lines belong to.
+    fn targets_with_siblings(
+        &self,
+        parent: Option<ItemId>,
+        moving: &[ItemId],
+        cx: &App,
+    ) -> (Targets, Vec<ItemId>) {
         let doc = self.document.read(cx);
         let scene = doc.scene();
         let Some(parent) = parent else {
-            return Targets::default();
+            return Default::default();
         };
         let Some(parent_box) = self.box_of(parent) else {
-            return Targets::default();
+            return Default::default();
         };
-        let siblings: Vec<Rect> = scene
+        let siblings: Vec<(ItemId, Rect)> = scene
             .item(parent)
             .map(|item| item.children.clone())
             .unwrap_or_default()
             .into_iter()
             .filter(|id| !moving.contains(id))
-            .filter_map(|id| self.box_of(id).map(|b| b.rect))
+            .filter_map(|id| self.box_of(id).map(|b| (id, b.rect)))
             .collect();
-        Targets::new(parent_box.rect, &siblings)
+        let rects: Vec<Rect> = siblings.iter().map(|(_, r)| *r).collect();
+        (
+            Targets::new(parent_box.rect, &rects),
+            siblings.into_iter().map(|(id, _)| id).collect(),
+        )
+    }
+
+    /// Anchors the moved item to what it snapped to, as Qt Design Studio's "snapping with
+    /// anchors" does. Anchors live in the base state, so other states move only.
+    fn anchor_ops_for(
+        &self,
+        id: ItemId,
+        hits: (Option<snap::Hit>, Option<snap::Hit>),
+        siblings: &[ItemId],
+        cx: &App,
+    ) -> Vec<Op> {
+        use crate::layout_commands::{self as layout, Anchor, Side};
+        let doc = self.document.read(cx);
+        if doc.active_state().is_some() {
+            return Vec::new();
+        }
+        let scene = doc.scene();
+        if layout::anchoring_blocked(scene, id).is_some() {
+            return Vec::new();
+        }
+        let mut ops = Vec::new();
+        for (horizontal, hit) in [(true, hits.0), (false, hits.1)] {
+            let Some(hit) = hit else { continue };
+            let side_of = |n: u8| match (horizontal, n) {
+                (true, 0) => Side::Left,
+                (true, 1) => Side::HorizontalCenter,
+                (true, _) => Side::Right,
+                (false, 0) => Side::Top,
+                (false, 1) => Side::VerticalCenter,
+                (false, _) => Side::Bottom,
+            };
+            let target = match hit.source.sibling {
+                None => "parent".to_string(),
+                Some(i) => match siblings.get(i).and_then(|s| scene.item(*s)) {
+                    Some(item) => item.name.clone(),
+                    None => continue,
+                },
+            };
+            let anchor = Anchor::new(target, side_of(hit.source.line));
+            ops.extend(layout::anchor_ops(
+                scene,
+                id,
+                side_of(hit.edge),
+                Some(anchor),
+            ));
+            // The anchor places the item on this axis now, so its position goes.
+            ops.push(Op::SetProp {
+                id,
+                state: None,
+                prop: if horizontal { "x" } else { "y" }.into(),
+                value: None,
+            });
+        }
+        ops
     }
 
     fn on_mouse_down(
@@ -467,7 +543,7 @@ impl Canvas {
                 .filter_map(|id| self.box_of(*id).map(|b| b.rect)),
         )
         .unwrap_or_default();
-        let targets = self.targets(parent, &moving, cx);
+        let (targets, siblings) = self.targets_with_siblings(parent, &moving, cx);
         self.document
             .update(cx, |doc, cx| doc.begin_gesture(label, cx));
         self.gesture = Some(Gesture::Move {
@@ -475,6 +551,9 @@ impl Canvas {
             items,
             bounds,
             targets,
+            siblings,
+            hits: (None, None),
+            last_ops: Vec::new(),
             moved: false,
         });
         cx.notify();
@@ -588,7 +667,10 @@ impl Canvas {
                 items,
                 bounds,
                 targets,
+                hits,
+                last_ops,
                 moved,
+                ..
             }) => {
                 let dx = f32::from(position.x - start.x);
                 let dy = f32::from(position.y - start.y);
@@ -596,21 +678,24 @@ impl Canvas {
                     return;
                 }
                 *moved = true;
-                let (dx, dy, gx, gy) = snap::snap_move(
+                let (dx, dy, hx, hy) = snap::snap_move_hits(
                     *bounds,
                     (f64::from(dx) / zoom).round(),
                     (f64::from(dy) / zoom).round(),
                     targets,
                     threshold,
                 );
-                guides.extend(gx.map(|x| (true, x)));
-                guides.extend(gy.map(|y| (false, y)));
-                items
+                guides.extend(hx.map(|h| (true, h.line)));
+                guides.extend(hy.map(|h| (false, h.line)));
+                *hits = (hx, hy);
+                let ops: Vec<Op> = items
                     .iter()
                     .flat_map(|&(id, x, y)| {
                         [set(id, "x", x + dx, true), set(id, "y", y + dy, true)]
                     })
-                    .collect()
+                    .collect();
+                *last_ops = ops.clone();
+                ops
             }
             Some(Gesture::Resize {
                 start,
@@ -692,6 +777,25 @@ impl Canvas {
         self.guides.clear();
         match self.gesture.take() {
             Some(Gesture::Pan { .. }) => cx.notify(),
+            Some(Gesture::Move {
+                items,
+                siblings,
+                hits,
+                last_ops,
+                moved: true,
+                ..
+            }) if self.snapping && self.snap_anchors && items.len() == 1 => {
+                let anchors = self.anchor_ops_for(items[0].0, hits, &siblings, cx);
+                self.document.update(cx, |doc, cx| {
+                    if !anchors.is_empty() {
+                        let mut ops = last_ops;
+                        ops.extend(anchors);
+                        let _ = doc.preview(ops, cx);
+                    }
+                    doc.commit_gesture(cx);
+                });
+                cx.notify();
+            }
             Some(_) => {
                 self.document.update(cx, |doc, cx| doc.commit_gesture(cx));
                 cx.notify();
@@ -783,7 +887,9 @@ impl Canvas {
             .style_menu
             .then(|| deferred(self.style_menu(cx)).with_priority(1));
         let toggle = |id: &'static str, label: &'static str, on: bool| {
-            small_button(id, label, true).when(on, |b| b.bg(theme::selection()))
+            small_button(id, label, true)
+                .debug_selector(move || id.into())
+                .when(on, |b| b.bg(theme::selection()))
         };
         let swatches = canvas_colors()
             .into_iter()
@@ -855,6 +961,18 @@ impl Canvas {
                 toggle("canvas-snap", "Snap", self.snapping).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.snapping = !this.snapping;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                // Snapping with anchors: a moved item is anchored to what it snaps to.
+                toggle("canvas-snap-anchors", "Anchors", self.snap_anchors).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.snap_anchors = !this.snap_anchors;
+                        if this.snap_anchors {
+                            this.snapping = true;
+                        }
                         cx.notify();
                     },
                 )),
@@ -1261,6 +1379,7 @@ impl Render for Canvas {
 
         let origin = self.origin.clone();
         let screen = div()
+            .debug_selector(|| "canvas-screen".into())
             .relative()
             .left(px(self.pan.x))
             .top(px(self.pan.y))
@@ -1363,6 +1482,65 @@ mod tests {
 
     use crate::controls_paint::{self, Style};
     use crate::workspace::Workspace;
+
+    #[gpui::test]
+    fn snapping_with_anchors_anchors_the_moved_item(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\n\nItem {\n    width: 400\n    height: 300\n    Rectangle { id: box; x: 100; y: 60; width: 50; height: 50 }\n    Rectangle { id: other; x: 300; y: 200; width: 50; height: 50 }\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let screen = cx
+            .debug_bounds("canvas-screen")
+            .expect("the design is shown");
+        let k = f32::from(screen.size.width) / 400.;
+        let at = |x: f32, y: f32| {
+            gpui::point(
+                screen.origin.x + gpui::px(x * k),
+                screen.origin.y + gpui::px(y * k),
+            )
+        };
+        let toggle = cx.debug_bounds("canvas-snap-anchors").unwrap().center();
+        cx.simulate_click(toggle, Modifiers::none());
+        cx.run_until_parked();
+        // Drag the box's left edge to 12 units from the parent: it snaps to the padding.
+        cx.simulate_mouse_down(at(125., 85.), gpui::MouseButton::Left, Modifiers::none());
+        for step in 1..=4 {
+            let x = 125. - 88. * step as f32 / 4.;
+            cx.simulate_mouse_move(at(x, 85.), gpui::MouseButton::Left, Modifiers::none());
+        }
+        cx.simulate_mouse_up(at(37., 85.), gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let id = scene.find_by_name("box").unwrap().id;
+            let binding = |name: &str| scene.file_binding(id, name).map(|e| e.source.clone());
+            assert_eq!(binding("anchors.left").as_deref(), Some("parent.left"));
+            assert_eq!(binding("anchors.leftMargin").as_deref(), Some("10"));
+            assert_eq!(
+                binding("anchors.top"),
+                None,
+                "nothing to snap to vertically"
+            );
+            let item = scene.find_by_name("box").unwrap();
+            assert!(!item.props.contains_key("x"), "the anchor places it");
+            assert!(item.props.contains_key("y"));
+        });
+        // One undo removes the move and the anchors together.
+        document.update(cx, |doc, cx| doc.undo(cx));
+        document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let id = scene.find_by_name("box").unwrap().id;
+            assert!(scene.file_binding(id, "anchors.left").is_none());
+        });
+    }
 
     #[gpui::test]
     fn the_style_picker_draws_and_saves_the_projects_style(cx: &mut TestAppContext) {

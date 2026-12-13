@@ -28,11 +28,24 @@ pub fn set_gaps(padding: f64, spacing: f64) {
 /// How close, in screen pixels, an edge must come to a line to snap to it.
 pub const THRESHOLD_PX: f64 = 6.;
 
+/// What a snap line belongs to: the parent (`sibling: None`) or the sibling at that index
+/// in the list given to [`Targets::new`], and which of its lines it comes from: 0 for the
+/// left or top edge, 1 for the center, 2 for the right or bottom edge. Padding and
+/// spacing lines belong to the edge they are measured from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub sibling: Option<usize>,
+    pub line: u8,
+}
+
 /// Lines that moving or resized edges snap to, in scene coordinates.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Targets {
     pub xs: Vec<f64>,
     pub ys: Vec<f64>,
+    /// What each line in `xs` and `ys` belongs to.
+    pub x_sources: Vec<Source>,
+    pub y_sources: Vec<Source>,
 }
 
 impl Targets {
@@ -41,23 +54,21 @@ impl Targets {
     pub fn new(parent: Rect, siblings: &[Rect]) -> Self {
         let mut targets = Self::default();
         let (padding, spacing) = (padding(), spacing());
-        let (l, t) = (parent.origin.x, parent.origin.y);
-        let (r, b) = (l + parent.size.x, t + parent.size.y);
-        targets
-            .xs
-            .extend([l, r, (l + r) / 2., l + padding, r - padding]);
-        targets
-            .ys
-            .extend([t, b, (t + b) / 2., t + padding, b - padding]);
-        for s in siblings {
-            let (l, t) = (s.origin.x, s.origin.y);
-            let (r, b) = (l + s.size.x, t + s.size.y);
-            targets
-                .xs
-                .extend([l, r, (l + r) / 2., l - spacing, r + spacing]);
-            targets
-                .ys
-                .extend([t, b, (t + b) / 2., t - spacing, b + spacing]);
+        let lines = [0, 2, 1, 0, 2];
+        let mut add = |r: &Rect, sibling: Option<usize>, gap: f64| {
+            let (l, t) = (r.origin.x, r.origin.y);
+            let (rr, b) = (l + r.size.x, t + r.size.y);
+            targets.xs.extend([l, rr, (l + rr) / 2., l + gap, rr - gap]);
+            targets.ys.extend([t, b, (t + b) / 2., t + gap, b - gap]);
+            for line in lines {
+                targets.x_sources.push(Source { sibling, line });
+                targets.y_sources.push(Source { sibling, line });
+            }
+        };
+        add(&parent, None, padding);
+        for (i, s) in siblings.iter().enumerate() {
+            // Outside a sibling: the gap is pushed out from its edges.
+            add(s, Some(i), -spacing);
         }
         targets
     }
@@ -66,20 +77,35 @@ impl Targets {
 /// The nearest line to any of `values` within `threshold`: returns the offset to add to
 /// snap, and the line.
 pub fn nearest(values: &[f64], lines: &[f64], threshold: f64) -> Option<(f64, f64)> {
-    let mut best: Option<(f64, f64)> = None;
-    for &v in values {
-        for &line in lines {
+    nearest_hit(values, lines, threshold).map(|(offset, line, _, _)| (offset, line))
+}
+
+/// Like [`nearest`], also giving which value and which line met.
+fn nearest_hit(values: &[f64], lines: &[f64], threshold: f64) -> Option<(f64, f64, usize, usize)> {
+    let mut best: Option<(f64, f64, usize, usize)> = None;
+    for (vi, &v) in values.iter().enumerate() {
+        for (li, &line) in lines.iter().enumerate() {
             let offset = line - v;
-            if offset.abs() <= threshold && best.is_none_or(|(o, _)| offset.abs() < o.abs()) {
-                best = Some((offset, line));
+            if offset.abs() <= threshold && best.is_none_or(|(o, ..)| offset.abs() < o.abs()) {
+                best = Some((offset, line, vi, li));
             }
         }
     }
     best
 }
 
+/// A snap made while moving: the line, the moving item's edge that met it (0 start,
+/// 1 center, 2 end) and what the line belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub line: f64,
+    pub edge: u8,
+    pub source: Source,
+}
+
 /// Snaps a rectangle being moved: returns the adjusted `(dx, dy)` and the lines snapped to,
 /// `(vertical line x, horizontal line y)`.
+#[cfg(test)]
 pub fn snap_move(
     rect: Rect,
     dx: f64,
@@ -87,12 +113,37 @@ pub fn snap_move(
     targets: &Targets,
     threshold: f64,
 ) -> (f64, f64, Option<f64>, Option<f64>) {
+    let (dx, dy, hx, hy) = snap_move_hits(rect, dx, dy, targets, threshold);
+    (dx, dy, hx.map(|h| h.line), hy.map(|h| h.line))
+}
+
+/// [`snap_move`] with what each axis snapped to.
+pub fn snap_move_hits(
+    rect: Rect,
+    dx: f64,
+    dy: f64,
+    targets: &Targets,
+    threshold: f64,
+) -> (f64, f64, Option<Hit>, Option<Hit>) {
     let l = rect.origin.x + dx;
     let t = rect.origin.y + dy;
     let xs = [l, l + rect.size.x / 2., l + rect.size.x];
     let ys = [t, t + rect.size.y / 2., t + rect.size.y];
-    let sx = nearest(&xs, &targets.xs, threshold);
-    let sy = nearest(&ys, &targets.ys, threshold);
+    let hit = |found: Option<(f64, f64, usize, usize)>, sources: &[Source]| {
+        found.and_then(|(offset, line, vi, li)| {
+            let source = *sources.get(li)?;
+            Some((
+                offset,
+                Hit {
+                    line,
+                    edge: vi as u8,
+                    source,
+                },
+            ))
+        })
+    };
+    let sx = hit(nearest_hit(&xs, &targets.xs, threshold), &targets.x_sources);
+    let sy = hit(nearest_hit(&ys, &targets.ys, threshold), &targets.y_sources);
     (
         dx + sx.map_or(0., |s| s.0),
         dy + sy.map_or(0., |s| s.0),
@@ -235,6 +286,38 @@ mod tests {
         // Too far from everything: unchanged.
         let (dx, _, gx, _) = snap_move(rect(0., 0., 4., 4.), 60., 0., &targets, 2.);
         assert_eq!((dx, gx), (60., None));
+    }
+
+    #[test]
+    fn snaps_say_which_edge_met_which_line() {
+        let targets = Targets::new(rect(0., 0., 400., 300.), &[rect(100., 100., 50., 50.)]);
+        // The padding line at 10 belongs to the parent's left edge.
+        let (_, _, hx, _) = snap_move_hits(rect(20., 50., 40., 40.), -13., 0., &targets, 6.);
+        let hx = hx.unwrap();
+        assert_eq!(
+            (hx.edge, hx.source),
+            (
+                0,
+                Source {
+                    sibling: None,
+                    line: 0
+                }
+            )
+        );
+        // A right edge 10 short of the sibling's left edge meets its spacing line.
+        let (_, _, hx, _) = snap_move_hits(rect(0., 0., 40., 40.), 52., 0., &targets, 6.);
+        let hx = hx.unwrap();
+        assert_eq!(hx.line, 90.);
+        assert_eq!(
+            (hx.edge, hx.source),
+            (
+                2,
+                Source {
+                    sibling: Some(0),
+                    line: 0
+                }
+            )
+        );
     }
 
     #[test]
