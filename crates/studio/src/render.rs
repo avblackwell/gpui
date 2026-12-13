@@ -25,15 +25,41 @@ pub struct ItemBox {
     pub local: Vec2,
     /// `(left, top, right, bottom)` of the visible area, if an ancestor clips.
     pub clip: Option<(f64, f64, f64, f64)>,
+    /// The item's corners, clockwise from the top left, when it or an ancestor is
+    /// rotated.
+    pub quad: Option<[(f64, f64); 4]>,
 }
 
 impl ItemBox {
+    /// The item's corners on the canvas, clockwise from the top left.
+    pub fn corners(&self) -> [(f64, f64); 4] {
+        self.quad.unwrap_or_else(|| {
+            let r = &self.rect;
+            let (l, t) = (r.origin.x, r.origin.y);
+            let (rr, b) = (l + r.size.x, t + r.size.y);
+            [(l, t), (rr, t), (rr, b), (l, b)]
+        })
+    }
+
     pub fn contains(&self, p: (f64, f64)) -> bool {
         let r = &self.rect;
-        let inside = p.0 >= r.origin.x
-            && p.0 < r.origin.x + r.size.x
-            && p.1 >= r.origin.y
-            && p.1 < r.origin.y + r.size.y;
+        let inside = match &self.quad {
+            // Inside a convex quad: on the same side of every edge.
+            Some(q) => {
+                let side = |i: usize| {
+                    let (a, b) = (q[i], q[(i + 1) % 4]);
+                    (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+                };
+                let s: Vec<f64> = (0..4).map(side).collect();
+                s.iter().all(|v| *v >= 0.) || s.iter().all(|v| *v <= 0.)
+            }
+            None => {
+                p.0 >= r.origin.x
+                    && p.0 < r.origin.x + r.size.x
+                    && p.1 >= r.origin.y
+                    && p.1 < r.origin.y + r.size.y
+            }
+        };
         inside
             && self.clip.is_none_or(|(left, top, right, bottom)| {
                 p.0 >= left && p.0 < right && p.1 >= top && p.1 < bottom
@@ -215,6 +241,7 @@ impl SceneRenderer<'_> {
             rect: scene_rect,
             local: geometry.origin,
             clip,
+            quad: None,
         });
         let child_clip = if eval.bool(id, "clip").unwrap_or(false) {
             let (l, t) = (scene_rect.origin.x, scene_rect.origin.y);
@@ -228,6 +255,15 @@ impl SceneRenderer<'_> {
         };
 
         let opacity = eval.number(id, "opacity").unwrap_or(1.).clamp(0., 1.) as f32;
+        // A rotated item, with everything in it, is drawn as turned vector paths.
+        let rotation = eval.number(id, "rotation").unwrap_or(0.);
+        if rotation
+            .rem_euclid(360.)
+            .min(360. - rotation.rem_euclid(360.))
+            > 0.01
+        {
+            return Some(self.render_rotated(id, geometry, scene_rect, rotation, child_clip));
+        }
         let base = div()
             .absolute()
             .left(self.f(geometry.origin.x))
@@ -291,6 +327,53 @@ impl SceneRenderer<'_> {
             return Some(el.child(content).into_any_element());
         }
         Some(el.children(children).into_any_element())
+    }
+
+    fn render_rotated(
+        &mut self,
+        id: ItemId,
+        geometry: Rect,
+        scene_rect: Rect,
+        rotation: f64,
+        child_clip: Option<(f64, f64, f64, f64)>,
+    ) -> AnyElement {
+        use crate::rotated_paint as rp;
+        let eval = self.eval;
+        let pivot = rp::pivot(
+            &eval.enum_name(id, "transformOrigin").unwrap_or_default(),
+            geometry.size,
+        );
+        // The element sits at the item's unturned place; the paint turns around the pivot.
+        let at = rp::item_transform(Vec2::default(), rotation, pivot);
+        let mut cmds = Vec::new();
+        rp::collect(self, id, at, 1., &mut cmds);
+        // Children still record their boxes, for picking and outlines, turned with it.
+        let first_box = self.boxes.len().saturating_sub(1);
+        let offset = eval.content_offset(id);
+        let content_origin = Vec2 {
+            x: scene_rect.origin.x + offset.x,
+            y: scene_rect.origin.y + offset.y,
+        };
+        for child in eval.paint_order(id) {
+            let _ = self.render_item(child, content_origin, child_clip);
+        }
+        let turn = rp::item_transform(Vec2::default(), rotation, pivot).then(
+            rp::Affine::translate(scene_rect.origin.x, scene_rect.origin.y),
+        );
+        let unturn = rp::Affine::translate(-scene_rect.origin.x, -scene_rect.origin.y);
+        for b in &mut self.boxes[first_box..] {
+            b.quad = Some(b.corners().map(|p| unturn.then(turn).apply(p)));
+            // Clips are axis-aligned; a turned item is picked by its quad alone.
+            b.clip = None;
+        }
+        div()
+            .absolute()
+            .left(self.f(geometry.origin.x))
+            .top(self.f(geometry.origin.y))
+            .w(self.f(geometry.size.x))
+            .h(self.f(geometry.size.y))
+            .child(rp::element(cmds, self.scale))
+            .into_any_element()
     }
 
     /// What a 2D effect draws: its source item, with the shadow or glow, colorization and
@@ -727,18 +810,7 @@ impl SceneRenderer<'_> {
         let Some(path) = self.image_path(&source) else {
             return base.child(placeholder());
         };
-        let type_name = eval
-            .document()
-            .item(id)
-            .map(|item| item.type_name.clone())
-            .unwrap_or_default();
-        let playing = type_name == "AnimatedImage"
-            && eval.value(id, "playing").truthy()
-            && !eval.value(id, "paused").truthy();
-        let picture = crate::image_paint::is_raster(&path)
-            .then(|| crate::image_paint::picture(&path))
-            .flatten();
-        let Some(picture) = picture else {
+        if !crate::image_paint::is_raster(&path) {
             // Vector images go through GPUI's own image element.
             let fallback = placeholder.clone();
             return base.child(
@@ -747,7 +819,43 @@ impl SceneRenderer<'_> {
                     .object_fit(fit)
                     .with_fallback(move || fallback().into_any_element()),
             );
+        }
+        let Some((picture, draws, mirror, frame)) = self.image_layout(id, size) else {
+            return base.child(placeholder());
         };
+        base.child(crate::image_paint::element(
+            picture, draws, frame, mirror, self.scale,
+        ))
+    }
+
+    /// A raster image item's picture, where its pieces go, whether it is mirrored and
+    /// which frame it shows.
+    #[allow(clippy::type_complexity)]
+    fn image_layout(
+        &self,
+        id: ItemId,
+        size: Vec2,
+    ) -> Option<(
+        std::sync::Arc<crate::image_paint::Picture>,
+        Vec<crate::image_paint::Draw>,
+        bool,
+        crate::image_paint::Frame,
+    )> {
+        let eval = self.eval;
+        let source = eval.text(id, "source").unwrap_or_default();
+        let path = self.image_path(&source)?;
+        if !crate::image_paint::is_raster(&path) {
+            return None;
+        }
+        let picture = crate::image_paint::picture(&path)?;
+        let type_name = eval
+            .document()
+            .item(id)
+            .map(|item| item.type_name.clone())
+            .unwrap_or_default();
+        let playing = type_name == "AnimatedImage"
+            && eval.value(id, "playing").truthy()
+            && !eval.value(id, "paused").truthy();
         let enum_of = |prop: &str| eval.enum_name(id, prop).unwrap_or_default();
         let num = |prop: &str| eval.number(id, prop).unwrap_or(0.);
         let item_size = (size.x, size.y);
@@ -791,9 +899,27 @@ impl SceneRenderer<'_> {
             crate::image_paint::Frame::Fixed(0)
         };
         let mirror = eval.value(id, "mirror").truthy();
-        base.child(crate::image_paint::element(
-            picture, draws, frame, mirror, self.scale,
-        ))
+        Some((picture, draws, mirror, frame))
+    }
+
+    /// For the rotated painter: an image's picture and pieces, at a fixed frame.
+    #[allow(clippy::type_complexity)]
+    pub fn image_draws(
+        &self,
+        id: ItemId,
+        size: Vec2,
+    ) -> Option<(
+        std::sync::Arc<crate::image_paint::Picture>,
+        Vec<crate::image_paint::Draw>,
+        bool,
+        usize,
+    )> {
+        let (picture, draws, mirror, frame) = self.image_layout(id, size)?;
+        let frame = match frame {
+            crate::image_paint::Frame::Fixed(frame) => frame,
+            crate::image_paint::Frame::Playing { .. } => 0,
+        };
+        Some((picture, draws, mirror, frame))
     }
 }
 

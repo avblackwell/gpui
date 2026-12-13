@@ -5168,6 +5168,7 @@ name = "studio"
 version = "0.1.0"
 dependencies = [
  "env_logger",
+ "fontdb 0.23.0",
  "futures",
  "gpui",
  "gpui_platform",
