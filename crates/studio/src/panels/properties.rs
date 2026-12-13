@@ -2523,7 +2523,7 @@ impl Render for Properties {
                 .collect();
             sections.push(section("Output", rows).into_any_element());
         }
-        if single && info.name == scene::multi_effect::MULTI_EFFECT {
+        if single && scene::multi_effect::is_effect_type(&info) {
             let id = ids[0];
             let row = div()
                 .flex()

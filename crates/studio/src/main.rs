@@ -17,6 +17,7 @@ mod design_tokens;
 mod dock;
 mod document;
 mod easing_editor;
+mod effect_composer;
 mod files;
 mod gradient_editor;
 mod graph;

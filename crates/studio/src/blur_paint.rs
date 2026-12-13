@@ -355,6 +355,48 @@ pub struct Blurred {
     pub clip: Option<f64>,
     /// A mask drawn over the element's box, and how its alpha keeps the drawing.
     pub mask: Option<(Vec<Cmd>, MaskRamp)>,
+    /// MultiEffect's color adjustments, applied to every pixel.
+    pub color: ColorAdjust,
+}
+
+/// MultiEffect's contrast, brightness, colorization and saturation, in Qt's order: the
+/// luminance after brightness is used both to colorize and to saturate. Fitted to Qt's
+/// rendering, exact to the 8-bit value.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ColorAdjust {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub colorization: f32,
+    /// The colorization color, straight RGB in 0..1.
+    pub colorization_color: [f32; 3],
+}
+
+impl ColorAdjust {
+    pub fn is_identity(&self) -> bool {
+        self.brightness == 0.
+            && self.contrast == 0.
+            && self.saturation == 0.
+            && self.colorization == 0.
+    }
+
+    /// Adjusts one premultiplied RGBA pixel.
+    pub fn apply(&self, p: [f32; 4]) -> [f32; 4] {
+        let a = p[3];
+        if a <= 0. {
+            return p;
+        }
+        let mut c = [p[0], p[1], p[2]];
+        for v in &mut c {
+            *v = (*v - 0.5 * a) * (1. + self.contrast) + 0.5 * a + self.brightness * a;
+        }
+        let gray = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        for (v, tint) in c.iter_mut().zip(self.colorization_color) {
+            *v += (gray * tint - *v) * self.colorization;
+            *v = gray + (*v - gray) * (1. + self.saturation);
+        }
+        [c[0].clamp(0., a), c[1].clamp(0., a), c[2].clamp(0., a), a]
+    }
 }
 
 fn hash_f(h: &mut impl Hasher, v: f64) {
@@ -518,6 +560,7 @@ pub fn picture(blurred: &Blurred, size: Vec2, k: f64, window: &mut Window) -> Op
         cmds_key(&mut hasher, mask);
         format!("{ramp:?}").hash(&mut hasher);
     }
+    format!("{:?}", blurred.color).hash(&mut hasher);
     let key = hasher.finish();
     if let Some(found) = PICTURES.with(|cache| cache.borrow().get(&key).cloned()) {
         return Some(found);
@@ -540,6 +583,11 @@ pub fn picture(blurred: &Blurred, size: Vec2, k: f64, window: &mut Window) -> Op
     let map = Affine::scale(k).then(Affine::translate(-left, -top));
     let mut pixmap = Pixmap::new(width, height);
     composite(&cmds, map, &mut pixmap);
+    if !blurred.color.is_identity() {
+        for pixel in &mut pixmap.pixels {
+            *pixel = blurred.color.apply(*pixel);
+        }
+    }
     blur(&mut pixmap, sigma);
     if let Some((mask_cmds, ramp)) = &blurred.mask {
         let mask_cmds = outlines(mask_cmds, window);
@@ -604,6 +652,82 @@ mod tests {
             points: vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s)],
             closed: true,
         }
+    }
+
+    #[test]
+    fn color_adjustments_match_qt() {
+        // Pixel values read from Qt's MultiEffect over a #41cd52 rectangle.
+        let red = [0xeb as f32 / 255., 0x57 as f32 / 255., 0x57 as f32 / 255.];
+        let src = [65. / 255., 205. / 255., 82. / 255., 1.];
+        let check = |adjust: ColorAdjust, want: [u8; 3]| {
+            let got = adjust.apply(src);
+            let got = [0, 1, 2].map(|i| (got[i] * 255.).round() as u8);
+            for i in 0..3 {
+                assert!(
+                    got[i].abs_diff(want[i]) <= 1,
+                    "{adjust:?}: {got:?} vs {want:?}"
+                );
+            }
+        };
+        let base = ColorAdjust::default();
+        check(
+            ColorAdjust {
+                brightness: 0.3,
+                ..base
+            },
+            [142, 255, 159],
+        );
+        check(
+            ColorAdjust {
+                contrast: -0.5,
+                ..base
+            },
+            [96, 166, 105],
+        );
+        check(
+            ColorAdjust {
+                saturation: 0.5,
+                ..base
+            },
+            [23, 233, 48],
+        );
+        let tint = ColorAdjust {
+            colorization: 0.5,
+            colorization_color: red,
+            ..base
+        };
+        check(tint, [101, 128, 66]);
+        check(
+            ColorAdjust {
+                saturation: -0.5,
+                ..tint
+            },
+            [125, 139, 108],
+        );
+        check(
+            ColorAdjust {
+                brightness: 0.3,
+                ..tint
+            },
+            [175, 179, 118],
+        );
+        check(
+            ColorAdjust {
+                brightness: 0.3,
+                contrast: 0.5,
+                saturation: -0.5,
+                ..tint
+            },
+            [200, 218, 172],
+        );
+        check(
+            ColorAdjust {
+                brightness: -0.2,
+                contrast: 0.3,
+                ..base
+            },
+            [0, 177, 17],
+        );
     }
 
     #[test]

@@ -418,6 +418,7 @@ impl SceneRenderer<'_> {
             sigma: effect.background_blur / 2.,
             clip: Some(radius),
             mask: None,
+            color: Default::default(),
         };
         Some(
             div()
@@ -480,6 +481,7 @@ impl SceneRenderer<'_> {
                 sigma: blur / 2.,
                 clip: None,
                 mask: None,
+                color: Default::default(),
             };
             crate::blur_paint::element(blurred, geometry.size, self.scale).into_any_element()
         } else {
@@ -500,7 +502,8 @@ impl SceneRenderer<'_> {
     fn effect_source(&self, id: ItemId, size: Vec2) -> Option<AnyElement> {
         let eval = self.eval;
         let doc = eval.document();
-        if doc.item(id)?.type_name != scene::multi_effect::MULTI_EFFECT {
+        let info = doc.types().get(&doc.item(id)?.type_name)?;
+        if !scene::multi_effect::is_effect_type(info) {
             return None;
         }
         let scene::Value::Item(source) = eval.value(id, "source") else {
@@ -566,7 +569,17 @@ impl SceneRenderer<'_> {
             }
             _ => None,
         };
-        let element = if blur > 0. || mask.is_some() {
+        let tint = eval
+            .color(id, "colorizationColor")
+            .unwrap_or(Rgba::rgb(0xff0000));
+        let adjust = crate::blur_paint::ColorAdjust {
+            brightness: num("brightness", 0.).clamp(-1., 1.) as f32,
+            contrast: num("contrast", 0.).clamp(-1., 1.) as f32,
+            saturation: num("saturation", 0.).clamp(-1., 1.) as f32,
+            colorization: num("colorization", 0.).clamp(0., 1.) as f32,
+            colorization_color: [tint.r, tint.g, tint.b],
+        };
+        let element = if blur > 0. || mask.is_some() || !adjust.is_identity() {
             let mut cmds = Vec::new();
             crate::rotated_paint::collect(
                 &sub,
@@ -585,6 +598,7 @@ impl SceneRenderer<'_> {
                 sigma: blur / 4.5,
                 clip: None,
                 mask,
+                color: adjust,
             };
             div()
                 .absolute()
@@ -621,8 +635,15 @@ impl SceneRenderer<'_> {
                     self.f(num("shadowHorizontalOffset", 0.)),
                     self.f(num("shadowVerticalOffset", 0.)),
                 ),
-                blur_radius: self.f(num("shadowBlur", 1.).clamp(0., 1.) * num("blurMax", 32.)),
-                spread_radius: self.f(0.),
+                // GPUI's shadow blur is a Gaussian's sigma; Qt's shadow, like its blur,
+                // is about a 4.5th of the radius, measured against Qt.
+                blur_radius: self.f(num("shadowBlur", 1.).clamp(0., 1.)
+                    * num("blurMax", 32.).max(0.)
+                    * (1. + num("blurMultiplier", 0.).max(0.))
+                    / 4.5),
+                // shadowScale grows the shadow around the item's center.
+                spread_radius:
+                    self.f((num("shadowScale", 1.).max(0.) - 1.) * size.x.min(size.y) / 2.),
                 inset: false,
             }]));
         }
@@ -634,22 +655,6 @@ impl SceneRenderer<'_> {
                 .size_full()
                 .child(element),
         );
-        let colorization = num("colorization", 0.).clamp(0., 1.) as f32;
-        if colorization > 0. {
-            let color = eval
-                .color(id, "colorizationColor")
-                .unwrap_or(Rgba::rgb(0xff0000));
-            out = out.child(layer().bg(hsla(color).opacity(colorization)));
-        }
-        let brightness = num("brightness", 0.).clamp(-1., 1.) as f32;
-        if brightness != 0. {
-            let tint = if brightness > 0. {
-                gpui::white()
-            } else {
-                gpui::black()
-            };
-            out = out.child(layer().bg(tint.opacity(brightness.abs() * 0.6)));
-        }
         Some(out.into_any_element())
     }
 
