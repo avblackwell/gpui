@@ -1,0 +1,431 @@
+//! The `Document` entity: the one scene document every panel reads and only these methods
+//! write. It wraps the GPUI-free `scene` crate with change notification and the shared
+//! selection, so undo restores what was selected.
+
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use gpui::{Context, Entity, EventEmitter};
+use scene::{
+    Applied, Changes, Gesture, History, ItemId, Op, OpError, PropValue, SceneDocument, StateId,
+    Transaction,
+};
+
+use crate::selection::Selection;
+
+/// Emitted once per committed transaction, undo, redo or gesture preview, after the
+/// change is complete.
+///
+/// Panels re-render on `notify` without subscribing; they subscribe to this only for side
+/// work such as rebuilding cached rows.
+#[derive(Clone, Debug)]
+pub enum DocEvent {
+    Changed {
+        touched: BTreeSet<ItemId>,
+        structure_changed: bool,
+    },
+}
+
+/// What undo entries store alongside the ops: the selection before and after.
+type SelectionSnapshot = Vec<ItemId>;
+
+pub struct Document {
+    scene: SceneDocument,
+    history: History<SelectionSnapshot>,
+    gesture: Option<Gesture<SelectionSnapshot>>,
+    selection: Entity<Selection>,
+    /// The state being edited. UI state, not document state: edits made while a state is
+    /// active write overrides into it; in base (`None`) they write base values.
+    active_state: Option<StateId>,
+    /// The last edit that failed, for the status bar.
+    last_error: Option<String>,
+}
+
+impl EventEmitter<DocEvent> for Document {}
+
+impl Document {
+    pub fn new(scene: SceneDocument, selection: Entity<Selection>) -> Self {
+        Self {
+            scene,
+            history: History::new(),
+            gesture: None,
+            selection,
+            active_state: None,
+            last_error: None,
+        }
+    }
+
+    pub fn scene(&self) -> &SceneDocument {
+        &self.scene
+    }
+
+    pub fn selection(&self) -> &Entity<Selection> {
+        &self.selection
+    }
+
+    pub fn active_state(&self) -> Option<StateId> {
+        self.active_state
+    }
+
+    pub fn set_active_state(&mut self, state: Option<StateId>, cx: &mut Context<Self>) {
+        if self.active_state == state {
+            return;
+        }
+        self.cancel_gesture(cx);
+        self.active_state = state;
+        // Every resolved value may differ in the new context.
+        let touched = self.scene.items().map(|item| item.id).collect();
+        self.emit_changed(
+            Changes {
+                touched,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    /// The value shown for `prop` in the current editing context.
+    pub fn resolve(&self, id: ItemId, prop: &str) -> Option<PropValue> {
+        self.scene.resolve(id, prop, self.active_state)
+    }
+
+    /// Whether `prop` is set in the current editing context rather than inherited.
+    pub fn is_set(&self, id: ItemId, prop: &str) -> bool {
+        self.scene.is_set(id, prop, self.active_state)
+    }
+
+    /// Shows an error in the status bar, such as a value that did not parse.
+    pub fn report_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.last_error = Some(message.into());
+        cx.notify();
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo_label()
+    }
+
+    /// Runs `f` as one undoable transaction. `f` applies ops through the transaction; if it
+    /// fails, nothing is applied. On success, `select_after` (if given) becomes the
+    /// selection, and undo will restore the selection from before.
+    pub fn transact<R>(
+        &mut self,
+        label: impl Into<String>,
+        select_after: Option<Vec<ItemId>>,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Transaction) -> Result<R, OpError>,
+    ) -> Result<R, OpError> {
+        self.transact_inner(label.into(), select_after, false, cx, f)
+    }
+
+    fn transact_inner<R>(
+        &mut self,
+        label: String,
+        select_after: Option<Vec<ItemId>>,
+        coalesce: bool,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Transaction) -> Result<R, OpError>,
+    ) -> Result<R, OpError> {
+        // A one-shot edit in the middle of a drag would interleave with its previews.
+        self.cancel_gesture(cx);
+        let before = self.selection.read(cx).items().to_vec();
+        let (result, applied) = match self.scene.transaction(f) {
+            Ok(ok) => ok,
+            Err(err) => return Err(self.fail(err, cx)),
+        };
+        let after = select_after.unwrap_or_else(|| before.clone());
+        let changes = applied.changes.clone();
+        self.record(label, applied, before, after.clone(), coalesce);
+        self.selection
+            .update(cx, |selection, cx| selection.set(after, cx));
+        self.emit_changed(changes, cx);
+        Ok(result)
+    }
+
+    /// Sets (or with `None`, resets) a property in the current editing context. Repeated
+    /// edits of the same property in quick succession are one undo step.
+    pub fn set_prop(
+        &mut self,
+        id: ItemId,
+        prop: &str,
+        value: Option<PropValue>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), OpError> {
+        let state = self.active_state;
+        let label = match &value {
+            Some(_) => format!("Set {prop}"),
+            None => format!("Reset {prop}"),
+        };
+        self.transact_inner(label, None, true, cx, |tx| {
+            tx.apply(Op::SetProp {
+                id,
+                state,
+                prop: prop.to_string(),
+                value,
+            })
+        })
+    }
+
+    fn record(
+        &mut self,
+        label: String,
+        applied: Applied,
+        before: Vec<ItemId>,
+        after: Vec<ItemId>,
+        coalesce: bool,
+    ) {
+        self.last_error = None;
+        self.history.record(
+            &mut self.scene,
+            label,
+            applied,
+            before,
+            after,
+            coalesce,
+            Instant::now(),
+        );
+    }
+
+    fn fail(&mut self, err: OpError, cx: &mut Context<Self>) -> OpError {
+        self.last_error = Some(err.to_string());
+        cx.notify();
+        err
+    }
+
+    // Gestures: edits that span many input events. A closure cannot stay open across
+    // events, so these are separate calls.
+
+    pub fn gesture_active(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    /// Starts a gesture, cancelling any gesture already in progress.
+    pub fn begin_gesture(&mut self, label: impl Into<String>, cx: &mut Context<Self>) {
+        self.cancel_gesture(cx);
+        let before = self.selection.read(cx).items().to_vec();
+        self.gesture = Some(Gesture::begin(label, before));
+    }
+
+    /// Replaces the gesture's previous preview with `ops`. Applies them live and notifies,
+    /// but records nothing.
+    pub fn preview(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> Result<(), OpError> {
+        let Some(gesture) = self.gesture.as_mut() else {
+            return Ok(());
+        };
+        match gesture.preview(&mut self.scene, ops) {
+            Ok(changes) => {
+                self.emit_changed(changes, cx);
+                Ok(())
+            }
+            Err(err) => Err(self.fail(err, cx)),
+        }
+    }
+
+    /// Ends the gesture, recording it as one undo step if it changed anything.
+    pub fn commit_gesture(&mut self, cx: &mut Context<Self>) {
+        let Some(gesture) = self.gesture.take() else {
+            return;
+        };
+        let after = self.selection.read(cx).items().to_vec();
+        if gesture.commit(&mut self.history, &mut self.scene, after, Instant::now()) {
+            self.last_error = None;
+            // The previews already notified; this updates the undo label in the UI.
+            cx.notify();
+        }
+    }
+
+    /// Ends the gesture and puts the document back as it was when it began.
+    pub fn cancel_gesture(&mut self, cx: &mut Context<Self>) {
+        if let Some(gesture) = self.gesture.take() {
+            let changes = gesture.cancel(&mut self.scene);
+            self.emit_changed(changes, cx);
+        }
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gesture(cx);
+        match self.history.undo(&mut self.scene) {
+            Ok(Some(restored)) => self.restored(restored, cx),
+            Ok(None) => {}
+            Err(err) => {
+                self.fail(err, cx);
+            }
+        }
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.cancel_gesture(cx);
+        match self.history.redo(&mut self.scene) {
+            Ok(Some(restored)) => self.restored(restored, cx),
+            Ok(None) => {}
+            Err(err) => {
+                self.fail(err, cx);
+            }
+        }
+    }
+
+    fn restored(&mut self, restored: scene::Restored<SelectionSnapshot>, cx: &mut Context<Self>) {
+        self.last_error = None;
+        self.selection
+            .update(cx, |selection, cx| selection.set(restored.meta, cx));
+        self.emit_changed(restored.changes, cx);
+    }
+
+    fn emit_changed(&mut self, changes: Changes, cx: &mut Context<Self>) {
+        if changes.is_empty() {
+            return;
+        }
+        if changes.states_changed
+            && self
+                .active_state
+                .is_some_and(|state| self.scene.state(state).is_none())
+        {
+            self.active_state = None;
+        }
+        if changes.structure_changed {
+            let scene = &self.scene;
+            self.selection.update(cx, |selection, cx| {
+                selection.retain(|id| scene.contains(id), cx)
+            });
+        }
+        cx.notify();
+        cx.emit(DocEvent::Changed {
+            touched: changes.touched,
+            structure_changed: changes.structure_changed,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext as _, TestAppContext};
+    use scene::{sample, Item, Subtree};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<Document>, Entity<Selection>) {
+        let selection = cx.new(|_| Selection::default());
+        let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
+        (document, selection)
+    }
+
+    fn id(document: &Entity<Document>, name: &str, cx: &mut TestAppContext) -> ItemId {
+        document.read_with(cx, |doc, _| doc.scene().find_by_name(name).unwrap().id)
+    }
+
+    #[gpui::test]
+    fn insert_then_undo_restores_items_and_selection(cx: &mut TestAppContext) {
+        let (document, selection) = setup(cx);
+        let start = document.read_with(cx, |doc, _| doc.scene().clone());
+        let title = id(&document, "title", cx);
+        selection.update(cx, |s, cx| s.select(title, cx));
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let _sub = cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&document, move |_, event: &DocEvent, _| {
+                events.borrow_mut().push(event.clone())
+            })
+        });
+
+        let new_item = Item::new("Rectangle", "rectangle1");
+        let new_id = new_item.id;
+        document
+            .update(cx, |doc, cx| {
+                let root = doc.scene().root();
+                doc.transact("Add Rectangle", Some(vec![new_id]), cx, |tx| {
+                    tx.apply(Op::InsertItem {
+                        subtree: Subtree::single(new_item),
+                        parent: root,
+                        index: 0,
+                    })
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.items().to_vec()),
+            vec![new_id]
+        );
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [DocEvent::Changed { structure_changed: true, touched }] if touched.contains(&new_id)
+        ));
+
+        document.update(cx, |doc, cx| doc.undo(cx));
+        assert_eq!(document.read_with(cx, |doc, _| doc.scene().clone()), start);
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.items().to_vec()),
+            vec![title]
+        );
+
+        document.update(cx, |doc, cx| doc.redo(cx));
+        assert!(document.read_with(cx, |doc, _| doc.scene().contains(new_id)));
+        assert_eq!(
+            selection.read_with(cx, |s, _| s.items().to_vec()),
+            vec![new_id]
+        );
+    }
+
+    #[gpui::test]
+    fn gesture_commits_one_step_and_cancel_reverts(cx: &mut TestAppContext) {
+        let (document, _) = setup(cx);
+        let logo = id(&document, "logo", cx);
+        let x = |n: f64| Op::SetProp {
+            id: logo,
+            state: None,
+            prop: "x".into(),
+            value: Some(PropValue::Number(n)),
+        };
+
+        document.update(cx, |doc, cx| {
+            doc.begin_gesture("Move", cx);
+            for n in 0..10 {
+                doc.preview(vec![x(n as f64)], cx).unwrap();
+            }
+            assert_eq!(doc.undo_label(), None, "previews record nothing");
+            doc.commit_gesture(cx);
+            assert_eq!(doc.undo_label(), Some("Move"));
+            assert_eq!(doc.resolve(logo, "x"), Some(PropValue::Number(9.)));
+
+            doc.begin_gesture("Move", cx);
+            doc.preview(vec![x(50.)], cx).unwrap();
+            doc.cancel_gesture(cx);
+            assert_eq!(doc.resolve(logo, "x"), Some(PropValue::Number(9.)));
+
+            doc.undo(cx);
+            assert_eq!(doc.resolve(logo, "x"), Some(PropValue::Number(16.)));
+        });
+    }
+
+    #[gpui::test]
+    fn edits_in_a_state_write_overrides(cx: &mut TestAppContext) {
+        let (document, _) = setup(cx);
+        let title = id(&document, "title", cx);
+        document.update(cx, |doc, cx| {
+            let pressed = doc.scene().states()[0].id;
+            doc.set_active_state(Some(pressed), cx);
+            doc.set_prop(title, "x", Some(PropValue::Number(99.)), cx)
+                .unwrap();
+            assert_eq!(doc.resolve(title, "x"), Some(PropValue::Number(99.)));
+            assert_eq!(
+                doc.scene().resolve(title, "x", None),
+                Some(PropValue::Number(52.))
+            );
+
+            // A failed edit changes nothing and is reported.
+            assert!(doc
+                .set_prop(title, "x", Some(PropValue::Bool(true)), cx)
+                .is_err());
+            assert!(doc.last_error().is_some());
+        });
+    }
+}

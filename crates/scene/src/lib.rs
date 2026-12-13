@@ -1,0 +1,29 @@
+//! The scene document model.
+//!
+//! A [`SceneDocument`] is a flat arena of [`Item`]s keyed by stable [`ItemId`]s, with
+//! typed base property values and named [`State`]s that override them. It is only ever
+//! changed through primitive [`Op`]s, each of which returns its own inverse when applied,
+//! so undo is replaying inverses. [`History`] records committed edits and [`Gesture`]
+//! covers edits that span many input events, such as drags.
+//!
+//! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
+
+mod document;
+mod history;
+mod id;
+mod op;
+pub mod sample;
+mod types;
+mod value;
+
+pub use document::{Item, SceneDocument, State};
+pub use history::{Gesture, History, Restored, COALESCE_WINDOW};
+pub use id::{ItemId, StateId};
+pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
+pub use types::{PropSpec, TypeInfo, TypeRegistry};
+pub use value::{Expr, PropKind, PropValue, Rect, Rgba, Vec2};
+
+/// Name of a property, such as `x` or `border.color`.
+pub type PropName = String;
+/// Name of an item type, such as `Rectangle`. A key into the [`TypeRegistry`].
+pub type TypeName = String;
