@@ -111,6 +111,7 @@ pub fn menus() -> Vec<MenuSpec> {
                 cmd("Show All", Some("alt-b"), ShowAll),
                 Separator,
                 cmd("Live Preview", Some("alt-p"), TogglePreview),
+                cmd("Run Simulated Data", None, ToggleSimulatedData),
                 cmd("Run Project", Some("ctrl-r"), RunProject),
                 Separator,
                 cmd("Hide Menu Bar", Some("ctrl-alt-m"), ToggleMenuBar),

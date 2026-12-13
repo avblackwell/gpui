@@ -36,6 +36,8 @@ actions!(
         JumpToCode,
         /// Start or stop running the scene in Qt's QML runtime.
         TogglePreview,
+        /// Run or pause the timers in the simulated data the 2D view shows.
+        ToggleSimulatedData,
         /// Show only the selected items on the canvas.
         IsolateSelection,
         /// Show every item again after Isolate Selection.
