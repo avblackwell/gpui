@@ -95,7 +95,8 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
             "height" => size.y,
             _ => continue,
         };
-        if matches!(root.props.get(spec.name), Some(PropValue::Binding(_)))
+        // An unsized root is as big as its content or implicit size, as instances are.
+        if matches!(root.props.get(spec.name), Some(PropValue::Binding(_)) | None)
             || file.file_binding(root.id, spec.name).is_some()
         {
             spec.default = PropValue::Number(len);
@@ -213,14 +214,29 @@ fn read_components(types: &mut TypeRegistry, mut pending: Vec<(String, String)>,
         return;
     }
     let globals = project_singletons(dir);
+    let mut ordered = true;
     loop {
         let shared = Arc::new(types.clone());
         let before = pending.len();
+        // A file that uses another waiting component reads after it, so its instances
+        // of it are items with their size, not kept text. Files that use each other
+        // read together.
+        let names: Vec<String> = pending.iter().map(|(name, _)| name.clone()).collect();
+        let waits = |name: &str, text: &str| {
+            names
+                .iter()
+                .any(|other| other != name && uses_type(text, other))
+        };
+        let any_ready = ordered && pending.iter().any(|(name, text)| !waits(name, text));
         pending.retain(|(name, text)| {
+            if any_ready && waits(name, text) {
+                return true;
+            }
             match SceneDocument::from_qml_with_types(text, shared.clone()) {
                 Ok(mut loaded) => {
                     loaded.document.set_globals(globals.clone());
                     types.register(component_type(name, &loaded.document));
+                    types.set_source(name, text);
                     false
                 }
                 Err(crate::qml::LoadError::UnsupportedRoot(root))
@@ -232,10 +248,28 @@ fn read_components(types: &mut TypeRegistry, mut pending: Vec<(String, String)>,
                 Err(_) => true,
             }
         });
-        if pending.is_empty() || pending.len() == before {
+        if pending.is_empty() {
             return;
         }
+        if pending.len() == before {
+            // What waits on a file that does not read is read anyway, once.
+            if !any_ready {
+                return;
+            }
+            ordered = false;
+        }
     }
+}
+
+/// Whether QML `text` makes an object of type `name`: `Name {`, or `Name` followed by its
+/// brace on a later line.
+fn uses_type(text: &str, name: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(name).any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        let starts = !before.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.');
+        starts && text[at + name.len()..].trim_start().starts_with('{')
+    })
 }
 
 /// The folder of the project `dir` belongs to: the nearest of it and its parents (up to

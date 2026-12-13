@@ -366,6 +366,8 @@ pub struct Evaluator<'a> {
     parts: RefCell<HashMap<(ItemId, String), Option<SceneDocument>>>,
     /// Names declared in code kept as text, see [`SceneDocument::kept_names`].
     kept: std::cell::OnceCell<HashSet<String>>,
+    /// Component instances' sizes worked out from the values they pass.
+    instances: RefCell<HashMap<ItemId, Option<Vec2>>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -396,6 +398,7 @@ impl<'a> Evaluator<'a> {
             bars: RefCell::default(),
             parts: RefCell::default(),
             kept: std::cell::OnceCell::new(),
+            instances: RefCell::default(),
         }
     }
 
@@ -449,6 +452,7 @@ impl<'a> Evaluator<'a> {
             self.arranged.borrow_mut().clear();
             self.bars.borrow_mut().clear();
             self.parts.borrow_mut().clear();
+            self.instances.borrow_mut().clear();
         }
         self
     }
