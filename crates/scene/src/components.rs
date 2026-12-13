@@ -86,6 +86,21 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
     // The root's own `property` declarations are the component's interface: instances
     // set them like any other property.
     let eval = crate::Evaluator::new(file, None);
+    // A size the component binds, such as `width: implicitWidth` in Qt Design Studio's
+    // custom controls, is what it works out to.
+    let size = eval.geometry(root.id).size;
+    for spec in &mut info.props {
+        let len = match spec.name {
+            "width" => size.x,
+            "height" => size.y,
+            _ => continue,
+        };
+        if matches!(root.props.get(spec.name), Some(PropValue::Binding(_)))
+            || file.file_binding(root.id, spec.name).is_some()
+        {
+            spec.default = PropValue::Number(len);
+        }
+    }
     for custom in &root.custom {
         if info.prop(&custom.name).is_some() {
             continue;

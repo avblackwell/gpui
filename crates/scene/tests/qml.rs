@@ -220,13 +220,15 @@ fn hand_written_file_saves_unchanged() {
     let doc = load(HAND_WRITTEN);
     assert_eq!(doc.to_qml(), HAND_WRITTEN);
 
-    // What the model sees: three items, one of them without an id.
+    // What the model sees: four items, one of them without an id. `Controls.TextField`
+    // is a TextField through the qualified import.
     let rows: Vec<_> = doc
         .flatten()
         .into_iter()
         .map(|(id, _)| doc.item(id).unwrap().name.clone())
         .collect();
-    assert_eq!(rows, ["root", "header", "text1"]);
+    assert_eq!(rows, ["root", "header", "text1", "name"]);
+    assert_eq!(doc.find_by_name("name").unwrap().type_name, "Controls.TextField");
     let root = doc.item(doc.root()).unwrap();
     assert_eq!(root.props["width"], PropValue::Number(640.));
     assert_eq!(

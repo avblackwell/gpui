@@ -57,3 +57,87 @@ fn controls_size_themselves_and_bars_and_stacks_arrange_children() {
     assert_eq!(size("first"), Vec2 { x: 200., y: 100. });
     assert_eq!(eval.paint_order(id("stack")), vec![id("second")]);
 }
+
+/// Qt Design Studio's custom controls: a `QtQuick.Templates` button, qualified as `T`,
+/// whose own children are its background and content item.
+const TEMPLATE_BUTTON: &str = r##"import QtQuick
+import QtQuick.Templates as T
+
+T.Button {
+    id: control
+    width: implicitWidth
+    height: implicitHeight
+    implicitWidth: Math.max(buttonBackground ? buttonBackground.implicitWidth : 0, textItem.implicitWidth + leftPadding + rightPadding)
+    implicitHeight: Math.max(buttonBackground ? buttonBackground.implicitHeight : 0, textItem.implicitHeight + topPadding + bottomPadding)
+    leftPadding: 4
+    rightPadding: 4
+    text: "My Button"
+
+    background: buttonBackground
+    Rectangle {
+        id: buttonBackground
+        implicitWidth: 100
+        implicitHeight: 40
+        radius: 2
+        border.color: "#047eff"
+    }
+
+    contentItem: textItem
+    Text {
+        id: textItem
+        text: control.text
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+    }
+}
+"##;
+
+#[test]
+fn template_controls_open_and_place_background_and_content() {
+    let loaded = SceneDocument::from_qml(TEMPLATE_BUTTON).expect("a T.Button root opens");
+    let doc = loaded.document;
+    let root = doc.item(doc.root()).unwrap();
+    assert_eq!(root.type_name, "T.Button");
+    assert!(doc.types().get("T.Button").unwrap().prop("text").is_some());
+    assert!(doc.types().get("T.CheckBox").is_some());
+
+    let eval = Evaluator::new(&doc, None);
+    let id = |name: &str| doc.find_by_name(name).unwrap().id;
+    let size = eval.geometry(doc.root()).size;
+    assert_eq!((size.x, size.y), (100., 40.));
+    let background = eval.geometry(id("buttonBackground"));
+    assert_eq!(
+        (background.origin.x, background.size.x, background.size.y),
+        (0., 100., 40.)
+    );
+    let content = eval.geometry(id("textItem"));
+    assert_eq!((content.origin.x, content.size.x), (4., 92.));
+    assert_eq!((content.origin.y, content.size.y), (0., 40.));
+
+    // Written back as it was read.
+    assert_eq!(doc.to_qml(), TEMPLATE_BUTTON);
+
+    // An instance of it as a component is as big as the button works out to.
+    let info = scene::components::component_type("MyButton", &doc);
+    assert_eq!(
+        info.prop("width").unwrap().default,
+        scene::PropValue::Number(100.)
+    );
+    assert_eq!(
+        info.prop("height").unwrap().default,
+        scene::PropValue::Number(40.)
+    );
+}
+
+#[test]
+fn qualified_imports_name_their_types() {
+    let text = "import QtQuick as Q\nimport QtQuick.Controls as C\n\nQ.Rectangle {\n    width: 200\n    height: 100\n\n    C.Button {\n        text: \"Go\"\n    }\n}\n";
+    let doc = SceneDocument::from_qml(text)
+        .expect("qualified types open")
+        .document;
+    let root = doc.item(doc.root()).unwrap();
+    assert_eq!(root.type_name, "Q.Rectangle");
+    let button = doc.item(root.children[0]).unwrap();
+    assert_eq!(button.type_name, "C.Button");
+    assert_eq!(doc.to_qml(), text);
+}

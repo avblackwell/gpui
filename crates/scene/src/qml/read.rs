@@ -64,6 +64,43 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     read_reserving(text, types, &|_| false)
 }
 
+/// The types `header`'s qualified imports name: with `import QtQuick.Controls as C`,
+/// `C.Button` is a `Button`. `import QtQuick.Templates as T`, which Qt Design Studio's
+/// custom controls use, names the controls' unstyled templates: `T.Button` has a
+/// button's properties, and the canvas draws only what the file puts in it.
+pub(crate) fn with_qualified_types(types: Arc<TypeRegistry>, header: &str) -> Arc<TypeRegistry> {
+    let mut aliases = Vec::new();
+    for line in header.lines() {
+        let words: Vec<&str> = line
+            .trim()
+            .trim_end_matches(';')
+            .split_whitespace()
+            .collect();
+        if let ["import", module, .., "as", qualifier] = words.as_slice() {
+            if !module.starts_with('"') && qualifier.starts_with(|c: char| c.is_ascii_uppercase()) {
+                aliases.push((*module, *qualifier));
+            }
+        }
+    }
+    if aliases.is_empty() {
+        return types;
+    }
+    let mut out = (*types).clone();
+    for (module, qualifier) in aliases {
+        let provider = match module {
+            "QtQuick.Templates" => "QtQuick.Controls",
+            other => other,
+        };
+        for info in types.iter().filter(|info| info.module == provider) {
+            let mut alias = info.clone();
+            alias.name = crate::components::intern(&format!("{qualifier}.{}", info.name));
+            alias.module = crate::components::intern(module);
+            out.register(alias);
+        }
+    }
+    Arc::new(out)
+}
+
 /// Reads like [`read`], but generated names also avoid every name `reserved` accepts.
 pub(super) fn read_reserving(
     text: &str,
@@ -75,6 +112,7 @@ pub(super) fn read_reserving(
         column: err.column,
         message: err.message,
     })?;
+    let types = with_qualified_types(types, file.header);
     if types.get(file.root.type_name).is_none() {
         return Err(LoadError::UnsupportedRoot(file.root.type_name.to_string()));
     }
@@ -1100,7 +1138,13 @@ fn assign_names(
     reserved: &dyn Fn(&str) -> bool,
 ) {
     if draft.name.is_none() {
-        let mut base = draft.type_name.to_string();
+        // `C.Button` is named like a `Button`.
+        let unqualified = draft
+            .type_name
+            .rsplit('.')
+            .next()
+            .unwrap_or(draft.type_name);
+        let mut base = unqualified.to_string();
         if let Some(first) = base.get(..1) {
             base.replace_range(..1, &first.to_ascii_lowercase());
         }
