@@ -6,7 +6,18 @@ The window shows a sample scene from the shared document model:
 
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
 - **2D canvas** (center): the design surface. Click to select, drag to move, Escape cancels a drag.
-- **Timeline** (bottom of center): placeholder keyframe tracks and playhead.
+- **States** (bottom of center): a card for the base state and each named state. Click a
+  card to edit in that state; edits are stored as that state's changes. Each card renames
+  the state, sets its `when` condition, picks the state it extends (it inherits that
+  state's changes, shown in light blue in Properties), marks the default state with ☆
+  (written as `state:` on the root), moves it earlier or later, clones it or deletes it.
+  "+ State" adds one.
+- **Transitions** (next tab): the transitions between states. Pick the states each one goes
+  from and to; each animated property is a bar. Drag a bar to change its delay, drag its
+  ends to change its duration (snapping to 10 ms), and set the selected bar's delay,
+  duration and easing below. "+ Changed properties" adds a bar for every property the
+  states change; new transitions start with them. − and + zoom the time ruler.
+- **Timeline** (next tab): placeholder keyframe tracks and playhead.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -23,10 +34,14 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 - **New** (ctrl/cmd-N), **Open** (ctrl/cmd-O), **Save** (ctrl/cmd-S), **Save As**
   (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.qml` opens a file at start.
 - The editor edits items of its built-in types (`Item`, `Rectangle`, `Text`, `Image`, `Row`,
-  `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text and
-  the root's `states`. Everything else in the file (imports, comments, signal handlers,
-  functions, unknown properties, objects of other types, transitions) is kept as text and
-  written back in place.
+  `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text,
+  and the root's `states` (with `when` and `extend`), default `state` and `transitions`.
+  Everything else in the file (imports, comments, signal handlers, functions, unknown
+  properties, objects of other types) is kept as text and written back in place.
+- Transitions are read from `PropertyAnimation`, `NumberAnimation` and `ColorAnimation`,
+  nested in any `ParallelAnimation` and `SequentialAnimation` with `PauseAnimation`s, and
+  written in Qt Design Studio's form. A transition you have not changed is written back
+  exactly as it was read.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
   their original text, so an edit changes only the lines it touches. Files are written with
   4-space indents and one member per line; a file already in that style saves unchanged.
@@ -38,8 +53,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of another
   type (such as `Window`) shows why in the status bar and leaves the current scene alone.
-  States the editor cannot edit yet (such as `AnchorChanges`) open as text, with a note in
-  the status bar.
+  States and transitions the editor cannot edit yet (such as `AnchorChanges` or a
+  `ScriptAction`) open as text, with a note in the status bar. So does a default `state`
+  set by a binding, which then cannot be changed from the States view.
 
 ## Running
 
@@ -60,6 +76,7 @@ sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev mesa-vulka
 ```
 crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
+  transition.rs    Transition, Animation, Easing
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
   types.rs         TypeRegistry: built-in types, their properties and defaults
@@ -73,11 +90,12 @@ crates/studio/src/
   document.rs      the Document entity: wraps the scene, emits DocEvent::Changed
   selection.rs     the shared Selection entity
   commands.rs      add, delete and reorder items
+  state_commands.rs  add, clone, edit and delete states; add and edit transitions
   files.rs         new, open, save and save as, and the "save changes?" prompt
   actions.rs       editor actions and key bindings
   text_field.rs    single-line text field with its own typing undo
   theme.rs         shared colors and sizes
-  panels/          navigator, canvas, properties, timeline
+  panels/          navigator, canvas, properties, states, transitions, timeline
 ```
 
 ## Tests

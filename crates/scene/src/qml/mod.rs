@@ -4,10 +4,11 @@
 //! [`SceneDocument::to_qml`] writes it back. The model interprets a subset: objects of
 //! registered types become items, `id` becomes the item's name, literals on known
 //! properties become typed values and any other expression on a known property becomes a
-//! [`Binding`](crate::PropValue::Binding). The root's `states` become the document's states.
+//! [`Binding`](crate::PropValue::Binding). The root's `states`, `state` and `transitions`
+//! become the document's states, default state and transitions.
 //!
 //! Everything else (imports, comments, unknown properties, handlers, functions, objects
-//! of unregistered types, transitions) is kept as source text. Each item remembers the
+//! of unregistered types) is kept as source text. Each item remembers the
 //! order of its members as read, so saving writes them back in place: a file in the
 //! editor's formatting saves unchanged, and an edit changes only the lines it touches.
 //!
@@ -22,7 +23,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{ItemId, OpError, PropName, PropValue, SceneDocument, TypeRegistry};
+use crate::{
+    ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Transition, TransitionId,
+    TypeRegistry,
+};
 
 /// The extension scene files are saved with, without the leading dot. Qt Design Studio's
 /// `.ui.qml` files open too.
@@ -87,6 +91,24 @@ pub(crate) struct QmlSource {
     /// Everything after the root object, such as Qt Design Studio's Designer block.
     pub footer: Option<String>,
     pub items: HashMap<ItemId, ItemLayout>,
+    /// The root's `state` member as read, written back as it was while the default state
+    /// is unchanged.
+    pub default_state: Option<DefaultStateSource>,
+    /// The root's `state` is a binding or names an unknown state, so it was kept as text
+    /// and the default state cannot be changed without writing it twice.
+    pub default_state_preserved: bool,
+    /// Each transition as read with its source text and column. A transition still equal
+    /// to what was read is written back as that text.
+    pub transitions: HashMap<TransitionId, (Transition, String, usize)>,
+    /// The file wrote `transitions: Transition { ... }` rather than a list.
+    pub single_transition: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DefaultStateSource {
+    pub state: Option<StateId>,
+    pub text: String,
+    pub column: usize,
 }
 
 /// An item's members in file order. Entries for properties or children that no longer
@@ -120,6 +142,10 @@ pub(crate) enum Entry {
     Child,
     /// The place of the root's `states`.
     States,
+    /// The place of the root's `state`: the default state.
+    DefaultState,
+    /// The place of the root's `transitions`.
+    Transitions,
 }
 
 impl SceneDocument {
@@ -127,6 +153,12 @@ impl SceneDocument {
     /// give the same text.
     pub fn to_qml(&self) -> String {
         write::write(self)
+    }
+
+    /// Whether the default state can be changed. Not when the file sets the root's
+    /// `state` to something the editor keeps as text, such as a binding.
+    pub fn default_state_editable(&self) -> bool {
+        !self.qml.default_state_preserved
     }
 
     /// Reads a QML file with the built-in types.
@@ -169,7 +201,7 @@ pub(crate) fn format_value(
 }
 
 /// Exact: reading the text back gives the same number.
-fn format_number(n: f64) -> String {
+pub(crate) fn format_number(n: f64) -> String {
     if n.fract() == 0. && n.abs() < 1e15 {
         format!("{}", n as i64)
     } else {

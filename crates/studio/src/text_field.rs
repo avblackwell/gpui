@@ -110,6 +110,11 @@ impl TextField {
         }
     }
 
+    /// Text shown, dimmed, while the field is empty.
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>) {
+        self.placeholder = text.into();
+    }
+
     pub fn text(&self) -> &str {
         &self.content
     }

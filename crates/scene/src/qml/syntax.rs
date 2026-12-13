@@ -319,7 +319,9 @@ impl<'a> Parser<'a> {
         let column = self.column_of(start);
         let kind = match self.dotted_ident() {
             None => return Err(self.error("expected a property, object or declaration")),
-            Some(word) if DECLARATION_KEYWORDS.contains(&word) => {
+            // `property int x: 1` is a declaration, but `property: "x"` (as in
+            // `PropertyAnimation`) is a property named `property`.
+            Some(word) if DECLARATION_KEYWORDS.contains(&word) && !self.at_colon() => {
                 self.pos = start;
                 self.scan_expression()?;
                 MemberKind::Other
@@ -382,6 +384,13 @@ impl<'a> Parser<'a> {
             column,
             trailing,
         })
+    }
+
+    /// Whether a `:` follows, after spaces on this line. Does not move the cursor.
+    fn at_colon(&self) -> bool {
+        self.src[self.pos..]
+            .trim_start_matches([' ', '\t'])
+            .starts_with(':')
     }
 
     fn parse_value(&mut self) -> PResult<Value<'a>> {

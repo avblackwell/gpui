@@ -19,10 +19,18 @@ use crate::commands;
 use crate::document::Document;
 use crate::files;
 use crate::panels::{
-    canvas::Canvas, navigator::Navigator, properties::Properties, small_button, timeline::Timeline,
+    canvas::Canvas, navigator::Navigator, properties::Properties, small_button, states::StatesView,
+    timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BottomTab {
+    States,
+    Transitions,
+    Timeline,
+}
 
 pub struct Workspace {
     document: Entity<Document>,
@@ -31,6 +39,10 @@ pub struct Workspace {
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
+    states: Entity<StatesView>,
+    transitions: Entity<TransitionsView>,
+    /// Which view the dock below the canvas shows.
+    bottom_tab: BottomTab,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -44,6 +56,8 @@ impl Workspace {
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
+        let states = cx.new(|cx| StatesView::new(document.clone(), cx));
+        let transitions = cx.new(|cx| TransitionsView::new(document.clone(), cx));
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -53,11 +67,15 @@ impl Workspace {
         window.on_window_should_close(cx, {
             let document = document.clone();
             let properties = properties.clone();
+            let states = states.clone();
+            let transitions = transitions.clone();
             move |window, cx| {
                 if closing.get() {
                     return true;
                 }
                 properties.update(cx, |properties, cx| properties.commit_drafts(cx));
+                states.update(cx, |states, cx| states.commit_drafts(cx));
+                transitions.update(cx, |transitions, cx| transitions.commit_drafts(cx));
                 if !document.read(cx).is_dirty() {
                     return true;
                 }
@@ -81,6 +99,9 @@ impl Workspace {
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
             timeline: cx.new(|_| Timeline::new()),
+            states,
+            transitions,
+            bottom_tab: BottomTab::States,
             document,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -106,6 +127,10 @@ impl Workspace {
         }
         self.properties
             .update(cx, |properties, cx| properties.commit_drafts(cx));
+        self.states
+            .update(cx, |states, cx| states.commit_drafts(cx));
+        self.transitions
+            .update(cx, |transitions, cx| transitions.commit_drafts(cx));
         self.file_busy.set(true);
         let task = flow(self.document.clone(), window, cx);
         let busy = self.file_busy.clone();
@@ -251,6 +276,81 @@ impl Workspace {
             .children(states)
     }
 
+    /// The dock below the canvas: States, Transitions and Timeline as tabs.
+    fn bottom_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc = self.document.read(cx);
+        let tab = |id: &'static str, label: String, tab: BottomTab, cx: &mut Context<Self>| {
+            let active = self.bottom_tab == tab;
+            div()
+                .id(id)
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_color(if active {
+                    theme::text()
+                } else {
+                    theme::text_muted()
+                })
+                .when(active, |t| t.bg(theme::panel_bg()))
+                .hover(|s| s.text_color(theme::text()))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.bottom_tab = tab;
+                    cx.notify();
+                }))
+        };
+        let states_label = format!("States ({})", doc.scene().states().len() + 1);
+        let transitions_label = format!("Transitions ({})", doc.scene().transitions().len());
+        let editing = match doc.active_state().and_then(|s| doc.scene().state(s)) {
+            Some(state) => format!("Editing state \"{}\"", state.name),
+            None => "Editing base state".into(),
+        };
+        let strip = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(theme::PANEL_HEADER_HEIGHT)
+            .bg(theme::header_bg())
+            .border_b_1()
+            .border_color(theme::border())
+            .text_xs()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(tab("tab-states", states_label, BottomTab::States, cx))
+            .child(tab(
+                "tab-transitions",
+                transitions_label,
+                BottomTab::Transitions,
+                cx,
+            ))
+            .child(tab(
+                "tab-timeline",
+                "Timeline".into(),
+                BottomTab::Timeline,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px_2()
+                    .text_color(theme::text_muted())
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .child(editing),
+            );
+        let body = match self.bottom_tab {
+            BottomTab::States => self.states.clone().into_any_element(),
+            BottomTab::Transitions => self.transitions.clone().into_any_element(),
+            BottomTab::Timeline => self.timeline.clone().into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(strip)
+            .child(div().flex_1().min_h_0().child(body))
+    }
+
     fn status_bar(&self, cx: &App) -> impl IntoElement {
         let doc = self.document.read(cx);
         let (text, bg) = match (doc.last_error(), doc.undo_label()) {
@@ -309,7 +409,7 @@ impl Render for Workspace {
                     .flex_none()
                     .border_t_1()
                     .border_color(theme::border())
-                    .child(self.timeline.clone()),
+                    .child(self.bottom_dock(cx)),
             );
 
         let main = div()

@@ -307,6 +307,7 @@ impl Properties {
     ) -> impl IntoElement {
         let doc = self.document.read(cx);
         let is_set = doc.is_set(id, spec.name);
+        let inherited = doc.inherited_from(id, spec.name).is_some();
         let value = doc.resolve(id, spec.name);
         let prop = spec.name;
 
@@ -316,6 +317,9 @@ impl Properties {
             .flex_none()
             .text_color(if is_set {
                 theme::text()
+            } else if inherited {
+                // Set by a state the active state extends.
+                theme::inherited()
             } else {
                 theme::text_muted()
             })
