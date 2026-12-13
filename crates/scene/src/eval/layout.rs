@@ -411,6 +411,24 @@ impl Evaluator<'_> {
     /// The size an item has when nothing sets it: a Text's text extent, a positioner's
     /// content, a control's usual size. `width` is the Text wrap width, if known.
     pub(super) fn implicit_size(&self, id: ItemId, width: Option<f64>) -> Vec2 {
+        // A declared `implicitWidth: 38` wins over the type's own, as in Qt.
+        let declared = |prop: &str| {
+            self.is_declared(id, prop)
+                .then(|| self.num(id, prop))
+                .flatten()
+        };
+        let (w, h) = (declared("implicitWidth"), declared("implicitHeight"));
+        if let (Some(x), Some(y)) = (w, h) {
+            return Vec2 { x, y };
+        }
+        let natural = self.natural_size(id, width);
+        Vec2 {
+            x: w.unwrap_or(natural.x),
+            y: h.unwrap_or(natural.y),
+        }
+    }
+
+    fn natural_size(&self, id: ItemId, width: Option<f64>) -> Vec2 {
         let Some(item) = self.doc.item(id) else {
             return Vec2::default();
         };
@@ -441,6 +459,10 @@ impl Evaluator<'_> {
                 }
             }
             "TextField" => Vec2 { x: 200., y: 40. },
+            "LayoutItemProxy" => match self.proxy_target(id) {
+                Some(target) => self.size(target),
+                None => Vec2::default(),
+            },
             // An image is as big as its picture, or its `sourceSize`, as in Qt.
             "Image" | "AnimatedImage" | "BorderImage" if !self.is_declared(id, "implicitWidth") => {
                 let source = self.raw(id, "source").as_text().unwrap_or_default();
@@ -521,10 +543,10 @@ impl Evaluator<'_> {
                 .type_info(id)
                 .is_some_and(crate::components::is_component) =>
             {
-                Vec2 {
+                self.instance_size(id).unwrap_or_else(|| Vec2 {
                     x: declared_or_default("width"),
                     y: declared_or_default("height"),
-                }
+                })
             }
             _ => Vec2 {
                 x: declared_or_default("implicitWidth"),
@@ -767,6 +789,9 @@ impl Evaluator<'_> {
     }
 
     fn compute_axis(&self, id: ItemId, horizontal: bool) -> (f64, f64) {
+        if let Some(axis) = self.proxied_axis(id, horizontal) {
+            return axis;
+        }
         let mut len = self.size_axis(id, horizontal);
         let Some(parent) = self
             .doc
@@ -800,6 +825,111 @@ impl Evaluator<'_> {
         (pos, len)
     }
 
+    /// The size of a component instance that passes its component's own properties,
+    /// worked out by running the component with them, as a `NumberPad` whose
+    /// `implicitWidth` depends on its `isPortraitMode`. `None` for other instances.
+    fn instance_size(&self, id: ItemId) -> Option<Vec2> {
+        if let Some(size) = self.instances.borrow().get(&id) {
+            return *size;
+        }
+        let size = self.guarded((id, "instance", ""), || None, || self.run_instance(id));
+        self.instances.borrow_mut().insert(id, size);
+        size
+    }
+
+    fn run_instance(&self, id: ItemId) -> Option<Vec2> {
+        use std::cell::Cell;
+        thread_local! {
+            static DEPTH: Cell<usize> = const { Cell::new(0) };
+        }
+        let info = self.doc.type_info(id)?;
+        let passed: Vec<&crate::PropSpec> = info
+            .props
+            .iter()
+            .filter(|spec| spec.group == "Component" && self.is_declared(id, spec.name))
+            .collect();
+        if passed.is_empty() || DEPTH.with(Cell::get) >= 4 {
+            return None;
+        }
+        let mut file = match self.doc.inline_component(info.name) {
+            Some(file) => file,
+            None => {
+                let text = self.doc.types().source(info.name)?;
+                SceneDocument::from_qml_with_types(text, self.doc.types_arc())
+                    .ok()?
+                    .document
+            }
+        };
+        file.set_globals(self.doc.globals().clone());
+        let root = file.root();
+        let mut inner = Evaluator::with_measure(&file, None, self.measure);
+        for spec in passed {
+            let Some(value) = super::to_prop_value(spec.kind, self.value(id, spec.name)) else {
+                continue;
+            };
+            inner = match crate::components::alias_target(&file, spec.name) {
+                Some((target, prop)) => inner.with_override(target, &prop, value),
+                None => inner.with_override(root, spec.name, value),
+            };
+        }
+        DEPTH.with(|d| d.set(d.get() + 1));
+        let size = inner.geometry(root).size;
+        DEPTH.with(|d| d.set(d.get() - 1));
+        Some(size)
+    }
+
+    /// The item a `LayoutItemProxy` stands in for: the one its `target` names.
+    pub(super) fn proxy_target(&self, id: ItemId) -> Option<ItemId> {
+        let item = self.doc.item(id)?;
+        if item.type_name.rsplit('.').next() != Some("LayoutItemProxy") {
+            return None;
+        }
+        let name = self.doc.file_binding(id, "target")?.source.trim().to_string();
+        self.doc.find_by_name(&name).map(|target| target.id)
+    }
+
+    /// Where a proxy's layout attached property `prop` is read: the proxy when it sets
+    /// it, else its target, as Qt does. Other items read their own.
+    fn attached_of(&self, child: ItemId, prop: &str) -> ItemId {
+        match self.proxy_target(child) {
+            Some(target) if !self.is_declared(child, prop) => target,
+            _ => child,
+        }
+    }
+
+    /// An item placed by a shown `LayoutItemProxy` takes the proxy's box, in its own
+    /// parent's coordinates.
+    fn proxied_axis(&self, id: ItemId, horizontal: bool) -> Option<(f64, f64)> {
+        let name = &self.doc.item(id)?.name;
+        if name.is_empty() {
+            return None;
+        }
+        let parent = self.doc.item(id)?.parent?;
+        let proxy = self.doc.flatten().into_iter().map(|(p, _)| p).find(|p| {
+            self.proxy_target(*p) == Some(id) && self.shown(*p)
+        })?;
+        let rect = self.scene_rect(proxy);
+        let base = self.scene_rect(parent);
+        let offset = self.content_offset(parent);
+        Some(if horizontal {
+            (rect.origin.x - base.origin.x - offset.x, rect.size.x)
+        } else {
+            (rect.origin.y - base.origin.y - offset.y, rect.size.y)
+        })
+    }
+
+    /// Whether `id` and every item above it are visible.
+    fn shown(&self, id: ItemId) -> bool {
+        let mut current = Some(id);
+        while let Some(at) = current {
+            if !self.visible(at) {
+                return false;
+            }
+            current = self.doc.item(at).and_then(|item| item.parent);
+        }
+        true
+    }
+
     /// Where a control places the child it names as its `background` or `contentItem`,
     /// as custom controls built on Qt Quick Templates do (`background: buttonBackground`):
     /// the background fills the control and the content item fills it inside its
@@ -812,16 +942,18 @@ impl Evaluator<'_> {
                 .is_some_and(|expr| expr.source.trim() == name)
         };
         let len_prop = if horizontal { "width" } else { "height" };
-        let parent_len = self.axis(parent, horizontal).1;
+        // The parent's size is read only for the child it places, since reading it for
+        // every child would make a parent sized by its children depend on itself.
         if names("background") {
             if self.is_declared(id, len_prop) {
                 return None;
             }
-            return Some((0., parent_len));
+            return Some((0., self.axis(parent, horizontal).1));
         }
         if !names("contentItem") {
             return None;
         }
+        let parent_len = self.axis(parent, horizontal).1;
         let padding = self.num(parent, "padding").unwrap_or(0.);
         let side = |prop: &str| {
             self.is_declared(parent, prop)
@@ -981,7 +1113,10 @@ impl Evaluator<'_> {
         } else {
             ("Height", self.size(child).y)
         };
-        let attached = |name: &str| self.num(child, &format!("Layout.{name}{axis}"));
+        let attached = |name: &str| {
+            let prop = format!("Layout.{name}{axis}");
+            self.num(self.attached_of(child, &prop), &prop)
+        };
         let minimum = attached("minimum").unwrap_or(0.);
         let maximum = attached("maximum").unwrap_or(f64::INFINITY).max(minimum);
         let preferred = attached("preferred").filter(|p| *p >= 0.).unwrap_or(size);
@@ -992,18 +1127,23 @@ impl Evaluator<'_> {
             preferred: preferred.min(maximum).max(minimum) + extra,
             minimum: minimum + extra,
             maximum: maximum + extra,
-            fill: self.raw(child, &format!("Layout.fill{axis}")).truthy(),
+            fill: {
+                let prop = format!("Layout.fill{axis}");
+                self.raw(self.attached_of(child, &prop), &prop).truthy()
+            },
         }
     }
 
     /// A layout child's `Layout.margins` (or side margins) before and after it on one
     /// axis.
     fn margins(&self, child: ItemId, horizontal: bool) -> (f64, f64) {
-        let all = self.num(child, "Layout.margins").unwrap_or(0.);
+        let all_from = self.attached_of(child, "Layout.margins");
+        let all = self.num(all_from, "Layout.margins").unwrap_or(0.);
         let side = |name: &str| {
             let prop = format!("Layout.{name}Margin");
-            self.is_declared(child, &prop)
-                .then(|| self.num(child, &prop))
+            let from = self.attached_of(child, &prop);
+            self.is_declared(from, &prop)
+                .then(|| self.num(from, &prop))
                 .flatten()
                 .unwrap_or(all)
         };
@@ -1028,7 +1168,9 @@ impl Evaluator<'_> {
 
     /// Where a layout puts a child of `len` in a cell of `cell` along one axis.
     fn align(&self, child: ItemId, horizontal: bool, cell: f64, len: f64) -> f64 {
-        let alignment = self.raw(child, "Layout.alignment").to_text();
+        let alignment = self
+            .raw(self.attached_of(child, "Layout.alignment"), "Layout.alignment")
+            .to_text();
         let has = |name: &str| alignment.split('|').any(|part| part == name);
         let (start, end, center) = if horizontal {
             ("AlignLeft", "AlignRight", "AlignHCenter")
@@ -1281,8 +1423,9 @@ impl Evaluator<'_> {
                     None => count,
                 });
                 let attached = |child: ItemId, name: &str| {
-                    (layout && self.is_declared(child, name))
-                        .then(|| self.num(child, name))
+                    let from = self.attached_of(child, name);
+                    (layout && self.is_declared(from, name))
+                        .then(|| self.num(from, name))
                         .flatten()
                 };
                 let requests: Vec<CellRequest> = children

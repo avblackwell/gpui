@@ -398,7 +398,11 @@ runs:
 - **Geometry** follows anchors (`fill`, `centerIn`, edges, centers, margins and offsets),
   positioners (`Row`, `Column`, `Grid`, and `Flow`, which wraps at its width) and layouts (`RowLayout`, `ColumnLayout`, `GridLayout`
   with `Layout.fillWidth`, preferred, minimum and maximum sizes, and alignment). Text and
-  positioners without a size take their content's size.
+  positioners without a size take their content's size, and a declared `implicitWidth`
+  or `implicitHeight` wins over a control's own. A `LayoutItemProxy` in a shown layout
+  places its `target` there, for responsive layouts. A component instance that passes
+  its component's properties (`isPortraitMode: true`) is sized by running the component
+  with them.
 - The active state's overrides are used, so switching states shows that state.
 
 Anchors, `Layout.*` and gradients are read from the file and drawn, but cannot be edited in the

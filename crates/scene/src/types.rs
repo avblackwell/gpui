@@ -54,6 +54,8 @@ pub struct TypeRegistry {
     /// Project components whose root draws nothing, such as a file whose root is a
     /// `QtObject`: kept as code where they are used, without a warning.
     non_visual: Vec<String>,
+    /// Each project component's file text, to size an instance by the values it passes.
+    sources: Vec<(String, std::sync::Arc<str>)>,
 }
 
 impl TypeRegistry {
@@ -63,6 +65,20 @@ impl TypeRegistry {
 
     pub fn iter(&self) -> impl Iterator<Item = &TypeInfo> {
         self.types.iter()
+    }
+
+    /// Records the file text component `name` was read from.
+    pub fn set_source(&mut self, name: &str, text: &str) {
+        self.sources.retain(|(n, _)| n != name);
+        self.sources.push((name.to_string(), text.into()));
+    }
+
+    /// The file text component `name` was read from, if it is a project file.
+    pub fn source(&self, name: &str) -> Option<&str> {
+        self.sources
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, text)| &**text)
     }
 
     /// Records that component `name` draws nothing.
@@ -835,6 +851,8 @@ fn register_more(
             "ColumnLayout",
             vec![num("Layout", "spacing", "Spacing", 5.)],
         ),
+        // Stands in a layout for its `target`, which the layout then places there.
+        ty(LAYOUTS, false, "LayoutItemProxy", vec![]),
         ty(
             LAYOUTS,
             true,

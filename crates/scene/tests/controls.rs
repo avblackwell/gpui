@@ -226,3 +226,21 @@ fn next_line_braces_style_controls_and_menu_items() {
     assert_eq!(open.size.y, 40.);
     assert!(save.origin.y >= open.origin.y + 40.);
 }
+
+/// A `LayoutItemProxy` in a layout places its `target` where the layout puts the proxy,
+/// reading the target's `Layout` properties unless the proxy sets its own, while a
+/// hidden layout's proxies place nothing.
+#[test]
+fn layout_item_proxies_place_their_targets() {
+    let text = "import QtQuick\nimport QtQuick.Layouts\n\nItem {\n    id: root\n    width: 300\n    height: 200\n    Rectangle {\n        id: display\n        Layout.fillWidth: true\n        Layout.fillHeight: true\n    }\n    Rectangle {\n        id: pad\n        width: 100\n        height: 80\n    }\n    ColumnLayout {\n        id: portrait\n        anchors.fill: parent\n        spacing: 0\n        LayoutItemProxy {\n            target: display\n        }\n        LayoutItemProxy {\n            target: pad\n            Layout.alignment: Qt.AlignHCenter\n        }\n    }\n    RowLayout {\n        id: landscape\n        anchors.fill: parent\n        visible: false\n        LayoutItemProxy {\n            target: pad\n        }\n    }\n}\n";
+    let doc = SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let eval = Evaluator::new(&doc, None);
+    let display = eval.geometry(doc.find_by_name("display").unwrap().id);
+    let pad = eval.geometry(doc.find_by_name("pad").unwrap().id);
+    assert_eq!((display.origin.x, display.origin.y), (0., 0.));
+    assert_eq!((display.size.x, display.size.y), (300., 120.));
+    assert_eq!((pad.origin.x, pad.origin.y), (100., 120.));
+    assert_eq!((pad.size.x, pad.size.y), (100., 80.));
+    assert!(scene::diagnostics::check(&doc).is_empty());
+}

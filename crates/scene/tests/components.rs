@@ -590,3 +590,49 @@ fn own_module_sibling_modules_and_non_visual_components() {
     assert_eq!(doc.to_qml(), text);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A component's declared `implicitWidth` wins over its control's own size; an instance
+/// is sized by running its component with the values it passes; and a component that
+/// uses another component of the module reads after it, so its size counts it.
+#[test]
+fn instances_are_sized_by_the_values_they_pass() {
+    let dir = std::env::temp_dir().join(format!("instance-size-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("App.qmlproject"), "import QmlProject\nProject {}\n").unwrap();
+    // `Keys` sorts before `TallKey`, so it would read first without the ordering.
+    std::fs::write(
+        dir.join("TallKey.qml"),
+        "import QtQuick\nimport QtQuick.Controls\n\nRoundButton {\n    implicitWidth: 38\n    implicitHeight: 38\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Keys.qml"),
+        "import QtQuick\nimport QtQuick.Layouts\n\nItem {\n    id: pad\n    property bool wide: false\n    implicitWidth: wide ? row.width : 38\n    implicitHeight: row.height\n    RowLayout {\n        id: row\n        spacing: 0\n        TallKey {}\n        TallKey {}\n    }\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("Main.qml");
+    let text = "import QtQuick\n\nItem {\n    width: 200\n    height: 100\n    Keys {\n        id: narrow\n    }\n    Keys {\n        id: wide\n        wide: true\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    let eval = scene::Evaluator::new(&doc, None);
+    let size = |name: &str| {
+        let s = eval.geometry(doc.find_by_name(name).unwrap().id).size;
+        (s.x, s.y)
+    };
+    assert_eq!(size("narrow"), (38., 38.));
+    assert_eq!(size("wide"), (76., 38.));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An item sized by a child (`implicitHeight: grid.height`) gets the child's height:
+/// working out the child's place does not read the item's own size.
+#[test]
+fn items_sized_by_a_child_get_its_size() {
+    let text = "import QtQuick\nimport QtQuick.Layouts\n\nItem {\n    id: pad\n    implicitWidth: grid.width\n    implicitHeight: grid.height\n    GridLayout {\n        id: grid\n        columns: 2\n        Rectangle {\n            implicitWidth: 30\n            implicitHeight: 30\n        }\n        Rectangle {\n            implicitWidth: 30\n            implicitHeight: 30\n        }\n        Rectangle {\n            implicitWidth: 30\n            implicitHeight: 30\n        }\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let size = scene::Evaluator::new(&doc, None).geometry(doc.root()).size;
+    assert_eq!((size.x, size.y), (65., 65.));
+}
