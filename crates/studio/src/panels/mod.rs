@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod components;
 pub mod connections;
 pub mod curves;
+pub mod files;
 pub mod navigator;
 pub mod properties;
 pub mod states;

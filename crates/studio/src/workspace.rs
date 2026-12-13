@@ -16,8 +16,8 @@ use gpui::{
 use scene::sample;
 
 use crate::actions::{
-    Cancel, DeleteSelection, EditAnnotation, EditFileAnnotation, IsolateSelection, JumpToCode,
-    NewFile, OpenFile, Redo, Save, SaveAs, ShowAll, TogglePreview, Undo,
+    Cancel, CloseFile, DeleteSelection, EditAnnotation, EditFileAnnotation, IsolateSelection,
+    JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs, ShowAll, TogglePreview, Undo,
 };
 use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
@@ -32,9 +32,18 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    assets::AssetsView, canvas::Canvas, components::Components, connections::ConnectionsView,
-    curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
-    states::StatesView, timeline::Timeline, transitions::TransitionsView,
+    assets::AssetsView,
+    canvas::Canvas,
+    components::Components,
+    connections::ConnectionsView,
+    curves::CurvesView,
+    files::{FileSystemView, OpenDocumentsView, ProjectsView},
+    navigator::Navigator,
+    properties::Properties,
+    small_button,
+    states::StatesView,
+    timeline::Timeline,
+    transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -100,10 +109,10 @@ impl Workspace {
                 timeline.update(cx, |timeline, cx| timeline.commit_drafts(cx));
                 connections.update(cx, |connections, cx| connections.commit_drafts(cx));
                 code.update(cx, |code, cx| code.commit_drafts(cx));
-                if !document.read(cx).is_dirty() {
+                if document.read(cx).dirty_files().is_empty() {
                     return true;
                 }
-                let confirm = files::confirm_discard(document.clone(), window, cx);
+                let confirm = files::confirm_discard_all(document.clone(), window, cx);
                 let closing = closing.clone();
                 window
                     .spawn(cx, async move |cx| {
@@ -121,6 +130,9 @@ impl Workspace {
         let assets = cx.new(|cx| AssetsView::new(document.clone(), cx));
         let components = cx.new(|cx| Components::new(document.clone(), window, cx));
         let canvas = cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx));
+        let projects = cx.new(|cx| ProjectsView::new(document.clone(), cx));
+        let file_system = cx.new(|cx| FileSystemView::new(document.clone(), cx));
+        let open_documents = cx.new(|cx| OpenDocumentsView::new(document.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -133,6 +145,9 @@ impl Workspace {
             (ViewId::Timeline, timeline.clone().into()),
             (ViewId::Curves, curves.clone().into()),
             (ViewId::Connections, connections.clone().into()),
+            (ViewId::Projects, projects.into()),
+            (ViewId::FileSystem, file_system.into()),
+            (ViewId::OpenDocuments, open_documents.into()),
         ]
         .into_iter()
         .collect();
@@ -219,6 +234,12 @@ impl Workspace {
 
     fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
         self.run_file_flow(window, cx, files::open);
+    }
+
+    fn close_file(&mut self, _: &CloseFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_file_flow(window, cx, |doc, window, cx| {
+            files::close(doc, None, window, cx)
+        });
     }
 
     fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
@@ -461,6 +482,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::close_file))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::jump_to_code))
             .on_action(cx.listener(|this, _: &EditAnnotation, window, cx| {
@@ -508,6 +530,7 @@ fn view_title(view: ViewId, document: &Entity<Document>, cx: &App) -> SharedStri
         ViewId::Transitions => Some(scene.transitions().len()),
         ViewId::Timeline => Some(scene.timelines().len()).filter(|n| *n > 0),
         ViewId::Connections => Some(scene.connections().len()).filter(|n| *n > 0),
+        ViewId::OpenDocuments => Some(document.read(cx).open_files().len()).filter(|n| *n > 1),
         _ => None,
     };
     match count {

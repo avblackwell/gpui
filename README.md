@@ -119,6 +119,13 @@ The window shows a sample scene from the shared document model:
   selection, the root or the first selected item) and spreads them evenly by edges, centers
   or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
   stay where they are, with a note in the status bar.
+- **Several open files**: New and Open add a file next to the ones already open, and
+  Ctrl+W closes the current one (asking to save it first). Each file keeps its own undo
+  history, editing state and selection while you work on another. **Open Documents** lists
+  the open files (● marks unsaved changes; × closes one), **Projects** shows the open file's
+  project as a tree (the folder holding its `.qmlproject`, or the file's own folder), and
+  **File System** browses any folder. Clicking a QML file in either opens it. Quitting asks
+  about each file with unsaved changes.
 - **Value editors** (Properties): the color swatch opens a color picker with a
   saturation and value square, hue and alpha bars, a hex field, standard swatches and the
   colors you used last. Choices such as Fill mode open a list. Image sources and
@@ -271,7 +278,7 @@ crates/studio/src/
   snap.rs          snapping lines, resizing from markers and rotation angles for the canvas
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
-  files.rs         new, open, save and save as, and the "save changes?" prompt
+  files.rs         new, open, close, save and save as, and the "save changes?" prompts
   actions.rs       editor actions and key bindings
   text_field.rs    single-line text field with its own typing undo
   render.rs        draws the evaluated scene as GPUI elements; text measuring
@@ -287,7 +294,7 @@ crates/studio/src/
   code/            the Code view: text buffer, QML highlighting, the editor element, completion,
                    UI file rules, live preview, and syncing with the design (view.rs)
   panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,
-                   connections
+                   connections, files (Projects, File System, Open Documents)
 ```
 
 ## Tests

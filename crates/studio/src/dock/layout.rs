@@ -20,10 +20,13 @@ pub enum ViewId {
     Timeline,
     Curves,
     Connections,
+    Projects,
+    FileSystem,
+    OpenDocuments,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 11] = [
+    pub const ALL: [ViewId; 14] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -35,6 +38,9 @@ impl ViewId {
         ViewId::Timeline,
         ViewId::Curves,
         ViewId::Connections,
+        ViewId::Projects,
+        ViewId::FileSystem,
+        ViewId::OpenDocuments,
     ];
 
     pub fn title(self) -> &'static str {
@@ -50,13 +56,21 @@ impl ViewId {
             ViewId::Timeline => "Timeline",
             ViewId::Curves => "Curves",
             ViewId::Connections => "Connections",
+            ViewId::Projects => "Projects",
+            ViewId::FileSystem => "File System",
+            ViewId::OpenDocuments => "Open Documents",
         }
     }
 
     /// The area a closed view returns to when opened again.
     pub fn home(self) -> Area {
         match self {
-            ViewId::Navigator | ViewId::Components | ViewId::Assets => Area::Left,
+            ViewId::Navigator
+            | ViewId::Components
+            | ViewId::Assets
+            | ViewId::Projects
+            | ViewId::FileSystem
+            | ViewId::OpenDocuments => Area::Left,
             ViewId::Canvas | ViewId::Code => Area::Center,
             ViewId::Properties => Area::Right,
             _ => Area::Bottom,
@@ -413,7 +427,10 @@ pub fn preset(name: &str) -> Option<Layout> {
     let g = Group::new;
     Some(match name {
         "Design" => layout(
-            vec![g(&[Navigator]), g(&[Components, Assets])],
+            vec![
+                g(&[Navigator, Projects, OpenDocuments]),
+                g(&[Components, Assets, FileSystem]),
+            ],
             vec![g(&[Canvas, Code])],
             vec![g(&[Properties])],
             vec![g(&[States, Transitions, Timeline, Curves, Connections])],
@@ -427,7 +444,10 @@ pub fn preset(name: &str) -> Option<Layout> {
             320.,
         ),
         "Code" => layout(
-            vec![g(&[Navigator, Components, Assets])],
+            vec![
+                g(&[Projects, OpenDocuments, FileSystem]),
+                g(&[Navigator, Components, Assets]),
+            ],
             vec![g(&[Canvas]), g(&[Code])],
             vec![g(&[Properties])],
             vec![g(&[Connections, States, Transitions, Timeline, Curves])],
@@ -471,7 +491,13 @@ mod tests {
 
     #[test]
     fn moving_closing_and_opening_views() {
-        let mut l = preset("Design").unwrap();
+        let without_files = |mut l: Layout| {
+            for view in [Projects, FileSystem, OpenDocuments] {
+                l.close(view);
+            }
+            l
+        };
+        let mut l = without_files(preset("Design").unwrap());
         // Navigator joins Components and Assets as a tab; its own group goes away.
         l.move_view(
             Navigator,
@@ -536,7 +562,7 @@ mod tests {
         assert_eq!(views(&l, Area::Right), vec![vec![Properties]]);
 
         // A view moved into a later group of the area it left keeps the right target.
-        let mut l = preset("Design").unwrap();
+        let mut l = without_files(preset("Design").unwrap());
         l.move_view(
             Navigator,
             Target::NewGroup {

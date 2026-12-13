@@ -1,4 +1,5 @@
-//! New, open, save and save as, including the "save changes?" prompt.
+//! New, open, close, save and save as, including the "save changes?" prompt. Several
+//! files can be open; new and open add one and edit it, close asks before dropping one.
 //!
 //! Each flow runs as a task on the window, because it waits on dialogs and file I/O.
 //! Files are read and parsed, and written, on the background executor; the scene is
@@ -156,13 +157,57 @@ pub fn confirm_discard(
     })
 }
 
-/// Asks for a scene file and opens it, after offering to save unsaved changes.
-pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Task<()> {
+/// Asks for each open file with unsaved changes, in turn, whether to save it. Resolves to
+/// whether it is fine to drop them all; `false` as soon as one is cancelled.
+pub fn confirm_discard_all(
+    document: Entity<Document>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<bool> {
+    window.spawn(cx, async move |cx| {
+        // "Don't Save" leaves a file dirty, so go by index past the ones answered.
+        let mut answered: Option<usize> = None;
+        loop {
+            let next = document.read_with(cx, |doc, _| {
+                doc.dirty_files()
+                    .into_iter()
+                    .find(|i| answered.is_none_or(|a| *i > a))
+            });
+            let Some(index) = next else { return true };
+            document.update(cx, |doc, cx| doc.switch_to(index, cx));
+            let Ok(confirm) = cx.update(|window, cx| confirm_discard(document.clone(), window, cx))
+            else {
+                return false;
+            };
+            if !confirm.await {
+                return false;
+            }
+            answered = Some(index);
+        }
+    })
+}
+
+/// Closes open file `index` (the current one if `None`), first offering to save it.
+pub fn close(
+    document: Entity<Document>,
+    index: Option<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()> {
+    if let Some(index) = index {
+        document.update(cx, |doc, cx| doc.switch_to(index, cx));
+    }
     let confirm = confirm_discard(document.clone(), window, cx);
     window.spawn(cx, async move |cx| {
-        if !confirm.await {
-            return;
+        if confirm.await {
+            document.update(cx, |doc, cx| doc.close_current(blank_scene(), cx));
         }
+    })
+}
+
+/// Asks for a scene file and opens it next to the files already open.
+pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Task<()> {
+    window.spawn(cx, async move |cx| {
         let Ok(prompt) = cx.update(|_, cx| {
             cx.prompt_for_paths(PathPromptOptions {
                 files: true,
@@ -194,9 +239,13 @@ pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Ta
     })
 }
 
-/// Reads and opens `path` without asking anything first. A file that cannot be read or
-/// is not a valid scene leaves the current document as it is and shows why.
+/// Reads and opens `path`, or edits it if it is already open. A file that cannot be read
+/// or is not a valid scene leaves the open files as they are and shows why.
 pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Task<()> {
+    if let Some(index) = document.read(cx).find_open(&path) {
+        document.update(cx, |doc, cx| doc.switch_to(index, cx));
+        return Task::ready(());
+    }
     let target = path.clone();
     let load = cx.background_spawn(async move {
         let text = std::fs::read_to_string(&target).map_err(|err| err.to_string())?;
@@ -204,7 +253,7 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     });
     cx.spawn(async move |cx| match load.await {
         Ok(loaded) => document.update(cx, |doc, cx| {
-            doc.replace_scene(loaded.document, Some(path), cx);
+            doc.open_scene(loaded.document, Some(path), cx);
             // Content kept as text still saves; say so, since it is not editable.
             if !loaded.warnings.is_empty() {
                 doc.report_error(loaded.warnings.join(" "), cx);
@@ -216,14 +265,10 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     })
 }
 
-/// Starts a new, untitled document, after offering to save unsaved changes.
-pub fn new_document(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Task<()> {
-    let confirm = confirm_discard(document.clone(), window, cx);
-    window.spawn(cx, async move |cx| {
-        if confirm.await {
-            document.update(cx, |doc, cx| doc.replace_scene(blank_scene(), None, cx));
-        }
-    })
+/// Starts a new, untitled file next to the files already open.
+pub fn new_document(document: Entity<Document>, _: &mut Window, cx: &mut App) -> Task<()> {
+    document.update(cx, |doc, cx| doc.open_scene(blank_scene(), None, cx));
+    Task::ready(())
 }
 
 fn report(document: &Entity<Document>, message: String, cx: &mut AsyncWindowContext) {
@@ -344,12 +389,7 @@ mod tests {
         assert!(document.read_with(cx, |doc, _| doc.path().is_none()));
     }
 
-    #[gpui::test]
-    fn open_asks_to_save_changes_and_replaces_the_document(cx: &mut TestAppContext) {
-        let dir = TempDir::new("open");
-        let (document, cx) = setup(cx);
-
-        // A file on disk with a renamed title.
+    fn write_other(dir: &TempDir) -> (PathBuf, SceneDocument) {
         let path = dir.0.join("other.qml");
         let mut other = scene::sample::screen01();
         let title = other.find_by_name("title").unwrap().id;
@@ -360,6 +400,14 @@ mod tests {
             })
             .unwrap();
         std::fs::write(&path, other.to_qml()).unwrap();
+        (path, other)
+    }
+
+    #[gpui::test]
+    fn open_adds_a_file_and_switching_keeps_each_as_it_was(cx: &mut TestAppContext) {
+        let dir = TempDir::new("open");
+        let (document, cx) = setup(cx);
+        let (path, other) = write_other(&dir);
 
         rename_title(&document, "heading", cx);
         document.update(cx, |doc, cx| {
@@ -367,38 +415,122 @@ mod tests {
             doc.set_active_state(Some(pressed), cx);
         });
 
-        // Cancel keeps everything as it was.
         let task = cx.update(|window, cx| open(document.clone(), window, cx));
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert!(!cx.did_prompt_for_paths());
-        task.now_or_never().unwrap();
-        assert!(dirty(&document, cx));
-
-        // Don't Save goes on to the file dialog and opens the file.
-        let task = cx.update(|window, cx| open(document.clone(), window, cx));
-        cx.run_until_parked();
-        cx.simulate_prompt_answer("Don't Save");
-        cx.run_until_parked();
-        assert!(cx.did_prompt_for_paths());
+        assert!(!cx.has_pending_prompt(), "opening never asks to save");
         let chosen = path.clone();
         cx.simulate_path_prompt_response(|_| Some(vec![chosen]));
         cx.run_until_parked();
         task.now_or_never().unwrap();
 
         document.read_with(cx, |doc, _| {
-            // Opening derives ids from QML ids, so compare the saved text.
             assert_eq!(doc.scene().to_qml(), other.to_qml());
-            assert!(doc.scene().find_by_name("fromDisk").is_some());
             assert_eq!(doc.path(), Some(path.as_path()));
             assert!(!doc.is_dirty());
-            assert_eq!(doc.undo_label(), None, "history starts over");
-            assert_eq!(doc.active_state(), None, "editing returns to base");
+            assert_eq!(doc.undo_label(), None, "each file has its own history");
+            assert_eq!(doc.active_state(), None);
+            let files = doc.open_files();
+            assert_eq!(files.len(), 2);
+            assert!(files[0].dirty && !files[0].current);
+            assert!(files[1].current && files[1].name == "other.qml");
         });
-        let selected = document.read_with(cx, |doc, cx| doc.selection().read(cx).items().len());
-        assert_eq!(selected, 0);
+
+        // The first file comes back with its edit, undo history and state.
+        document.update(cx, |doc, cx| doc.switch_to(0, cx));
+        document.read_with(cx, |doc, _| {
+            assert!(doc.scene().find_by_name("heading").is_some());
+            assert_eq!(doc.undo_label(), Some("Rename"));
+            assert!(doc.active_state().is_some());
+        });
+
+        // Opening a file that is already open edits it instead of loading it again.
+        cx.update(|_, cx| open_path(document.clone(), path.clone(), cx))
+            .detach();
+        cx.run_until_parked();
+        document.read_with(cx, |doc, _| {
+            assert_eq!(doc.open_files().len(), 2);
+            assert_eq!(doc.current_index(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn closing_asks_about_unsaved_changes(cx: &mut TestAppContext) {
+        let dir = TempDir::new("close");
+        let (document, cx) = setup(cx);
+        let (path, _) = write_other(&dir);
+        rename_title(&document, "heading", cx);
+        cx.update(|_, cx| open_path(document.clone(), path, cx))
+            .detach();
+        cx.run_until_parked();
+
+        // Closing the dirty first file: Cancel keeps it, Don't Save drops it.
+        let task = cx.update(|window, cx| close(document.clone(), Some(0), window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        task.now_or_never().unwrap();
+        assert_eq!(document.read_with(cx, |doc, _| doc.open_files().len()), 2);
+
+        let task = cx.update(|window, cx| close(document.clone(), Some(0), window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        task.now_or_never().unwrap();
+        document.read_with(cx, |doc, _| {
+            let files = doc.open_files();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].name, "other.qml");
+            assert!(doc.scene().find_by_name("fromDisk").is_some());
+        });
+
+        // Closing the last clean file leaves an untitled one, without asking.
+        let task = cx.update(|window, cx| close(document.clone(), None, window, cx));
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        task.now_or_never().unwrap();
+        document.read_with(cx, |doc, _| {
+            assert_eq!(doc.open_files().len(), 1);
+            assert!(doc.path().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn quitting_asks_about_each_unsaved_file(cx: &mut TestAppContext) {
+        let dir = TempDir::new("quit");
+        let (document, cx) = setup(cx);
+        let (path, _) = write_other(&dir);
+        rename_title(&document, "heading", cx);
+        cx.update(|_, cx| open_path(document.clone(), path, cx))
+            .detach();
+        cx.run_until_parked();
+        document.update(cx, |doc, cx| {
+            let id = doc.scene().find_by_name("fromDisk").unwrap().id;
+            doc.transact("Rename", None, cx, |tx| {
+                tx.apply(Op::RenameItem {
+                    id,
+                    name: "changed".into(),
+                })
+            })
+            .unwrap();
+        });
+
+        let task = cx.update(|window, cx| confirm_discard_all(document.clone(), window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "the second file is asked about too"
+        );
+        cx.simulate_prompt_answer("Don't Save");
+        cx.run_until_parked();
+        assert!(task.now_or_never().unwrap());
+
+        let task = cx.update(|window, cx| confirm_discard_all(document.clone(), window, cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(!task.now_or_never().unwrap());
     }
 
     #[gpui::test]
@@ -430,26 +562,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn new_saves_first_when_asked(cx: &mut TestAppContext) {
-        let dir = TempDir::new("new");
+    fn new_adds_an_untitled_file(cx: &mut TestAppContext) {
         let (document, cx) = setup(cx);
         rename_title(&document, "heading", cx);
-
         let task = cx.update(|window, cx| new_document(document.clone(), window, cx));
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Save");
-        cx.run_until_parked();
-        let target = dir.0.join("first.qml");
-        cx.simulate_new_path_selection(|_| Some(target));
-        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
         task.now_or_never().unwrap();
-
-        let saved = std::fs::read_to_string(dir.0.join("first.qml")).unwrap();
-        assert!(saved.contains("id: heading\n"));
         document.read_with(cx, |doc, _| {
             assert_eq!(doc.scene().item_count(), 1);
             assert!(doc.path().is_none());
             assert!(!doc.is_dirty());
+            assert_eq!(doc.open_files().len(), 2);
+            assert!(doc.open_files()[0].dirty);
         });
     }
 
