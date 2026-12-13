@@ -93,6 +93,12 @@ pub struct Workspace {
     file_busy: Rc<Cell<bool>>,
     /// The window title last set, to avoid setting it on every frame.
     window_title: String,
+    /// The project started with Run.
+    runner: crate::run::Runner,
+    /// Files shown, for Back and Forward.
+    visits: crate::run::Visits,
+    /// The open-file switcher's list is showing.
+    file_menu: bool,
 }
 
 /// What the information dialog shows.
@@ -179,6 +185,7 @@ impl Workspace {
                         cx.notify();
                     });
                     this.show_welcome = false;
+                    this.visits.visit(path);
                 }
                 last_path = path;
             }
@@ -352,6 +359,9 @@ impl Workspace {
             info: None,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
+            runner: crate::run::Runner::default(),
+            visits: crate::run::Visits::default(),
+            file_menu: false,
         }
     }
 
@@ -661,15 +671,127 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Starts the project in the QML runtime from its saved files, or stops it.
+    fn run_project(&mut self, cx: &mut Context<Self>) {
+        if self.runner.is_running() {
+            self.runner.stop();
+            cx.notify();
+            return;
+        }
+        let doc = self.document.read(cx);
+        let Some(path) = doc.path().map(std::path::Path::to_path_buf) else {
+            self.document.update(cx, |doc, cx| {
+                doc.report_error("Save the file to run it.".to_string(), cx)
+            });
+            return;
+        };
+        let dirty = doc.is_dirty();
+        let target = crate::run::target(&path);
+        let sink = self.output.read(cx).sink();
+        if dirty {
+            self.output.update(cx, |log, cx| {
+                log.push(
+                    crate::output::Source::Editor,
+                    false,
+                    "Run uses the saved files: save to include the latest changes.",
+                    cx,
+                )
+            });
+        }
+        if let Err(err) = self
+            .runner
+            .start(crate::code::preview::system_runtime(), &target, sink)
+        {
+            self.document
+                .update(cx, |doc, cx| doc.report_error(err, cx));
+        }
+        cx.notify();
+    }
+
+    /// Shows `path`: switches to it if it is open, opens it otherwise.
+    fn show_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let open = self.document.read(cx).open_files();
+        match open
+            .iter()
+            .position(|f| f.path.as_deref() == Some(path.as_path()))
+        {
+            Some(index) => self.document.update(cx, |doc, cx| doc.switch_to(index, cx)),
+            None if path.is_file() => {
+                files::open_path(self.document.clone(), path, cx).detach();
+            }
+            None => self.visits.forget(&path),
+        }
+        cx.notify();
+    }
+
+    fn step_visits(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(path) = self.visits.step(by) {
+            self.show_path(path, cx);
+        }
+    }
+
+    fn next_file(&mut self, cx: &mut Context<Self>) {
+        let open = self.document.read(cx).open_files();
+        if open.len() < 2 {
+            return;
+        }
+        let current = open.iter().position(|f| f.current).unwrap_or(0);
+        let next = (current + 1) % open.len();
+        self.document.update(cx, |doc, cx| doc.switch_to(next, cx));
+    }
+
+    /// The open-file switcher's list: every open file, the shown one marked.
+    fn file_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.document.read(cx).open_files();
+        div()
+            .occlude()
+            .absolute()
+            .top(px(24.))
+            .left_0()
+            .min_w(px(200.))
+            .flex()
+            .flex_col()
+            .py_1()
+            .bg(theme::header_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_lg()
+            .text_xs()
+            .whitespace_nowrap()
+            .children(open.into_iter().enumerate().map(|(index, file)| {
+                let label = format!("{}{}", file.name, if file.dirty { " *" } else { "" });
+                div()
+                    .id(("open-file", index))
+                    .debug_selector(move || format!("open-file-{index}"))
+                    .px_3()
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .text_color(theme::text())
+                    .when(file.current, |el| el.bg(theme::selection()))
+                    .hover(|el| el.bg(theme::selection()))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.file_menu = false;
+                        this.document.update(cx, |doc, cx| doc.switch_to(index, cx));
+                        cx.notify();
+                    }))
+            }))
+    }
+
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
         commands::delete_selection(&self.document, cx);
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.document.read(cx);
+        let file_label = format!(
+            "{}{} ▾",
+            doc.display_name(),
+            if doc.is_dirty() { " *" } else { "" }
+        );
         let can_undo = doc.undo_label().is_some();
         let can_redo = doc.redo_label().is_some();
-        let has_selection = doc.selection().read(cx).primary().is_some();
 
         let add =
             |type_name: &'static str, cx: &mut Context<Self>| {
@@ -711,6 +833,7 @@ impl Workspace {
         }
 
         let file_idle = !self.file_busy.get();
+        let running = self.runner.is_running();
         div()
             .flex()
             .flex_none()
@@ -745,20 +868,53 @@ impl Workspace {
             )
             .child(div().w(px(12.)))
             .child(
-                small_button("undo", "↶ Undo", can_undo)
+                small_button("nav-back", "◀", self.visits.back().is_some())
+                    .debug_selector(|| "nav-back".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.step_visits(-1, cx))),
+            )
+            .child(
+                small_button("nav-forward", "▶", self.visits.forward().is_some())
+                    .debug_selector(|| "nav-forward".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.step_visits(1, cx))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        small_button("file-switcher", file_label, true)
+                            .debug_selector(|| "file-switcher".into())
+                            .max_w(px(220.))
+                            .overflow_hidden()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.file_menu = !this.file_menu;
+                                cx.notify();
+                            })),
+                    )
+                    .children(
+                        self.file_menu
+                            .then(|| gpui::deferred(self.file_menu(cx)).with_priority(1)),
+                    ),
+            )
+            .child(
+                small_button("close-file", "✕", file_idle)
+                    .debug_selector(|| "close-file".into())
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_file(&CloseFile, window, cx)),
+                    ),
+            )
+            .child(div().w(px(12.)))
+            .child(
+                small_button("undo", "↶", can_undo)
                     .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
             )
             .child(
-                small_button("redo", "↷ Redo", can_redo)
+                small_button("redo", "↷", can_redo)
                     .on_click(cx.listener(|this, _, window, cx| this.redo(&Redo, window, cx))),
             )
             .child(div().w(px(12.)))
             .child(add("Rectangle", cx))
             .child(add("Text", cx))
             .child(add("Image", cx))
-            .child(small_button("delete", "Delete", has_selection).on_click(
-                cx.listener(|this, _, _, cx| commands::delete_selection(&this.document, cx)),
-            ))
             .child(div().w(px(12.)))
             .child(
                 small_button(
@@ -773,6 +929,15 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.toggle_preview(&TogglePreview, window, cx)
                 })),
+            )
+            .child(
+                small_button(
+                    "run-project",
+                    if running { "■ Stop run" } else { "▶ Run" },
+                    true,
+                )
+                .debug_selector(|| "run-project".into())
+                .on_click(cx.listener(|this, _, _, cx| this.run_project(cx))),
             )
             .child(div().flex_1())
             .child(DockHost::controls(&self.dock, cx))
@@ -1062,6 +1227,16 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::actions::RunProject, _, cx| this.run_project(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::GoBack, _, cx| this.step_visits(-1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::GoForward, _, cx| this.step_visits(1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::NextFile, _, cx| this.next_file(cx)))
+            .on_action(
                 cx.listener(|this, _: &crate::actions::GoBackFromComponent, _, cx| {
                     crate::component_commands::go_back(&this.document, cx).detach();
                 }),
@@ -1203,6 +1378,54 @@ fn view_title(view: ViewId, document: &Entity<Document>, cx: &App) -> SharedStri
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn the_file_switcher_and_back_and_forward_move_between_files(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("First.qml");
+        let second = dir.path().join("Second.qml");
+        for file in [&first, &second] {
+            std::fs::write(
+                file,
+                "import QtQuick\n\nItem {\n    width: 100\n    height: 100\n}\n",
+            )
+            .unwrap();
+        }
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(first.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |ws, _| ws.document.clone());
+        cx.update(|_, cx| files::open_path(document.clone(), second.clone(), cx))
+            .detach();
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, _| doc.path().map(std::path::Path::to_path_buf))
+        };
+        assert_eq!(shown(cx).as_deref(), Some(second.as_path()));
+        let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector}"))
+                .center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        // The switcher lists both files and shows the one picked.
+        click("file-switcher", cx);
+        assert!(cx.debug_bounds("open-file-1").is_some());
+        click("open-file-0", cx);
+        assert_eq!(shown(cx).as_deref(), Some(first.as_path()));
+        assert!(cx.debug_bounds("open-file-0").is_none(), "the list closes");
+        // Back returns to the second file, Forward to the first again.
+        click("nav-back", cx);
+        assert_eq!(shown(cx).as_deref(), Some(second.as_path()));
+        click("nav-forward", cx);
+        assert_eq!(shown(cx).as_deref(), Some(first.as_path()));
+        // Ctrl+Tab cycles to the next open file.
+        workspace.update(cx, |ws, cx| ws.next_file(cx));
+        assert_eq!(shown(cx).as_deref(), Some(second.as_path()));
+    }
 
     #[gpui::test]
     fn jump_to_code_shows_the_code_view(cx: &mut TestAppContext) {

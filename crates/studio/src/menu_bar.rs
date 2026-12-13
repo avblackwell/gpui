@@ -63,6 +63,10 @@ pub fn menus() -> Vec<MenuSpec> {
                 cmd("Save As...", Some("ctrl-shift-s"), SaveAs),
                 Separator,
                 cmd("Close File", Some("ctrl-w"), CloseFile),
+                Separator,
+                cmd("Back", Some("alt-left"), GoBack),
+                cmd("Forward", Some("alt-right"), GoForward),
+                cmd("Next Open File", Some("ctrl-tab"), NextFile),
             ],
         },
         MenuSpec {
@@ -102,6 +106,7 @@ pub fn menus() -> Vec<MenuSpec> {
                 cmd("Show All", Some("alt-b"), ShowAll),
                 Separator,
                 cmd("Live Preview", Some("alt-p"), TogglePreview),
+                cmd("Run Project", Some("ctrl-r"), RunProject),
                 Separator,
                 cmd("Hide Menu Bar", Some("ctrl-alt-m"), ToggleMenuBar),
             ],

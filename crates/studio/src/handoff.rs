@@ -170,7 +170,7 @@ fn target_name(uri: &str) -> String {
 }
 
 /// The `mainFile` of a `.qmlproject`, relative to the project folder.
-fn main_file(project_file: &Path) -> String {
+pub fn main_file(project_file: &Path) -> String {
     std::fs::read_to_string(project_file)
         .ok()
         .and_then(|text| {
