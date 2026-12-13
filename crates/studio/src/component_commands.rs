@@ -151,8 +151,7 @@ pub fn component_file(document: &Entity<Document>, cx: &App) -> Option<PathBuf> 
     if !components::is_component(info) {
         return None;
     }
-    let path = components::file_of(doc.path()?.parent()?, info.name);
-    path.exists().then_some(path)
+    components::locate(doc.path()?.parent()?, info.name)
 }
 
 /// Opens the selected instance's component file (F2), remembering the way back.

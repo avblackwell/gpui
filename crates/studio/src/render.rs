@@ -1176,7 +1176,7 @@ fn component_document(dir: &Path, name: &str) -> Option<scene::SceneDocument> {
     thread_local! {
         static CACHE: RefCell<HashMap<PathBuf, Cached>> = RefCell::new(HashMap::new());
     }
-    let path = scene::components::file_of(dir, name);
+    let path = scene::components::locate(dir, name)?;
     let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     if let Some(found) = CACHE.with(|cache| {
         cache
@@ -1188,8 +1188,7 @@ fn component_document(dir: &Path, name: &str) -> Option<scene::SceneDocument> {
         return found;
     }
     let read = std::fs::read_to_string(&path).ok().and_then(|text| {
-        let types =
-            scene::components::project_types(dir, &scene::TypeRegistry::builtin(), Some(name));
+        let types = scene::components::file_types(&path, &scene::TypeRegistry::builtin());
         scene::SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(types))
             .ok()
             .map(|loaded| loaded.document)
