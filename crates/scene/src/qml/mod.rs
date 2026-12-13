@@ -132,9 +132,9 @@ pub(crate) struct ItemLayout {
     /// The generated name of an item that had no `id` in the file. It is not written
     /// unless the item is renamed or something refers to it.
     pub implicit_name: Option<String>,
-    /// Bindings on properties the model does not know (`anchors.fill`, `Layout.fillWidth`,
-    /// `property bool busy: false`), as read. The canvas evaluates them; editing them is
-    /// not supported yet, so they never change after loading.
+    /// Bindings on properties the model does not know (`anchors.fill`, `Layout.fillWidth`),
+    /// as read and as changed by [`Op::SetFileBinding`](crate::Op::SetFileBinding). The
+    /// canvas evaluates them.
     pub extras: BTreeMap<PropName, Expr>,
     /// The `gradient` of a Rectangle.
     pub gradient: Option<Gradient>,
@@ -176,11 +176,19 @@ pub(crate) enum Entry {
     },
     /// The place of a `Connections` object.
     Connection(ConnectionId),
+    /// A binding kept as text, with its expression and its whole text as read. While the
+    /// expression is unchanged the text is written back as it was.
+    Extra {
+        name: PropName,
+        read: String,
+        text: String,
+        column: usize,
+    },
 }
 
 impl SceneDocument {
-    /// The binding of a property the model does not know, as read from the file, such as
-    /// `anchors.fill` or a custom `property`. Read-only: edits never change it.
+    /// The binding of a property the model does not know, such as `anchors.fill` or a
+    /// custom `property`. Change it with [`Op::SetFileBinding`](crate::Op::SetFileBinding).
     pub fn file_binding(&self, id: ItemId, name: &str) -> Option<&Expr> {
         if let Some(property) = self.custom_property(id, name) {
             return property.value.as_ref();

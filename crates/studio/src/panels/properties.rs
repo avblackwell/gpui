@@ -1,16 +1,19 @@
-//! Property editor: the properties of the primary selected item, generated from its type
-//! description. Edits go to the current editing context (base or the active state).
+//! Property editor: the properties of the selected item, generated from its type
+//! description, with its anchors and margins. With several items selected it edits the
+//! properties they share and aligns and distributes them. Edits go to the current editing
+//! context (base or the active state).
 
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Subscription, Window,
+    anchored, deferred, div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, IntoElement,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Window,
 };
-use scene::{ItemId, Op, PropKind, PropSpec, PropValue};
+use scene::{ItemId, Op, PropKind, PropSpec, PropValue, SceneDocument};
 
-use super::track_drag;
+use super::{small_button, track_drag};
 use crate::document::{DocEvent, Document};
+use crate::layout_commands::{self as layout, Align, AlignTo, Anchor, Anchors, Distribute, Side};
 use crate::selection::Selection;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
@@ -24,12 +27,35 @@ struct Scrub {
     step: f64,
 }
 
-/// Text fields for the item currently shown.
+/// Text fields for the items currently shown: one item, or several edited together.
 struct Fields {
-    id: ItemId,
+    ids: Vec<ItemId>,
     name: Entity<TextField>,
     props: HashMap<&'static str, (Entity<TextField>, PropSpec)>,
+    /// Anchor margins and offsets by property name, such as `anchors.leftMargin`.
+    margins: HashMap<String, Entity<TextField>>,
+    /// The gap for Distribute Spacing; empty spreads the items evenly.
+    spacing: Entity<TextField>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Fields {
+    fn id(&self) -> ItemId {
+        self.ids[0]
+    }
+
+    fn single(&self) -> bool {
+        self.ids.len() == 1
+    }
+}
+
+/// What a popup menu picks.
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    /// The target of one side's anchor.
+    SideTarget(Side),
+    /// The target that Fill and Center use and new anchors start with.
+    DefaultTarget,
 }
 
 pub struct Properties {
@@ -37,12 +63,52 @@ pub struct Properties {
     selection: Entity<Selection>,
     fields: Option<Fields>,
     scrub: Option<Scrub>,
+    menu: Option<(Point<Pixels>, Menu)>,
+    /// What Fill, Center and new anchors attach to: `parent` or a sibling's id.
+    default_target: String,
+    align_to: AlignTo,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The properties every type in `ids` has with the same kind, in the first type's order.
+fn common_specs(doc: &SceneDocument, ids: &[ItemId]) -> Vec<PropSpec> {
+    let infos: Vec<_> = ids.iter().filter_map(|id| doc.type_info(*id)).collect();
+    let Some((first, rest)) = infos.split_first() else {
+        return Vec::new();
+    };
+    first
+        .props
+        .iter()
+        .filter(|spec| {
+            rest.iter().all(|info| {
+                info.prop(spec.name)
+                    .is_some_and(|other| other.kind == spec.kind)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Kinds edited by typing. Bools and enums are clicked; item references are read-only.
 fn edited_as_text(kind: PropKind) -> bool {
     !matches!(kind, PropKind::Bool | PropKind::Enum(_) | PropKind::ItemRef)
+}
+
+/// The margin and offset properties shown in the Anchors section.
+fn margin_names() -> Vec<String> {
+    Side::ALL
+        .into_iter()
+        .map(Side::margin_name)
+        .chain(["anchors.margins".to_string()])
+        .collect()
+}
+
+fn parse_margin(text: &str) -> Result<Option<f64>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse().map(Some).map_err(|_| ())
 }
 
 impl Properties {
@@ -51,68 +117,98 @@ impl Properties {
         selection: Entity<Selection>,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Drop stale drafts: when the shown item changes underneath (undo, a canvas drag,
+        // Drop stale drafts: when a shown item changes underneath (undo, a canvas drag,
         // a state switch), fields without a pending edit show the new values.
         let subscription = cx.subscribe(&document, |this, _, event: &DocEvent, cx| {
             let DocEvent::Changed { touched, .. } = event;
             if this
                 .fields
                 .as_ref()
-                .is_some_and(|fields| touched.contains(&fields.id))
+                .is_some_and(|fields| fields.ids.iter().any(|id| touched.contains(id)))
             {
                 this.sync_fields(cx);
             }
+            cx.notify();
         });
         // Clicking another item commits pending drafts before the fields are rebuilt.
-        let observe = cx.observe(&selection, |this, selection, cx| {
-            let primary = selection.read(cx).primary();
+        let observe = cx.observe(&selection, |this, _, cx| {
+            let shown = this.shown(cx);
             if this
                 .fields
                 .as_ref()
-                .is_some_and(|fields| Some(fields.id) != primary)
+                .is_some_and(|fields| fields.ids != shown)
             {
                 this.commit_drafts(cx);
             }
+            this.menu = None;
         });
         Self {
             document,
             selection,
             fields: None,
             scrub: None,
+            menu: None,
+            default_target: "parent".into(),
+            align_to: AlignTo::Selection,
             _subscriptions: vec![subscription, observe],
         }
     }
 
-    fn display(&self, id: ItemId, prop: &str, cx: &gpui::App) -> String {
+    /// The selected items that exist, primary first.
+    fn shown(&self, cx: &gpui::App) -> Vec<ItemId> {
+        let scene = self.document.read(cx).scene();
+        self.selection
+            .read(cx)
+            .items()
+            .iter()
+            .copied()
+            .filter(|id| scene.contains(*id))
+            .collect()
+    }
+
+    /// The value shown for `prop`: the items' shared value, or empty when they differ.
+    fn display_all(&self, ids: &[ItemId], prop: &str, cx: &gpui::App) -> String {
+        let doc = self.document.read(cx);
+        let mut values = ids.iter().map(|id| doc.resolve(*id, prop));
+        let first = values.next().flatten();
+        if values.all(|value| value == first) {
+            first.map(|value| value.display()).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+
+    fn margin_text(&self, id: ItemId, name: &str, cx: &gpui::App) -> String {
         self.document
             .read(cx)
-            .resolve(id, prop)
-            .map(|value| value.display())
+            .scene()
+            .file_binding(id, name)
+            .map(|expr| expr.source.clone())
             .unwrap_or_default()
     }
 
     fn sync_fields(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = &self.fields else { return };
+        let ids = fields.ids.clone();
         let doc = self.document.read(cx);
         let name = doc
             .scene()
-            .item(fields.id)
+            .item(ids[0])
             .map(|item| item.name.clone())
             .unwrap_or_default();
-        let values: Vec<_> = fields
+        let mut values: Vec<_> = fields
             .props
             .iter()
-            .map(|(prop, (field, _))| {
-                (
-                    field.clone(),
-                    doc.resolve(fields.id, prop)
-                        .map(|v| v.display())
-                        .unwrap_or_default(),
-                )
-            })
+            .map(|(prop, (field, _))| (field.clone(), self.display_all(&ids, prop, cx)))
             .collect();
-        let name_field = fields.name.clone();
-        for (field, value) in values.into_iter().chain([(name_field, name)]) {
+        values.extend(
+            fields
+                .margins
+                .iter()
+                .map(|(name, field)| (field.clone(), self.margin_text(ids[0], name, cx))),
+        );
+        values.push((fields.name.clone(), name));
+        for (field, value) in values {
             field.update(cx, |field, cx| {
                 if !field.is_dirty() {
                     field.set_text(value, cx);
@@ -121,13 +217,15 @@ impl Properties {
         }
     }
 
-    /// Creates the text fields for `id`'s properties.
-    fn build_fields(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Creates the text fields for the shown items' properties.
+    fn build_fields(&mut self, ids: Vec<ItemId>, window: &mut Window, cx: &mut Context<Self>) {
         let doc = self.document.read(cx);
-        let Some(info) = doc.scene().type_info(id).cloned() else {
+        let specs = common_specs(doc.scene(), &ids);
+        if doc.scene().type_info(ids[0]).is_none() {
             self.fields = None;
             return;
-        };
+        }
+        let id = ids[0];
         let name = doc
             .scene()
             .item(id)
@@ -145,49 +243,100 @@ impl Properties {
         ));
 
         let mut props = HashMap::new();
-        for spec in info.props.iter().filter(|spec| edited_as_text(spec.kind)) {
-            let value = self.display(id, spec.name, cx);
-            let field = cx.new(|cx| TextField::new(value, window, cx));
+        for spec in specs.iter().filter(|spec| edited_as_text(spec.kind)) {
+            let value = self.display_all(&ids, spec.name, cx);
+            let field = cx.new(|cx| {
+                let mut field = TextField::new(value, window, cx);
+                if ids.len() > 1 {
+                    field.set_placeholder("Mixed");
+                }
+                field
+            });
             let commit_spec = spec.clone();
+            let commit_ids = ids.clone();
             subscriptions.push(cx.subscribe(
                 &field,
                 move |this, field, event: &TextFieldEvent, cx| {
                     let TextFieldEvent::Commit(text) = event;
-                    this.commit_prop(id, &commit_spec, &field, text, cx);
+                    this.commit_prop(&commit_ids, &commit_spec, &field, text, cx);
                 },
             ));
             props.insert(spec.name, (field, spec.clone()));
         }
+
+        let mut margins = HashMap::new();
+        if ids.len() == 1 {
+            for name in margin_names() {
+                let value = self.margin_text(id, &name, cx);
+                let field = cx.new(|cx| {
+                    let mut field = TextField::new(value, window, cx);
+                    field.set_placeholder("0");
+                    field
+                });
+                let commit_name = name.clone();
+                subscriptions.push(cx.subscribe(
+                    &field,
+                    move |this, field, event: &TextFieldEvent, cx| {
+                        let TextFieldEvent::Commit(text) = event;
+                        this.commit_margin(id, &commit_name, &field, text, cx);
+                    },
+                ));
+                margins.insert(name, field);
+            }
+        }
+        let spacing = cx.new(|cx| {
+            let mut field = TextField::new("", window, cx);
+            field.set_placeholder("even");
+            field
+        });
+
         self.fields = Some(Fields {
-            id,
+            ids,
             name: name_field,
             props,
+            margins,
+            spacing,
             _subscriptions: subscriptions,
         });
     }
 
     /// Commits every field with a pending edit. Called before the fields are rebuilt for
-    /// another item, so clicking elsewhere never loses a half-typed value.
-    /// Commits text typed into fields but not yet entered, such as before saving.
+    /// another selection, so clicking elsewhere never loses a half-typed value, and before
+    /// saving.
     pub fn commit_drafts(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = &self.fields else { return };
-        let id = fields.id;
+        let ids = fields.ids.clone();
         // After opening another file the fields may show an item that no longer exists.
-        if !self.document.read(cx).scene().contains(id) {
+        if !ids
+            .iter()
+            .all(|id| self.document.read(cx).scene().contains(*id))
+        {
             return;
         }
         let name = fields.name.clone();
         let props: Vec<_> = fields.props.values().cloned().collect();
+        let margins: Vec<_> = fields
+            .margins
+            .iter()
+            .map(|(n, f)| (n.clone(), f.clone()))
+            .collect();
         let draft = |field: &Entity<TextField>, cx: &Context<Self>| {
             let field = field.read(cx);
             field.is_dirty().then(|| field.text().to_string())
         };
-        if let Some(text) = draft(&name, cx) {
-            self.commit_name(id, &name, &text, cx);
+        if ids.len() == 1 {
+            if let Some(text) = draft(&name, cx) {
+                self.commit_name(ids[0], &name, &text, cx);
+            }
         }
         for (field, spec) in props {
             if let Some(text) = draft(&field, cx) {
-                self.commit_prop(id, &spec, &field, &text, cx);
+                self.commit_prop(&ids, &spec, &field, &text, cx);
+            }
+        }
+        for (margin, field) in margins {
+            if let Some(text) = draft(&field, cx) {
+                self.commit_margin(ids[0], &margin, &field, &text, cx);
             }
         }
     }
@@ -220,25 +369,80 @@ impl Properties {
 
     fn commit_prop(
         &mut self,
-        id: ItemId,
+        ids: &[ItemId],
         spec: &PropSpec,
         field: &Entity<TextField>,
         text: &str,
         cx: &mut Context<Self>,
     ) {
         let (prop, label) = (spec.name, spec.label);
+        // An empty field for several items that differ leaves them as they are.
+        if ids.len() > 1 && text.trim().is_empty() {
+            return;
+        }
         let parsed = spec.kind.parse(text);
         self.document.update(cx, |doc, cx| match parsed {
+            Some(value) if ids.len() == 1 => {
+                let _ = doc.set_prop(ids[0], prop, Some(value), cx);
+            }
             Some(value) => {
-                let _ = doc.set_prop(id, prop, Some(value), cx);
+                let edits = ids
+                    .iter()
+                    .map(|id| (*id, prop.to_string(), Some(value.clone())))
+                    .collect();
+                let _ = doc.set_props(format!("Set {label} of {} items", ids.len()), edits, cx);
             }
             None => doc.report_error(
                 format!("\"{}\" is not a valid value for {label}", text.trim()),
                 cx,
             ),
         });
-        let value = self.display(id, prop, cx);
+        let value = self.display_all(ids, prop, cx);
         field.update(cx, |field, cx| field.set_text(value, cx));
+    }
+
+    /// Sets or clears a margin or offset. Anything but a number is kept as a binding.
+    fn commit_margin(
+        &mut self,
+        id: ItemId,
+        name: &str,
+        field: &Entity<TextField>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let label = format!("Set {}", name.trim_start_matches("anchors."));
+        let ops = match parse_margin(text) {
+            Ok(value) => layout::margin_ops(id, name, value),
+            Err(()) => vec![Op::SetFileBinding {
+                id,
+                name: name.to_string(),
+                value: Some(text.trim().to_string()),
+            }],
+        };
+        layout::apply(&self.document, label, |_| ops, cx);
+        let value = self.margin_text(id, name, cx);
+        field.update(cx, |field, cx| field.set_text(value, cx));
+    }
+
+    /// Applies a multi-item edit of a clicked property (a bool or an enum).
+    fn set_all(
+        &mut self,
+        ids: &[ItemId],
+        prop: &'static str,
+        value: PropValue,
+        cx: &mut Context<Self>,
+    ) {
+        let edits = ids
+            .iter()
+            .map(|id| (*id, prop.to_string(), Some(value.clone())))
+            .collect();
+        let _ = self.document.update(cx, |doc, cx| {
+            if ids.len() == 1 {
+                doc.set_prop(ids[0], prop, Some(value), cx)
+            } else {
+                doc.set_props(format!("Set {prop} of {} items", ids.len()), edits, cx)
+            }
+        });
     }
 
     fn begin_scrub(
@@ -301,24 +505,29 @@ impl Properties {
 
     fn property_row(
         &self,
-        id: ItemId,
+        ids: &[ItemId],
         spec: &PropSpec,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let id = ids[0];
+        let single = ids.len() == 1;
         let doc = self.document.read(cx);
-        let is_set = doc.is_set(id, spec.name);
+        let is_set = ids.iter().any(|id| doc.is_set(*id, spec.name));
         let inherited = doc.inherited_from(id, spec.name).is_some();
-        let animated = doc.is_animated(id, spec.name);
-        let keyed_here = doc
-            .timeline()
-            .and_then(|t| doc.scene().timeline(t))
-            .and_then(|t| t.group(id, spec.name))
-            .is_some_and(|g| g.at(doc.frame()).is_some());
-        let value = doc.resolve(id, spec.name);
+        let animated = single && doc.is_animated(id, spec.name);
+        let keyed_here = single
+            && doc
+                .timeline()
+                .and_then(|t| doc.scene().timeline(t))
+                .and_then(|t| t.group(id, spec.name))
+                .is_some_and(|g| g.at(doc.frame()).is_some());
+        let values: Vec<_> = ids.iter().map(|id| doc.resolve(*id, spec.name)).collect();
+        let mixed = values.iter().any(|v| *v != values[0]);
+        let value = values[0].clone();
         let prop = spec.name;
 
         let label = div()
-            .id(gpui::SharedString::from(format!("prop-label-{prop}")))
+            .id(SharedString::from(format!("prop-label-{prop}")))
             .w(px(90.))
             .flex_none()
             .text_color(if animated {
@@ -333,7 +542,7 @@ impl Properties {
                 theme::text_muted()
             })
             .child(spec.label)
-            .when(spec.kind == PropKind::Number, |label| {
+            .when(single && spec.kind == PropKind::Number, |label| {
                 let spec = spec.clone();
                 label.cursor(CursorStyle::ResizeLeftRight).on_mouse_down(
                     MouseButton::Left,
@@ -345,14 +554,18 @@ impl Properties {
 
         let editor = match (spec.kind, &value) {
             (PropKind::Bool, value) => {
-                let on = value.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
-                clickable_value(prop, if on { "☑  true" } else { "☐  false" }).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let _ = this.document.update(cx, |doc, cx| {
-                            doc.set_prop(id, prop, Some(PropValue::Bool(!on)), cx)
-                        });
-                    }),
-                )
+                let on = !mixed && value.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
+                let text = if mixed {
+                    "▣  mixed"
+                } else if on {
+                    "☑  true"
+                } else {
+                    "☐  false"
+                };
+                let ids = ids.to_vec();
+                clickable_value(prop, text).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_all(&ids, prop, PropValue::Bool(!on), cx);
+                }))
             }
             (PropKind::Enum(names), value) => {
                 let current = value
@@ -364,11 +577,11 @@ impl Properties {
                     .iter()
                     .position(|name| *name == current)
                     .map_or(names[0], |ix| names[(ix + 1) % names.len()]);
-                clickable_value(prop, format!("{current}  ▸")).on_click(cx.listener(
+                let shown = if mixed { "mixed".to_string() } else { current };
+                let ids = ids.to_vec();
+                clickable_value(prop, format!("{shown}  ▸")).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        let _ = this.document.update(cx, |doc, cx| {
-                            doc.set_prop(id, prop, Some(PropValue::Enum(next.into())), cx)
-                        });
+                        this.set_all(&ids, prop, PropValue::Enum(next.into()), cx);
                     },
                 ))
             }
@@ -378,22 +591,26 @@ impl Properties {
                     .as_ref()
                     .and_then(|fields| fields.props.get(prop))
                     .map(|(field, _)| field.clone());
-                let swatch = value.as_ref().and_then(|v| v.as_color()).map(|c| {
-                    div()
-                        .size(px(14.))
-                        .flex_none()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme::border())
-                        .bg(gpui::Hsla::from(gpui::Rgba {
-                            r: c.r,
-                            g: c.g,
-                            b: c.b,
-                            a: c.a,
-                        }))
-                });
+                let swatch = value
+                    .as_ref()
+                    .filter(|_| !mixed)
+                    .and_then(|v| v.as_color())
+                    .map(|c| {
+                        div()
+                            .size(px(14.))
+                            .flex_none()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(gpui::Hsla::from(gpui::Rgba {
+                                r: c.r,
+                                g: c.g,
+                                b: c.b,
+                                a: c.a,
+                            }))
+                    });
                 div()
-                    .id(gpui::SharedString::from(format!("prop-value-{prop}")))
+                    .id(SharedString::from(format!("prop-value-{prop}")))
                     .flex()
                     .flex_1()
                     .items_center()
@@ -404,8 +621,9 @@ impl Properties {
             }
         };
 
+        let reset_ids = ids.to_vec();
         let reset = div()
-            .id(gpui::SharedString::from(format!("prop-reset-{prop}")))
+            .id(SharedString::from(format!("prop-reset-{prop}")))
             .w(px(14.))
             .flex_none()
             .text_color(theme::text_muted())
@@ -415,30 +633,40 @@ impl Properties {
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme::text()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this
-                            .document
-                            .update(cx, |doc, cx| doc.set_prop(id, prop, None, cx));
+                        let ids = reset_ids.clone();
+                        let _ = this.document.update(cx, |doc, cx| {
+                            if ids.len() == 1 {
+                                doc.set_prop(ids[0], prop, None, cx)
+                            } else {
+                                let edits =
+                                    ids.iter().map(|id| (*id, prop.to_string(), None)).collect();
+                                doc.set_props(format!("Reset {prop}"), edits, cx)
+                            }
+                        });
                     }))
             });
 
         // Insert Keyframe: a keyframe at the playhead with the value shown now.
         let keyframe = div()
-            .id(gpui::SharedString::from(format!("prop-keyframe-{prop}")))
+            .id(SharedString::from(format!("prop-keyframe-{prop}")))
             .w(px(12.))
             .flex_none()
-            .cursor_pointer()
-            .text_color(if keyed_here {
-                theme::animated()
-            } else if animated {
-                theme::text()
-            } else {
-                theme::text_muted()
-            })
-            .hover(|style| style.text_color(theme::animated()))
-            .child(if keyed_here { "◆" } else { "◇" })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                crate::timeline_commands::insert_keyframe(&this.document, id, prop, cx);
-            }));
+            .when(single, |keyframe| {
+                keyframe
+                    .cursor_pointer()
+                    .text_color(if keyed_here {
+                        theme::animated()
+                    } else if animated {
+                        theme::text()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .hover(|style| style.text_color(theme::animated()))
+                    .child(if keyed_here { "◆" } else { "◇" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        crate::timeline_commands::insert_keyframe(&this.document, id, prop, cx);
+                    }))
+            });
 
         div()
             .flex()
@@ -452,14 +680,536 @@ impl Properties {
             .child(keyframe)
             .child(reset)
     }
+
+    /// The Anchors section of a single item: a row per side with its target, line and
+    /// margin, Fill and Center, the shared margin and Reset.
+    fn anchors_section(&self, id: ItemId, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        if let Some(reason) = layout::anchoring_blocked(scene, id) {
+            return section("Anchors", vec![note(reason).into_any_element()]).into_any_element();
+        }
+        let anchors = Anchors::read(scene, id);
+        let in_state = doc.active_state().is_some();
+        let target = self.default_target.clone();
+        let Some(fields) = &self.fields else {
+            return div().into_any_element();
+        };
+        let margin_field = |name: &str| fields.margins.get(name).cloned();
+
+        let mut rows = Vec::new();
+        let fill_on = anchors.fill.is_some();
+        let center_on = anchors.center_in.is_some();
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+                .child(
+                    toggle("anchor-fill", "Fill", fill_on).on_click(cx.listener({
+                        let target = target.clone();
+                        move |this, _, _, cx| {
+                            let target = target.clone();
+                            if fill_on {
+                                layout::apply(
+                                    &this.document,
+                                    "Reset anchors",
+                                    |d| layout::reset_ops(d, id),
+                                    cx,
+                                );
+                            } else {
+                                layout::apply(
+                                    &this.document,
+                                    format!("Fill {target}"),
+                                    |d| layout::fill_ops(d, id, &target),
+                                    cx,
+                                );
+                            }
+                        }
+                    })),
+                )
+                .child(
+                    toggle("anchor-center", "Center", center_on).on_click(cx.listener({
+                        let target = target.clone();
+                        move |this, _, _, cx| {
+                            let target = target.clone();
+                            if center_on {
+                                layout::apply(
+                                    &this.document,
+                                    "Reset anchors",
+                                    |d| layout::reset_ops(d, id),
+                                    cx,
+                                );
+                            } else {
+                                layout::apply(
+                                    &this.document,
+                                    format!("Center in {target}"),
+                                    |d| layout::center_ops(d, id, &target),
+                                    cx,
+                                );
+                            }
+                        }
+                    })),
+                )
+                .child(div().text_color(theme::text_muted()).child("in"))
+                .child(
+                    picker("anchor-default-target", fill_or(&anchors, &target)).on_click(
+                        cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu = Some((event.position(), Menu::DefaultTarget));
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(div().flex_1())
+                .child(
+                    small_button("anchor-reset", "Reset", !anchors.is_empty()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            layout::apply(
+                                &this.document,
+                                "Reset anchors",
+                                |d| layout::reset_ops(d, id),
+                                cx,
+                            );
+                        }),
+                    ),
+                )
+                .into_any_element(),
+        );
+
+        for side in Side::ALL {
+            let anchor = anchors.side(side).cloned();
+            let on = anchor.is_some();
+            let shown = anchor
+                .clone()
+                .unwrap_or_else(|| Anchor::new(target.clone(), side.default_line(&target)));
+            let next_line = {
+                let lines = side.lines();
+                let ix = lines.iter().position(|l| *l == shown.line).unwrap_or(0);
+                lines[(ix + 1) % lines.len()]
+            };
+            let name = side.name();
+            let margin_name = side.margin_name();
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(theme::ROW_HEIGHT)
+                    .text_xs()
+                    .child(
+                        toggle(
+                            SharedString::from(format!("anchor-{name}")),
+                            side.label(),
+                            on,
+                        )
+                        .w(px(66.))
+                        .on_click(cx.listener({
+                            let shown = shown.clone();
+                            move |this, _, _, cx| {
+                                let anchor = (!on).then(|| shown.clone());
+                                let label = if on {
+                                    format!("Remove {} anchor", side.label())
+                                } else {
+                                    format!("Anchor {} to {}", side.label(), shown.target)
+                                };
+                                layout::apply(
+                                    &this.document,
+                                    label,
+                                    |d| layout::anchor_ops(d, id, side, anchor),
+                                    cx,
+                                );
+                            }
+                        })),
+                    )
+                    .child(
+                        picker(
+                            SharedString::from(format!("anchor-target-{name}")),
+                            shown.target.clone(),
+                        )
+                        .when(!on, |p| p.text_color(theme::text_muted()))
+                        .on_click(cx.listener(
+                            move |this, event: &gpui::ClickEvent, _, cx| {
+                                this.menu = Some((event.position(), Menu::SideTarget(side)));
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        picker(
+                            SharedString::from(format!("anchor-line-{name}")),
+                            format!(".{}", shown.line.label().to_lowercase()),
+                        )
+                        .when(!on, |p| p.text_color(theme::text_muted()))
+                        .on_click(cx.listener({
+                            let target = shown.target.clone();
+                            move |this, _, _, cx| {
+                                let anchor = Anchor::new(target.clone(), next_line);
+                                layout::apply(
+                                    &this.document,
+                                    format!("Anchor {} to {}", side.label(), target),
+                                    |d| layout::anchor_ops(d, id, side, Some(anchor)),
+                                    cx,
+                                );
+                            }
+                        })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(18.))
+                            .children(margin_field(&margin_name)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+                .child(
+                    div()
+                        .w(px(90.))
+                        .text_color(theme::text_muted())
+                        .child("Margins"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(18.))
+                        .children(margin_field("anchors.margins")),
+                )
+                .into_any_element(),
+        );
+        if in_state {
+            rows.push(note("Anchors apply to every state.").into_any_element());
+        }
+        section("Anchors", rows).into_any_element()
+    }
+
+    /// Align and Distribute for several items.
+    fn arrange_section(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let align_to = self.align_to;
+        let mut align_h: Vec<_> = Align::ALL
+            .into_iter()
+            .map(|how| {
+                small_button(
+                    SharedString::from(format!("align-{how:?}")),
+                    how.short(),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let to = match this.align_to {
+                        AlignTo::KeyObject(_) => match this.shown(cx).first() {
+                            Some(key) => AlignTo::KeyObject(*key),
+                            None => return,
+                        },
+                        to => to,
+                    };
+                    layout::arrange_selection(
+                        &this.document,
+                        how.label(),
+                        |d, s, ids| layout::align_ops(d, s, ids, how, to),
+                        cx,
+                    );
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let align_v = align_h.split_off(3);
+        let mut distribute_h: Vec<_> = Align::ALL
+            .into_iter()
+            .map(|how| {
+                small_button(
+                    SharedString::from(format!("distribute-{how:?}")),
+                    how.short(),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    layout::arrange_selection(
+                        &this.document,
+                        "Distribute",
+                        |d, s, ids| layout::distribute_ops(d, s, ids, Distribute::Lines(how)),
+                        cx,
+                    );
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let distribute_v = distribute_h.split_off(3);
+        let spacing_button = |horizontal: bool, cx: &mut Context<Self>| {
+            small_button(
+                if horizontal {
+                    "distribute-spacing-h"
+                } else {
+                    "distribute-spacing-v"
+                },
+                if horizontal { "⇹ H" } else { "⇳ V" },
+                true,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let Some(fields) = &this.fields else { return };
+                let text = fields.spacing.read(cx).text().to_string();
+                let spacing = match parse_margin(&text) {
+                    Ok(spacing) => spacing,
+                    Err(()) => {
+                        this.document.update(cx, |doc, cx| {
+                            doc.report_error(format!("\"{}\" is not a spacing", text.trim()), cx)
+                        });
+                        return;
+                    }
+                };
+                layout::arrange_selection(
+                    &this.document,
+                    "Distribute spacing",
+                    |d, s, ids| {
+                        layout::distribute_ops(
+                            d,
+                            s,
+                            ids,
+                            Distribute::Spacing {
+                                horizontal,
+                                spacing,
+                            },
+                        )
+                    },
+                    cx,
+                );
+            }))
+        };
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+        };
+        let caption = |text: &'static str| {
+            div()
+                .w(px(76.))
+                .flex_none()
+                .text_color(theme::text_muted())
+                .child(text)
+        };
+        let spacing = self.fields.as_ref().map(|f| f.spacing.clone());
+        let to_buttons = [
+            AlignTo::Selection,
+            AlignTo::Root,
+            AlignTo::KeyObject(ItemId::default()),
+        ]
+        .into_iter()
+        .map(|to| {
+            let on = std::mem::discriminant(&to) == std::mem::discriminant(&align_to);
+            toggle(
+                SharedString::from(format!("align-to-{}", to.label())),
+                to.label(),
+                on,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.align_to = to;
+                cx.notify();
+            }))
+        });
+        let rows = vec![
+            row()
+                .child(caption("Align H"))
+                .children(align_h)
+                .into_any_element(),
+            row()
+                .child(caption("Align V"))
+                .children(align_v)
+                .into_any_element(),
+            row()
+                .child(caption("Align to"))
+                .children(to_buttons)
+                .into_any_element(),
+            row()
+                .child(caption("Distribute H"))
+                .children(distribute_h)
+                .into_any_element(),
+            row()
+                .child(caption("Distribute V"))
+                .children(distribute_v)
+                .into_any_element(),
+            row()
+                .child(caption("Spacing"))
+                .child(spacing_button(true, cx))
+                .child(spacing_button(false, cx))
+                .child(div().w(px(60.)).h(px(18.)).children(spacing))
+                .into_any_element(),
+        ];
+        section("Align and distribute", rows).into_any_element()
+    }
+
+    fn menu(&self, at: Menu, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(id) = self.fields.as_ref().map(Fields::id) else {
+            return div().id("properties-menu");
+        };
+        let scene = self.document.read(cx).scene();
+        let targets = layout::targets(scene, id);
+        let anchors = Anchors::read(scene, id);
+        let mut menu = div()
+            .id("properties-menu")
+            .min_w(px(140.))
+            .py_1()
+            .bg(theme::panel_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_md()
+            .text_xs()
+            .text_color(theme::text())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
+        for (ix, target) in targets.into_iter().enumerate() {
+            let current = match at {
+                Menu::SideTarget(side) => anchors.side(side).map(|a| a.target.clone()),
+                Menu::DefaultTarget => Some(self.default_target.clone()),
+            };
+            let checked = current.as_deref() == Some(target.as_str());
+            // A new target starts at its default line; the same kind of target keeps the
+            // line chosen before.
+            let anchor_line = match at {
+                Menu::SideTarget(side) => anchors
+                    .side(side)
+                    .filter(|a| (a.target == "parent") == (target == "parent"))
+                    .map_or(side.default_line(&target), |a| a.line),
+                Menu::DefaultTarget => Side::Left,
+            };
+            menu = menu.child(
+                div()
+                    .id(("anchor-target-item", ix))
+                    .px_2()
+                    .py(px(3.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::selection()))
+                    .child(format!("{}{target}", if checked { "✓ " } else { "   " }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        match at {
+                            Menu::DefaultTarget => this.default_target = target.clone(),
+                            Menu::SideTarget(side) => {
+                                let anchor = Anchor::new(target.clone(), anchor_line);
+                                layout::apply(
+                                    &this.document,
+                                    format!("Anchor {} to {target}", side.label()),
+                                    |d| layout::anchor_ops(d, id, side, Some(anchor)),
+                                    cx,
+                                );
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        menu
+    }
 }
 
-fn clickable_value(
-    prop: &'static str,
-    text: impl Into<gpui::SharedString>,
+/// The Fill or Center target when one is set, else the default target.
+fn fill_or(anchors: &Anchors, target: &str) -> String {
+    anchors
+        .fill
+        .clone()
+        .or_else(|| anchors.center_in.clone())
+        .unwrap_or_else(|| target.to_string())
+}
+
+fn section(title: &'static str, rows: Vec<gpui::AnyElement>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .pb_1()
+        .child(
+            div()
+                .h(theme::ROW_HEIGHT)
+                .px_2()
+                .flex()
+                .items_center()
+                .bg(theme::header_bg())
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(title),
+        )
+        .children(rows)
+}
+
+fn note(text: &'static str) -> gpui::Div {
+    div()
+        .px_2()
+        .py_1()
+        .text_xs()
+        .text_color(theme::text_muted())
+        .child(text)
+}
+
+/// A button that shows whether it is on.
+fn toggle(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
-        .id(gpui::SharedString::from(format!("prop-value-{prop}")))
+        .id(id)
+        .px_1()
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(if on { theme::accent() } else { theme::border() })
+        .bg(if on {
+            theme::selection()
+        } else {
+            theme::field_bg()
+        })
+        .text_color(if on {
+            theme::text()
+        } else {
+            theme::text_muted()
+        })
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme::text()))
+        .child(label.into())
+}
+
+/// A value that opens a menu or cycles when clicked.
+fn picker(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_1()
+        .h(px(18.))
+        .min_w(px(54.))
+        .flex()
+        .items_center()
+        .bg(theme::field_bg())
+        .border_1()
+        .border_color(theme::border())
+        .rounded_sm()
+        .text_color(theme::text())
+        .cursor_pointer()
+        .child(text.into())
+}
+
+fn clickable_value(prop: &'static str, text: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("prop-value-{prop}")))
         .flex_1()
         .h(px(18.))
         .px_1()
@@ -476,30 +1226,23 @@ fn clickable_value(
 
 impl Render for Properties {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let primary = self
-            .selection
-            .read(cx)
-            .primary()
-            .filter(|id| self.document.read(cx).scene().contains(*id));
-        if primary != self.fields.as_ref().map(|fields| fields.id) {
-            match primary {
-                Some(id) => self.build_fields(id, window, cx),
-                None => self.fields = None,
+        let shown = self.shown(cx);
+        if Some(&shown) != self.fields.as_ref().map(|fields| &fields.ids) {
+            if shown.is_empty() {
+                self.fields = None;
+            } else {
+                self.build_fields(shown.clone(), window, cx);
             }
         }
 
         let root = div().flex().flex_col().size_full().bg(theme::panel_bg());
-        let (Some(id), Some(fields)) = (primary, self.fields.as_ref()) else {
-            return root.child(
-                div()
-                    .p_2()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child("Nothing selected"),
-            );
+        let Some(fields) = self.fields.as_ref() else {
+            return root.child(note("Nothing selected"));
         };
+        let ids = fields.ids.clone();
+        let single = fields.single();
         let doc = self.document.read(cx);
-        let Some(info) = doc.scene().type_info(id).cloned() else {
+        let Some(info) = doc.scene().type_info(ids[0]).cloned() else {
             return root;
         };
         let context = match doc
@@ -508,6 +1251,18 @@ impl Render for Properties {
         {
             Some(state) => format!("Editing state \"{}\"", state.name),
             None => "Editing base state".to_string(),
+        };
+        let title = if single {
+            info.name.to_string()
+        } else {
+            let mut types: Vec<&str> = ids
+                .iter()
+                .filter_map(|id| doc.scene().item(*id))
+                .map(|item| item.type_name.as_str())
+                .collect();
+            types.sort_unstable();
+            types.dedup();
+            format!("{} items: {}", ids.len(), types.join(", "))
         };
 
         let summary = div()
@@ -522,53 +1277,57 @@ impl Render for Properties {
                 div()
                     .text_color(theme::text())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(info.name),
+                    .child(title),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .flex_none()
-                            .text_color(theme::text_muted())
-                            .child("id"),
-                    )
-                    .child(div().flex_1().h(px(18.)).child(fields.name.clone())),
-            )
+            .when(single, |summary| {
+                summary.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .w(px(90.))
+                                .flex_none()
+                                .text_color(theme::text_muted())
+                                .child("id"),
+                        )
+                        .child(div().flex_1().h(px(18.)).child(fields.name.clone())),
+                )
+            })
             .child(div().text_color(theme::text_muted()).child(context));
 
-        let sections: Vec<_> = info
-            .groups()
-            .into_iter()
-            .map(|group| {
-                let rows: Vec<_> = info
-                    .props
-                    .iter()
-                    .filter(|spec| spec.group == group)
-                    .map(|spec| self.property_row(id, spec, cx).into_any_element())
-                    .collect();
-                div()
-                    .flex()
-                    .flex_col()
-                    .pb_1()
-                    .child(
-                        div()
-                            .h(theme::ROW_HEIGHT)
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .bg(theme::header_bg())
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child(group),
-                    )
-                    .children(rows)
-            })
-            .collect();
+        let specs = common_specs(doc.scene(), &ids);
+        let mut groups: Vec<&'static str> = Vec::new();
+        for spec in &specs {
+            if !groups.contains(&spec.group) {
+                groups.push(spec.group);
+            }
+        }
+        let mut sections: Vec<gpui::AnyElement> = Vec::new();
+        if !single {
+            sections.push(self.arrange_section(cx));
+        }
+        for group in groups {
+            let rows: Vec<_> = specs
+                .iter()
+                .filter(|spec| spec.group == group)
+                .map(|spec| self.property_row(&ids, spec, cx).into_any_element())
+                .collect();
+            sections.push(section(group, rows).into_any_element());
+        }
+        if single {
+            sections.push(self.anchors_section(ids[0], cx));
+        }
+        let menu = self.menu.map(|(at, kind)| {
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window()
+                    .child(self.menu(kind, cx)),
+            )
+            .with_priority(2)
+        });
 
         root.child(summary)
             .child(
@@ -578,6 +1337,7 @@ impl Render for Properties {
                     .overflow_y_scroll()
                     .children(sections),
             )
+            .children(menu)
             .when(self.scrub.is_some(), |el| {
                 el.child(track_drag(
                     cx.entity(),

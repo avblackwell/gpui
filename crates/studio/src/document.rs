@@ -473,6 +473,31 @@ impl Document {
         })
     }
 
+    /// Sets (or resets) properties of several items in the current editing context as one
+    /// undo step, writing keyframes where [`Document::set_prop`] would.
+    pub fn set_props(
+        &mut self,
+        label: impl Into<String>,
+        edits: Vec<(ItemId, String, Option<PropValue>)>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), OpError> {
+        let state = self.active_state;
+        let ops = self.route_keyframes(
+            edits
+                .into_iter()
+                .map(|(id, prop, value)| Op::SetProp {
+                    id,
+                    state,
+                    prop,
+                    value,
+                })
+                .collect(),
+        );
+        self.transact_inner(label.into(), None, false, cx, |tx| {
+            ops.into_iter().try_for_each(|op| tx.apply(op))
+        })
+    }
+
     fn record(
         &mut self,
         label: String,

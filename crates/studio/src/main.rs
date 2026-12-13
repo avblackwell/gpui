@@ -9,6 +9,7 @@ mod document;
 mod easing_editor;
 mod files;
 mod graph;
+mod layout_commands;
 mod logic_commands;
 mod navigator_commands;
 mod panels;
