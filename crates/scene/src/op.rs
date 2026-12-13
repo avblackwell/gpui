@@ -913,7 +913,12 @@ impl SceneDocument {
             }
             Op::SetGradient { id, gradient } => {
                 let item = self.check_item(*id)?;
-                if item.type_name != "Rectangle" {
+                // A Rectangle takes a plain Gradient; a shape takes a Qt Quick Shapes one.
+                let shape = crate::studio_shapes::is_shape(&item.type_name);
+                let kind_fits = gradient
+                    .as_ref()
+                    .is_none_or(|g| (g.kind == crate::eval::GradientKind::Plain) != shape);
+                if !(item.type_name == "Rectangle" || shape) || !kind_fits {
                     return Err(OpError::UnknownProp {
                         type_name: item.type_name.clone(),
                         prop: "gradient".into(),

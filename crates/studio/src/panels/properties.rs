@@ -2439,7 +2439,9 @@ impl Render for Properties {
                 .collect();
             sections.push(section(group, rows).into_any_element());
         }
-        if single && info.name == "Rectangle" {
+        let has_fill = info.name == "Rectangle"
+            || (scene::studio_shapes::is_shape(info.name) && info.name != "BorderItem");
+        if single && has_fill {
             let id = ids[0];
             self.gradient_editor.update(cx, |editor, _| editor.show(id));
             sections.push(

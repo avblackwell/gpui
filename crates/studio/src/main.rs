@@ -33,6 +33,7 @@ mod recent;
 mod render;
 mod selection;
 mod settings;
+mod shape_paint;
 mod snap;
 mod state_commands;
 mod templates;

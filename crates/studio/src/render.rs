@@ -552,6 +552,14 @@ impl SceneRenderer<'_> {
                     ))
                 })
             }
+            name if scene::studio_shapes::is_shape(name) => {
+                match crate::shape_paint::shape_paint(eval, id, size) {
+                    Some(paint) => {
+                        base.child(crate::shape_paint::shape_element(paint, size, self.scale))
+                    }
+                    None => base,
+                }
+            }
             "Text" => self.text(id, base),
             "Image" => self.image(id, base, size),
             "Button" => base

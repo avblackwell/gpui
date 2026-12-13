@@ -35,11 +35,95 @@ use layout::Placement;
 /// calls return: the translation in the language being previewed.
 pub const TRANSLATION_PREFIX: &str = "tr:";
 
-/// A Rectangle's `gradient: Gradient { ... }`, as read from the file.
+/// An item's `gradient: Gradient { ... }`, as read from the file: a Rectangle's
+/// `Gradient`, or a Qt Quick Shapes `LinearGradient`, `RadialGradient` or
+/// `ConicalGradient` on a Studio Components shape.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gradient {
+    /// For a plain `Gradient`, whether it runs left to right.
     pub horizontal: bool,
     pub stops: Vec<GradientStop>,
+    pub kind: GradientKind,
+}
+
+/// Which gradient object, with its geometry as written. Positions are in the item's own
+/// coordinates and angles in degrees, as in Qt Quick Shapes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum GradientKind {
+    /// `Gradient`, vertical unless `horizontal`.
+    #[default]
+    Plain,
+    /// `LinearGradient` from `(x1, y1)` to `(x2, y2)`.
+    Linear {
+        x1: Expr,
+        y1: Expr,
+        x2: Expr,
+        y2: Expr,
+    },
+    /// `RadialGradient` around a centre, with the focal point at the centre.
+    Radial {
+        center_x: Expr,
+        center_y: Expr,
+        center_radius: Expr,
+    },
+    /// `ConicalGradient` sweeping round a centre from `angle`, counter-clockwise from 3
+    /// o'clock.
+    Conical {
+        center_x: Expr,
+        center_y: Expr,
+        angle: Expr,
+    },
+}
+
+impl GradientKind {
+    /// The QML type that writes this kind.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            GradientKind::Plain => "Gradient",
+            GradientKind::Linear { .. } => "LinearGradient",
+            GradientKind::Radial { .. } => "RadialGradient",
+            GradientKind::Conical { .. } => "ConicalGradient",
+        }
+    }
+
+    /// The geometry properties, as `(name, value)`, in the order they are written.
+    pub fn props(&self) -> Vec<(&'static str, &Expr)> {
+        match self {
+            GradientKind::Plain => vec![],
+            GradientKind::Linear { x1, y1, x2, y2 } => {
+                vec![("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2)]
+            }
+            GradientKind::Radial {
+                center_x,
+                center_y,
+                center_radius,
+            } => vec![
+                ("centerX", center_x),
+                ("centerY", center_y),
+                ("centerRadius", center_radius),
+                ("focalX", center_x),
+                ("focalY", center_y),
+            ],
+            GradientKind::Conical {
+                center_x,
+                center_y,
+                angle,
+            } => vec![
+                ("centerX", center_x),
+                ("centerY", center_y),
+                ("angle", angle),
+            ],
+        }
+    }
+}
+
+/// A gradient's geometry, evaluated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientGeometry {
+    Plain { horizontal: bool },
+    Linear { from: (f64, f64), to: (f64, f64) },
+    Radial { center: (f64, f64), radius: f64 },
+    Conical { center: (f64, f64), angle: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -526,10 +610,20 @@ impl<'a> Evaluator<'a> {
         let Some(item) = self.doc.item(id) else {
             return Vec::new();
         };
+        // A Flipable shows its first visual child, or turned around, its second.
+        let flip_side = (item.type_name == "FlipableItem").then(|| {
+            let back = crate::studio_shapes::shows_back(
+                self.raw(id, "flipAngle").as_number().unwrap_or(0.),
+            );
+            usize::from(back)
+        });
         let mut children: Vec<(f64, ItemId)> = item
             .children
             .iter()
             .filter(|child| self.doc.type_info(**child).is_none_or(|info| info.visual))
+            .enumerate()
+            .filter(|(index, _)| flip_side.is_none_or(|side| *index == side))
+            .map(|(_, child)| child)
             .map(|child| (self.raw(*child, "z").as_number().unwrap_or(0.), *child))
             .collect();
         children.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -596,6 +690,37 @@ impl<'a> Evaluator<'a> {
             .collect();
         stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         (!stops.is_empty()).then_some((gradient.horizontal, stops))
+    }
+
+    /// An item's gradient geometry, evaluated in the item's scope, with its sorted stops.
+    pub fn gradient_geometry(&self, id: ItemId) -> Option<(GradientGeometry, Vec<(f64, Rgba)>)> {
+        let (horizontal, stops) = self.gradient(id)?;
+        let gradient = self.doc.file_gradient(id)?;
+        let n = |e: &Expr| self.eval(id, &e.source).as_number().unwrap_or(0.);
+        let geometry = match &gradient.kind {
+            GradientKind::Plain => GradientGeometry::Plain { horizontal },
+            GradientKind::Linear { x1, y1, x2, y2 } => GradientGeometry::Linear {
+                from: (n(x1), n(y1)),
+                to: (n(x2), n(y2)),
+            },
+            GradientKind::Radial {
+                center_x,
+                center_y,
+                center_radius,
+            } => GradientGeometry::Radial {
+                center: (n(center_x), n(center_y)),
+                radius: n(center_radius),
+            },
+            GradientKind::Conical {
+                center_x,
+                center_y,
+                angle,
+            } => GradientGeometry::Conical {
+                center: (n(center_x), n(center_y)),
+                angle: n(angle),
+            },
+        };
+        Some((geometry, stops))
     }
 
     /// Evaluates binding source text in the scope of item `id`.

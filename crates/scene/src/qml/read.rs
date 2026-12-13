@@ -10,7 +10,7 @@ use super::{
     parse_value, unquote, DefaultStateSource, Entry, ItemLayout, LoadError, Loaded, QmlSource,
 };
 use crate::document::is_valid_name;
-use crate::eval::{Gradient, GradientStop};
+use crate::eval::{Gradient, GradientKind, GradientStop};
 use crate::{
     Animation, AnimationKind, Connection, ConnectionId, ConnectionTarget, CustomProperty,
     DesignEffect, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument,
@@ -850,14 +850,16 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
     draft
 }
 
-/// `Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "red" } }`.
+/// `Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "red" } }`,
+/// or a Qt Quick Shapes `LinearGradient`, `RadialGradient` or `ConicalGradient` with its
+/// geometry.
 fn read_gradient(object: &Object<'_>) -> Option<Gradient> {
-    if object.type_name.rsplit('.').next() != Some("Gradient") {
-        return None;
-    }
+    let type_name = object.type_name.rsplit('.').next()?;
+    let mut props: Vec<(&str, Expr)> = Vec::new();
     let mut gradient = Gradient {
         horizontal: false,
         stops: Vec::new(),
+        kind: GradientKind::Plain,
     };
     for node in &object.nodes {
         let Node::Member(member) = node else { continue };
@@ -866,6 +868,10 @@ fn read_gradient(object: &Object<'_>) -> Option<Gradient> {
                 name: "orientation",
                 value: Value::Expr(raw),
             } => gradient.horizontal = raw.trim().ends_with("Horizontal"),
+            MemberKind::Property {
+                name,
+                value: Value::Expr(raw),
+            } => props.push((name, Expr::new(raw.trim()))),
             MemberKind::Object(stop)
                 if stop.type_name.rsplit('.').next() == Some("GradientStop") =>
             {
@@ -893,6 +899,32 @@ fn read_gradient(object: &Object<'_>) -> Option<Gradient> {
             _ => {}
         }
     }
+    let prop = |name: &str, default: &str| {
+        props
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or_else(|| Expr::new(default), |(_, e)| e.clone())
+    };
+    gradient.kind = match type_name {
+        "Gradient" => GradientKind::Plain,
+        "LinearGradient" => GradientKind::Linear {
+            x1: prop("x1", "0"),
+            y1: prop("y1", "0"),
+            x2: prop("x2", "0"),
+            y2: prop("y2", "0"),
+        },
+        "RadialGradient" => GradientKind::Radial {
+            center_x: prop("centerX", "0"),
+            center_y: prop("centerY", "0"),
+            center_radius: prop("centerRadius", "0"),
+        },
+        "ConicalGradient" => GradientKind::Conical {
+            center_x: prop("centerX", "0"),
+            center_y: prop("centerY", "0"),
+            angle: prop("angle", "0"),
+        },
+        _ => return None,
+    };
     (!gradient.stops.is_empty()).then_some(gradient)
 }
 

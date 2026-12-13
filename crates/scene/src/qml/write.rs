@@ -1032,8 +1032,11 @@ fn scene_state_id(name: &str) -> crate::StateId {
 /// `Gradient { ... }` with one `GradientStop` per line, ending at the closing brace.
 fn write_gradient(gradient: &crate::eval::Gradient, depth: usize) -> String {
     let pad = |depth: usize| INDENT.repeat(depth);
-    let mut out = String::from("gradient: Gradient {\n");
-    if gradient.horizontal {
+    let mut out = format!("gradient: {} {{\n", gradient.kind.type_name());
+    for (name, value) in gradient.kind.props() {
+        out.push_str(&format!("{}{name}: {}\n", pad(depth + 1), value.source));
+    }
+    if gradient.horizontal && gradient.kind == crate::eval::GradientKind::Plain {
         out.push_str(&format!(
             "{}orientation: Gradient.Horizontal\n",
             pad(depth + 1)

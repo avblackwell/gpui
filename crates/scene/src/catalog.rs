@@ -27,6 +27,7 @@ pub const GROUPS: &[&str] = &[
     "Containers",
     "Views",
     "Instancers",
+    "Studio Components",
     "Logic Helpers",
     "Animation",
 ];
@@ -421,6 +422,18 @@ fn build() -> Vec<Component> {
         ),
         entry("Instancers", "Loader", "Loader", size(200., 200.)),
     ]);
+    all.extend(
+        crate::studio_shapes::TYPES
+            .iter()
+            .map(|(type_name, label)| {
+                entry(
+                    "Studio Components",
+                    type_name,
+                    label,
+                    crate::studio_shapes::initial(type_name),
+                )
+            }),
+    );
     all.extend(
         crate::logic_helper::TYPES
             .iter()

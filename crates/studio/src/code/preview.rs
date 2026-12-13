@@ -187,9 +187,15 @@ mod tests {
 
         let doc = dir.path().join("Screen.ui.qml");
         let mut preview = LivePreview::default();
-        preview
-            .show(Some(runtime.clone()), Some(&doc), "Item {}")
-            .unwrap();
+        // A thread of another test forking while the script was being written can hold
+        // it open for writing for a moment, which makes running it fail with "text file
+        // busy". Try again briefly.
+        let mut attempt = 0;
+        while let Err(err) = preview.show(Some(runtime.clone()), Some(&doc), "Item {}") {
+            attempt += 1;
+            assert!(attempt < 50, "{err}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         assert!(preview.is_running());
         assert!(dir.path().join(".Screen.ui.qml.preview.qml").exists());
         let wait_for = |part: &str| {
