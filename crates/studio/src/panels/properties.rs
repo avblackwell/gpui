@@ -82,6 +82,8 @@ enum Menu {
     Actions(&'static str),
     /// The design tokens a property can bind to.
     Tokens(&'static str),
+    /// The items an object reference property can name.
+    ItemRef(&'static str),
 }
 
 pub struct Properties {
@@ -639,6 +641,24 @@ impl Properties {
                 clickable_value(prop, text).on_click(cx.listener(move |this, _, _, cx| {
                     this.set_all(&ids, prop, PropValue::Bool(!on), cx);
                 }))
+            }
+            (PropKind::ItemRef, value) => {
+                let doc = self.document.read(cx);
+                let shown = match value {
+                    _ if mixed => "mixed".to_string(),
+                    Some(PropValue::ItemRef(target)) => doc
+                        .scene()
+                        .item(*target)
+                        .map_or_else(|| "null".into(), |item| item.name.clone()),
+                    Some(PropValue::Binding(expr)) => expr.source.clone(),
+                    _ => "null".to_string(),
+                };
+                clickable_value(prop, format!("{shown}  ▾")).on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.menu = Some((event.position(), Menu::ItemRef(prop)));
+                        cx.notify();
+                    },
+                ))
             }
             (PropKind::Enum(_), value) => {
                 let current = value
@@ -1720,6 +1740,36 @@ impl Properties {
                     )));
                 }
             }
+            Menu::ItemRef(prop) => {
+                let current = match doc.resolve(id, prop) {
+                    Some(PropValue::ItemRef(target)) => Some(target),
+                    _ => None,
+                };
+                menu = menu.child(item(0, checked(current.is_none(), "null"), true).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.set_value(prop, None, cx);
+                    }),
+                ));
+                let targets: Vec<(ItemId, String)> = doc
+                    .scene()
+                    .flatten()
+                    .into_iter()
+                    .filter_map(|(target, _)| doc.scene().item(target))
+                    .filter(|target| !ids.contains(&target.id))
+                    .map(|target| (target.id, target.name.clone()))
+                    .collect();
+                for (ix, (target, name)) in targets.into_iter().enumerate() {
+                    menu = menu.child(
+                        item(ix + 1, checked(current == Some(target), &name), true).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.set_value(prop, Some(PropValue::ItemRef(target)), cx);
+                            }),
+                        ),
+                    );
+                }
+            }
             Menu::Url(prop) => {
                 let current = doc.resolve(id, prop).map(|v| v.display());
                 let project = self.project_assets(cx);
@@ -2367,7 +2417,41 @@ impl Render for Properties {
                 .into_any_element(),
             );
         }
-        if single {
+        // A logic helper shows what it computes, read-only.
+        let outputs = scene::logic_helper::outputs(info.name);
+        if single && !outputs.is_empty() {
+            let doc = self.document.read(cx);
+            let eval = scene::Evaluator::new(doc.scene(), doc.active_state());
+            let rows = outputs
+                .iter()
+                .map(|prop| {
+                    let value = eval.value(ids[0], prop);
+                    let text = match value.as_number() {
+                        Some(n) if !matches!(value, scene::Value::Bool(_)) => {
+                            format!("{}", (n * 1000.).round() / 1000.)
+                        }
+                        _ => value.to_text(),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .h(theme::ROW_HEIGHT)
+                        .text_xs()
+                        .child(
+                            div()
+                                .w(px(90.))
+                                .flex_none()
+                                .text_color(theme::text_muted())
+                                .child(*prop),
+                        )
+                        .child(div().text_color(theme::accent()).child(text))
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(section("Output", rows).into_any_element());
+        }
+        if single && info.visual {
             self.ensure_effect_fields(window, cx);
             sections.push(self.effects_section(ids[0], cx));
             sections.push(self.anchors_section(ids[0], cx));
