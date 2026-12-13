@@ -1,14 +1,16 @@
 //! The `Document` entity: the one scene document every panel reads and only these methods
 //! write. It wraps the GPUI-free `scene` crate with change notification and the shared
-//! selection, so undo restores what was selected.
+//! selection, so undo restores what was selected. It also knows which file it came from
+//! and whether it has changed since it was saved.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{Context, Entity, EventEmitter};
 use scene::{
-    Applied, Changes, Gesture, History, ItemId, Op, OpError, PropValue, SceneDocument, StateId,
-    Transaction,
+    Applied, Changes, Gesture, History, ItemId, Op, OpError, Position, PropValue, SceneDocument,
+    StateId, Transaction,
 };
 
 use crate::selection::Selection;
@@ -39,6 +41,8 @@ pub struct Document {
     active_state: Option<StateId>,
     /// The last edit that failed, for the status bar.
     last_error: Option<String>,
+    /// The file the document was opened from or last saved to. `None` until first saved.
+    path: Option<PathBuf>,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -52,7 +56,73 @@ impl Document {
             selection,
             active_state: None,
             last_error: None,
+            path: None,
         }
+    }
+
+    /// The file the document was opened from or last saved to.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The file name, or "Untitled" before the first save.
+    pub fn display_name(&self) -> String {
+        self.path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into())
+    }
+
+    /// Whether the document has changed since it was opened or last saved. Undoing back to
+    /// the saved content makes it clean again. Selection and the active state are not
+    /// document content and never make it dirty.
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    /// Replaces the whole scene, as when opening a file or starting a new one. Undo
+    /// history starts over, the selection is cleared and editing returns to base.
+    pub fn replace_scene(
+        &mut self,
+        scene: SceneDocument,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_gesture(cx);
+        let mut touched: BTreeSet<ItemId> = self.scene.items().map(|item| item.id).collect();
+        touched.extend(scene.items().map(|item| item.id));
+        self.scene = scene;
+        self.history = History::new();
+        self.active_state = None;
+        self.last_error = None;
+        self.path = path;
+        self.selection
+            .update(cx, |selection, cx| selection.set(Vec::new(), cx));
+        self.emit_changed(
+            Changes {
+                touched,
+                structure_changed: true,
+                states_changed: true,
+            },
+            cx,
+        );
+    }
+
+    /// The document as file text, and the history position it captures, for
+    /// [`Document::mark_saved`] once the text is written. Ends any gesture first, so a
+    /// half-finished drag is never saved.
+    pub fn serialize(&mut self, cx: &mut Context<Self>) -> (String, Position) {
+        self.cancel_gesture(cx);
+        (self.scene.to_ron(), self.history.position())
+    }
+
+    /// Records that the text from [`Document::serialize`] at `position` was written to
+    /// `path`. Edits made while it was being written leave the document dirty.
+    pub fn mark_saved(&mut self, path: PathBuf, position: Position, cx: &mut Context<Self>) {
+        self.history.mark_saved_at(position);
+        self.path = Some(path);
+        self.last_error = None;
+        cx.notify();
     }
 
     pub fn scene(&self) -> &SceneDocument {

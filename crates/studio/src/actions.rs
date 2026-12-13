@@ -14,6 +14,14 @@ actions!(
         Cancel,
         /// Delete the selected items.
         DeleteSelection,
+        /// Start a new, untitled scene.
+        NewFile,
+        /// Open a scene file.
+        OpenFile,
+        /// Save the scene, asking for a file name the first time.
+        Save,
+        /// Save the scene to a new file.
+        SaveAs,
     ]
 );
 
@@ -35,6 +43,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-z"), Redo, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-y", Redo, None),
+        KeyBinding::new(secondary!("n"), NewFile, None),
+        KeyBinding::new(secondary!("o"), OpenFile, None),
+        KeyBinding::new(secondary!("s"), Save, None),
+        KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("escape", Cancel, Some("Workspace")),
         KeyBinding::new("delete", DeleteSelection, Some("Workspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("Workspace")),
