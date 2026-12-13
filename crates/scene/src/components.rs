@@ -318,6 +318,15 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
                 if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
                     stack.push((path, depth + 1));
                 }
+            } else if name == "CMakeLists.txt" && !folder.join("qmldir").is_file() {
+                // A CMake project's module has its qmldir generated at build time.
+                let Some(module) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| cmake_module_uri(&text))
+                else {
+                    continue;
+                };
+                out.push((module, folder_components(&folder)));
             } else if name == "qmldir" {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
@@ -335,6 +344,39 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The `URI` of a `qt_add_qml_module(...)` (or `qt6_add_qml_module`) call in a
+/// CMakeLists.txt, if it has one.
+pub fn cmake_module_uri(text: &str) -> Option<String> {
+    let call = text.find("add_qml_module(")?;
+    let args = &text[call..];
+    let args = &args[..args.find(')').unwrap_or(args.len())];
+    let mut words = args
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .filter(|w| !w.is_empty() && !w.starts_with('#'));
+    words.find(|w| *w == "URI")?;
+    let uri = words.next()?.trim_matches('"');
+    (!uri.is_empty() && !uri.contains('$')).then(|| uri.to_string())
+}
+
+/// The components a folder's `.qml` and `.ui.qml` files define, by name.
+fn folder_components(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let file = path.file_name()?.to_str()?;
+            let name = file.strip_suffix(".qml")?;
+            let name = name.strip_suffix(".ui").unwrap_or(name);
+            is_component_name(name).then(|| (name.to_string(), path.clone()))
+        })
+        .collect();
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
     out
 }
 

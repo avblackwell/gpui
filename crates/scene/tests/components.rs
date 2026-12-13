@@ -451,3 +451,35 @@ Rectangle {
     assert_eq!(root.type_name, "Badge");
     assert!(loaded.inline_component("Badge").is_some());
 }
+
+/// A CMake project's module has no qmldir until it is built: its `qt_add_qml_module`
+/// `URI` names it, and its folder's files are its components.
+#[test]
+fn cmake_modules_are_found_by_their_uri() {
+    let dir = std::env::temp_dir().join(format!("cmake-module-{}", std::process::id()));
+    let content = dir.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::write(dir.join("App.qmlproject"), "import QmlProject\nProject {}\n").unwrap();
+    std::fs::write(
+        content.join("CMakeLists.txt"),
+        "qt6_add_qml_module(app_content\n    URI \"content\"\n    QML_FILES\n        App.qml\n)\n",
+    )
+    .unwrap();
+    std::fs::write(content.join("App.qml"), "import QtQuick\n\nRectangle {\n    width: 300\n    height: 200\n}\n").unwrap();
+    std::fs::write(content.join("CardForm.ui.qml"), "import QtQuick\n\nItem {\n}\n").unwrap();
+    let main = dir.join("Main.qml");
+    let text = "import QtQuick\nimport content\n\nApp {\n}\n";
+    std::fs::write(&main, text).unwrap();
+    assert_eq!(
+        scene::components::cmake_module_uri("qt_add_qml_module(x URI my.module VERSION 1.0)").as_deref(),
+        Some("my.module")
+    );
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("CardForm").is_some());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    assert_eq!(doc.item(doc.root()).unwrap().type_name, "App");
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}

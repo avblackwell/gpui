@@ -537,7 +537,10 @@ fn in_editor_style(text: &str, type_name: &str, source: &str) -> bool {
         return false;
     };
     let indent = line_prefix(text, source);
-    first.trim_end() == format!("{type_name} {{")
+    // The editor writes an empty object as `Type {}`.
+    let body = &text[text.find('{').map_or(0, |n| n + 1)..text.rfind('}').unwrap_or(0).max(1)];
+    !body.trim().is_empty()
+        && first.trim_end() == format!("{type_name} {{")
         && indent.is_some_and(|indent| last == format!("{indent}}}"))
 }
 
