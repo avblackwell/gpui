@@ -28,6 +28,7 @@ pub const GROUPS: &[&str] = &[
     "Views",
     "Instancers",
     "Logic Helpers",
+    "Animation",
 ];
 
 impl Component {
@@ -413,6 +414,27 @@ fn build() -> Vec<Component> {
             .iter()
             .map(|(type_name, label)| entry("Logic Helpers", type_name, label, vec![])),
     );
+    all.extend(crate::animation::TYPES.iter().map(|(type_name, label)| {
+        let initial = match *type_name {
+            "SequentialAnimation" | "ParallelAnimation" | "ScriptAction" => vec![],
+            "PropertyAction" => vec![("property", V::String("opacity".into()))],
+            "PauseAnimation" => vec![("duration", V::Int(250))],
+            "ColorAnimation" => vec![
+                ("property", V::String("color".into())),
+                ("duration", V::Int(250)),
+            ],
+            "RotationAnimation" => vec![
+                ("property", V::String("rotation".into())),
+                ("to", V::Number(360.)),
+                ("duration", V::Int(1000)),
+            ],
+            _ => vec![
+                ("property", V::String("x".into())),
+                ("duration", V::Int(250)),
+            ],
+        };
+        entry("Animation", type_name, label, initial)
+    }));
     // Group order, keeping each group's own order.
     all.sort_by_key(|c| GROUPS.iter().position(|g| *g == c.group));
     all

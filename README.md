@@ -193,6 +193,12 @@ The window shows a sample scene from the shared document model:
   transitions. + Group adds one; Delete Group removes it with its states and transitions.
   States, the Transitions view and the toolbar's state chips follow the shown group, and
   a group's ☆ sets its `state` property. Groups may reuse state names from other groups.
+- **Animation components**: the library's Animation group adds Property, Number, Color
+  and Rotation animations, Sequential and Parallel groups (which hold other animations),
+  Pause, Property Action and Script Action. They are non-visual items: Navigator lists
+  them and Properties edits running, loops, target and property, from and to, duration
+  and the easing curve. Their started, stopped and finished signals are available in
+  Connections, and they run in Live Preview.
 - **Context help** (F1, Help › Context Help): opens the Qt documentation for the
   property under the pointer in Properties (its entry on the type's page, or on Item's
   page for x, width, anchors and the like), the type name at the cursor in Code, or the

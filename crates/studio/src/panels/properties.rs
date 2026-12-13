@@ -2609,10 +2609,13 @@ impl Render for Properties {
     }
 }
 
-/// An enum value as listed: without a `Qt.` or `Drag.` qualifier, so
+/// An enum value as listed: without a `Qt.`, `Drag.` or `Easing.` qualifier, so
 /// `Qt.LeftButton | Qt.RightButton` reads `LeftButton | RightButton`.
 fn enum_label(value: &str) -> String {
-    value.replace("Qt.", "").replace("Drag.", "")
+    value
+        .replace("Qt.", "")
+        .replace("Drag.", "")
+        .replace("Easing.", "")
 }
 
 #[cfg(test)]
