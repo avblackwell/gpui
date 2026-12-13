@@ -56,7 +56,8 @@ impl Arranger {
             "Column" => Self::Column,
             "Grid" => Self::Grid,
             "RowLayout" => Self::RowLayout,
-            "ColumnLayout" => Self::ColumnLayout,
+            // A Menu lists its items one under another, each as wide as the menu.
+            "ColumnLayout" | "Menu" => Self::ColumnLayout,
             "GridLayout" => Self::GridLayout,
             "TabBar" => Self::TabBar,
             "StackLayout" | "SwipeView" => Self::Stack,

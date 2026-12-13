@@ -22,6 +22,7 @@ pub fn has_text(type_name: &str) -> bool {
             | "ToolButton"
             | "TabButton"
             | "ItemDelegate"
+            | "MenuItem"
             | "CheckDelegate"
             | "RadioDelegate"
             | "SwitchDelegate"
@@ -41,7 +42,7 @@ pub fn implicit_size(type_name: &str, text: f64) -> Option<Vec2> {
         "RoundButton" => v((text + pad).max(40.), 40.),
         "CheckBox" | "RadioButton" => v(pad + INDICATOR + SPACING + text, 40.),
         "Switch" => v(pad + SWITCH_WIDTH + SPACING + text, 40.),
-        "ItemDelegate" | "SwipeDelegate" => v((text + 24.).max(100.), 40.),
+        "ItemDelegate" | "SwipeDelegate" | "MenuItem" => v((text + 24.).max(100.), 40.),
         "CheckDelegate" | "RadioDelegate" => v((text + 24. + 12. + INDICATOR).max(100.), 52.),
         "SwitchDelegate" => v((text + 24. + 12. + SWITCH_WIDTH).max(100.), 52.),
         "Slider" | "RangeSlider" => v(200., 40.),

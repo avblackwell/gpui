@@ -51,6 +51,9 @@ impl TypeInfo {
 #[derive(Clone, Debug, Default)]
 pub struct TypeRegistry {
     types: Vec<TypeInfo>,
+    /// Project components whose root draws nothing, such as a file whose root is a
+    /// `QtObject`: kept as code where they are used, without a warning.
+    non_visual: Vec<String>,
 }
 
 impl TypeRegistry {
@@ -60,6 +63,18 @@ impl TypeRegistry {
 
     pub fn iter(&self) -> impl Iterator<Item = &TypeInfo> {
         self.types.iter()
+    }
+
+    /// Records that component `name` draws nothing.
+    pub fn mark_non_visual(&mut self, name: &str) {
+        if !self.is_non_visual(name) {
+            self.non_visual.push(name.to_string());
+        }
+    }
+
+    /// Whether `name` is a project component that draws nothing.
+    pub fn is_non_visual(&self, name: &str) -> bool {
+        self.non_visual.iter().any(|n| n == name)
     }
 
     pub fn register(&mut self, info: TypeInfo) {
@@ -921,6 +936,7 @@ fn register_more(
             "ItemDelegate",
             labelled("Item Delegate", false),
         ),
+        ty(CONTROLS, false, "MenuItem", labelled("Menu Item", true)),
         ty(
             CONTROLS,
             false,
