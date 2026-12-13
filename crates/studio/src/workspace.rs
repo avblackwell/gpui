@@ -371,6 +371,17 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn connections(&self) -> &Entity<ConnectionsView> {
+        &self.connections
+    }
+
+    #[cfg(test)]
+    pub fn show_view(&mut self, view: ViewId, cx: &mut Context<Self>) {
+        self.dock.update(cx, |dock, cx| dock.activate(view, cx));
+        self.layout_changed(cx);
+    }
+
+    #[cfg(test)]
     pub fn components(&self) -> &Entity<Components> {
         &self.components
     }
