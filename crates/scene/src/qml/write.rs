@@ -195,6 +195,7 @@ enum Out<'a> {
     Extra(&'a str, Option<&'a Entry>),
     Effect(Option<&'a Entry>),
     Gradient(Option<&'a Entry>),
+    ViewPath(Option<&'a Entry>),
     /// All of a ListModel's elements, written fresh.
     Elements,
     Delegate(Option<&'a Entry>),
@@ -275,6 +276,7 @@ impl<'d> Writer<'d> {
                 Out::Extra(name, entry) => self.extra(id, name, entry, inner),
                 Out::Effect(entry) => self.effect(item, entry, inner),
                 Out::Gradient(entry) => self.gradient(id, entry, inner),
+                Out::ViewPath(entry) => self.view_path(id, entry, inner),
                 Out::Elements => {
                     let elements = doc
                         .qml
@@ -350,6 +352,24 @@ impl<'d> Writer<'d> {
                 self.indent(depth);
                 self.out
                     .push_str(&super::effects::write_effect(effect, depth));
+                self.out.push('\n');
+            }
+        }
+    }
+
+    fn view_path(&mut self, id: ItemId, entry: Option<&Entry>, depth: usize) {
+        let Some(path) = self.doc.view_path(id) else {
+            return;
+        };
+        match entry {
+            Some(Entry::ViewPath { read, text, column }) if read == path => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                let text = path.to_qml(depth);
+                self.indent(depth);
+                self.out.push_str(&text);
                 self.out.push('\n');
             }
         }
@@ -495,6 +515,8 @@ impl<'d> Writer<'d> {
         let mut has_effect = false;
         let mut has_gradient = false;
         let has_file_gradient = layout.is_some_and(|l| l.gradient.is_some());
+        let has_view_path = layout.is_some_and(|l| l.view_path.is_some());
+        let mut view_path_placed = false;
         let elements_changed =
             layout.is_some_and(|l| l.elements.as_ref().is_some_and(|e| *e != l.elements_read));
         let has_elements =
@@ -588,6 +610,12 @@ impl<'d> Writer<'d> {
                         plan.push(Out::Delegate(Some(entry)));
                     }
                     delegate_placed = true;
+                }
+                Entry::ViewPath { .. } => {
+                    if has_view_path && !view_path_placed {
+                        plan.push(Out::ViewPath(Some(entry)));
+                    }
+                    view_path_placed = true;
                 }
                 Entry::Gradient { .. } => {
                     if has_file_gradient && !has_gradient {
@@ -702,6 +730,14 @@ impl<'d> Writer<'d> {
                 .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
                 .map_or(0, |i| i + 1);
             plan.insert(at, Out::Elements);
+        }
+        // A path added since loading goes after the properties.
+        if has_view_path && !view_path_placed {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::ViewPath(None));
         }
         // A gradient added since loading goes after the properties.
         if has_file_gradient && !has_gradient {

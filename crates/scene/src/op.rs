@@ -150,6 +150,11 @@ pub enum Op {
         id: ItemId,
         effect: Option<DesignEffect>,
     },
+    /// Sets or removes a PathView's `path: Path { ... }`.
+    SetViewPath {
+        id: ItemId,
+        path: Option<crate::view_path::ViewPath>,
+    },
     /// Sets or removes a Rectangle's `gradient: Gradient { ... }`. Stops are kept in the
     /// order given, each with its position and color as expression source.
     SetGradient {
@@ -366,6 +371,7 @@ impl Changes {
             | Op::SetAnnotation { id, .. }
             | Op::SetDesignEffect { id, .. }
             | Op::SetGradient { id, .. }
+            | Op::SetViewPath { id, .. }
             | Op::SetListElements { id, .. }
             | Op::SetDelegate { id, .. } => {
                 self.touched.insert(*id);
@@ -919,6 +925,24 @@ impl SceneDocument {
                 }
                 Ok(())
             }
+            Op::SetViewPath { id, path } => {
+                let item = self.check_item(*id)?;
+                if item.type_name != "PathView" {
+                    return Err(OpError::UnknownProp {
+                        type_name: item.type_name.clone(),
+                        prop: "path".into(),
+                    });
+                }
+                let finite = path.as_ref().is_none_or(|p| {
+                    p.handles()
+                        .iter()
+                        .all(|((x, y), _)| x.is_finite() && y.is_finite())
+                });
+                if !finite || path.as_ref().is_some_and(|p| p.segments.is_empty()) {
+                    return Err(OpError::InvalidName("path".into()));
+                }
+                Ok(())
+            }
             Op::SetGradient { id, gradient } => {
                 let item = self.check_item(*id)?;
                 // A Rectangle takes a plain Gradient; a shape takes a Qt Quick Shapes one.
@@ -1248,6 +1272,16 @@ impl SceneDocument {
                         &mut layout.delegate,
                         source.map(|s| s.trim().to_string()),
                     ),
+                }
+            }
+            Op::SetViewPath { id, path } => {
+                let layout = std::sync::Arc::make_mut(&mut self.qml)
+                    .items
+                    .entry(id)
+                    .or_default();
+                Op::SetViewPath {
+                    id,
+                    path: std::mem::replace(&mut layout.view_path, path),
                 }
             }
             Op::SetGradient { id, gradient } => {
