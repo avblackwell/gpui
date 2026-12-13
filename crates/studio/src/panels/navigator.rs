@@ -3,12 +3,19 @@
 //! them on the canvas, lock them, isolate the selection and export items as aliases.
 //! Dropping a component from the library onto a row adds it inside that item if it is a
 //! container, else right after it; dropping below the rows adds it to the root.
+//!
+//! Rows with children fold and unfold. Dragging rows onto the top or bottom edge of
+//! another row places them before or after it; onto its middle, inside it. Hovering a row
+//! shows a preview of the item.
+
+use std::collections::HashSet;
 
 use gpui::{
     anchored, deferred, div, prelude::*, px, uniform_list, Context, Entity, FocusHandle, Hsla,
-    IntoElement, MouseButton, Pixels, Point, Render, SharedString, Subscription, Window,
+    IntoElement, MouseButton, Pixels, Point, Render, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window,
 };
-use scene::ItemId;
+use scene::{Evaluator, ItemId};
 
 use super::assets::AssetDrag;
 use super::components::DraggedComponent;
@@ -18,7 +25,8 @@ use crate::actions::{
 };
 use crate::commands;
 use crate::document::{DocEvent, Document};
-use crate::navigator_commands::{self as nav, Arrange, Flag};
+use crate::navigator_commands::{self as nav, Arrange, DropZone, Flag};
+use crate::render::{GpuiMeasure, SceneRenderer};
 use crate::selection::Selection;
 use crate::theme;
 
@@ -41,17 +49,94 @@ impl Render for RowDragPreview {
     }
 }
 
+/// The hover preview of one item: its drawing, scaled to fit, with its name, type and
+/// size.
+pub struct ItemPreview {
+    document: Entity<Document>,
+    id: ItemId,
+}
+
+/// The largest a hover preview is drawn.
+const PREVIEW_SIZE: (f64, f64) = (220., 160.);
+
+impl Render for ItemPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc = self.document.read(cx);
+        let measure = GpuiMeasure {
+            text_system: window.text_system(),
+            default_font: window.text_style().font(),
+        };
+        let eval = Evaluator::with_measure(doc.scene(), doc.active_state(), &measure)
+            .with_timeline(doc.timeline(), doc.frame());
+        let size = eval.geometry(self.id).size;
+        let scale = if size.x > 0. && size.y > 0. {
+            (PREVIEW_SIZE.0 / size.x)
+                .min(PREVIEW_SIZE.1 / size.y)
+                .min(1.)
+        } else {
+            1.
+        };
+        let mut renderer = SceneRenderer {
+            eval: &eval,
+            base_dir: doc
+                .path()
+                .and_then(|path| path.parent())
+                .map(|dir| dir.to_path_buf()),
+            boxes: Vec::new(),
+            scale,
+            hidden: HashSet::new(),
+            bare: HashSet::new(),
+            force_visible: Some(self.id),
+        };
+        let drawing = renderer.render_alone(self.id);
+        let caption = doc.scene().item(self.id).map_or(String::new(), |item| {
+            format!(
+                "{} · {} · {}×{}",
+                item.name,
+                item.type_name,
+                size.x.round(),
+                size.y.round()
+            )
+        });
+        div()
+            .debug_selector(|| "item-preview".into())
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(theme::panel_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_md()
+            .text_xs()
+            .text_color(theme::text_muted())
+            .when_some(drawing, |d, drawing| {
+                d.child(div().bg(theme::canvas_bg()).child(drawing))
+            })
+            .child(caption)
+    }
+}
+
 pub struct Navigator {
     document: Entity<Document>,
     selection: Entity<Selection>,
-    /// The tree flattened to `(item, depth)` rows, rebuilt only when the structure changes.
+    /// The whole tree flattened to `(item, depth)` rows, rebuilt only when the structure
+    /// changes.
+    all_rows: Vec<(ItemId, usize)>,
+    /// The rows showing: `all_rows` without the children of folded items.
     rows: Vec<(ItemId, usize)>,
+    /// Items whose children are folded away.
+    collapsed: HashSet<ItemId>,
+    /// Where dragged rows would land, while a row drag is over the tree.
+    drop_hint: Option<(ItemId, DropZone)>,
+    scroll: UniformListScrollHandle,
     /// Colour each item's icon by its kind.
     colorize: bool,
     /// The open context or Arrange menu, at a place in the panel.
     menu: Option<Point<Pixels>>,
     focus_handle: FocusHandle,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// The icon colour for a type, by kind: shapes, text, images, layouts and controls.
@@ -73,25 +158,72 @@ impl Navigator {
         selection: Entity<Selection>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscription = cx.subscribe(&document, |this, document, event: &DocEvent, cx| {
+        let on_change = cx.subscribe(&document, |this, document, event: &DocEvent, cx| {
             let DocEvent::Changed {
                 structure_changed, ..
             } = event;
             if *structure_changed {
-                this.rows = document.read(cx).scene().flatten();
+                this.all_rows = document.read(cx).scene().flatten();
+                let scene = document.read(cx).scene();
+                this.collapsed.retain(|id| scene.item(*id).is_some());
+                this.update_rows();
             }
         });
-        let rows = document.read(cx).scene().flatten();
+        let on_select = cx.observe(&selection, |this, _, cx| this.reveal_selection(cx));
+        let all_rows = document.read(cx).scene().flatten();
         Self {
             document,
             selection,
-            rows,
+            rows: all_rows.clone(),
+            all_rows,
+            collapsed: HashSet::new(),
+            drop_hint: None,
+            scroll: UniformListScrollHandle::new(),
             colorize: true,
             menu: None,
             focus_handle: cx.focus_handle(),
-            _subscription: subscription,
+            _subscriptions: [on_change, on_select],
         }
     }
+
+    fn update_rows(&mut self) {
+        self.rows = nav::visible_rows(&self.all_rows, &self.collapsed);
+    }
+
+    /// Folds or unfolds an item's children.
+    pub fn toggle_collapsed(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+        self.update_rows();
+        cx.notify();
+    }
+
+    /// Unfolds the parents of the selected items, wherever they were selected, and
+    /// scrolls the first one into view.
+    fn reveal_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selection.read(cx).items().to_vec();
+        let scene = self.document.read(cx).scene();
+        let mut changed = false;
+        for id in &selected {
+            let mut parent = scene.item(*id).and_then(|i| i.parent);
+            while let Some(p) = parent {
+                changed |= self.collapsed.remove(&p);
+                parent = scene.item(p).and_then(|i| i.parent);
+            }
+        }
+        if changed {
+            self.update_rows();
+        }
+        if let Some(ix) = selected
+            .first()
+            .and_then(|id| self.rows.iter().position(|(row, _)| row == id))
+        {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
+        }
+        cx.notify();
+    }
+
 
     fn icon_button(
         id: SharedString,
@@ -142,6 +274,13 @@ impl Navigator {
                 let exported = nav::alias_of(scene, id).is_some();
                 let annotated = item.annotation.as_ref().map(|a| a.comments.len());
                 let is_root = id == scene.root();
+                let has_children = !item.children.is_empty();
+                let folded = self.collapsed.contains(&id);
+                let hint = self
+                    .drop_hint
+                    .filter(|(target, _)| *target == id && cx.has_active_drag())
+                    .map(|(_, zone)| zone);
+                let document = self.document.clone();
                 // Dragging a selected row drags the whole selection.
                 let drag_ids = if selected {
                     selected_ids.clone()
@@ -168,7 +307,7 @@ impl Navigator {
                         .items_center()
                         .gap_2()
                         .h(theme::ROW_HEIGHT)
-                        .pl(px(8. + 14. * depth as f32))
+                        .pl(px(2. + 14. * depth as f32))
                         .pr_1()
                         .text_xs()
                         .when(selected, |row| row.bg(theme::selection()))
@@ -191,12 +330,41 @@ impl Navigator {
                                 cx.new(|_| RowDragPreview(label))
                             })
                         })
-                        .drag_over::<RowDrag>(|row, _, _, _| {
-                            row.border_1().border_color(theme::accent())
+                        .when_some(hint, |row, zone| match zone {
+                            DropZone::Into => row.border_1().border_color(theme::accent()),
+                            DropZone::Before => row.border_t_2().border_color(theme::accent()),
+                            DropZone::After => row.border_b_2().border_color(theme::accent()),
                         })
+                        .on_drag_move(cx.listener(
+                            move |this, event: &gpui::DragMoveEvent<RowDrag>, _, cx| {
+                                let bounds = event.bounds;
+                                if !bounds.contains(&event.event.position) {
+                                    return;
+                                }
+                                let fraction = (event.event.position.y - bounds.top())
+                                    / bounds.size.height.max(px(1.));
+                                let zone = DropZone::at(fraction, is_root);
+                                let ids = &event.drag(cx).0;
+                                let doc = this.document.read(cx);
+                                let hint =
+                                    nav::can_drop(doc.scene(), ids, id, zone).then_some((id, zone));
+                                if this.drop_hint != hint {
+                                    this.drop_hint = hint;
+                                    cx.notify();
+                                }
+                            },
+                        ))
                         .on_drop(cx.listener(move |this, drag: &RowDrag, _, cx| {
-                            nav::move_into(&this.document, drag.0.clone(), id, cx);
+                            let zone = match this.drop_hint.take() {
+                                Some((target, zone)) if target == id => zone,
+                                _ => DropZone::Into,
+                            };
+                            nav::drop_rows(&this.document, drag.0.clone(), id, zone, cx);
                         }))
+                        .tooltip(move |_, cx| {
+                            let document = document.clone();
+                            cx.new(|_| ItemPreview { document, id }).into()
+                        })
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -230,6 +398,26 @@ impl Navigator {
                                 this.menu = Some(event.position);
                                 cx.notify();
                             }),
+                        )
+                        .child(
+                            div()
+                                .id(("nav-fold", ix))
+                                .debug_selector(|| format!("nav-fold-{}", item.name))
+                                .w(px(12.))
+                                .flex()
+                                .justify_center()
+                                .text_color(theme::text_muted())
+                                .when(has_children, |d| {
+                                    d.cursor_pointer()
+                                        .child(if folded { "▸" } else { "▾" })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_collapsed(id, cx);
+                                        }))
+                                }),
                         )
                         .child(div().size(px(8.)).rounded_sm().bg(dot_color))
                         .child(
@@ -604,6 +792,7 @@ impl Render for Navigator {
                     self.rows.len(),
                     cx.processor(Self::render_rows),
                 )
+                .track_scroll(&self.scroll)
                 .flex_1()
                 .py_1(),
             )
@@ -612,5 +801,139 @@ impl Render for Navigator {
                 commands::drop_on_item(&this.document, dragged.type_name, root, cx);
             }))
             .children(menu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, Entity, Modifiers, MouseButton, Point, TestAppContext, VisualTestContext};
+    use scene::ItemId;
+
+    use crate::document::Document;
+    use crate::workspace::Workspace;
+
+    fn setup(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, Entity<Document>, &mut VisualTestContext) {
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        let document = workspace.read_with(cx, |workspace, _| workspace.document().clone());
+        cx.run_until_parked();
+        (workspace, document, cx)
+    }
+
+    fn id(document: &Entity<Document>, name: &str, cx: &mut VisualTestContext) -> ItemId {
+        document.read_with(cx, |doc, _| doc.scene().find_by_name(name).unwrap().id)
+    }
+
+    /// Drags the row `from` to a point `fraction` of the way down the row `to`.
+    fn drag_row(from: &str, to: &str, fraction: f32, cx: &mut VisualTestContext) {
+        let from = cx.debug_bounds(format!("navigator-{from}").leak()).unwrap();
+        let to = cx.debug_bounds(format!("navigator-{to}").leak()).unwrap();
+        let start = from.center();
+        let end = Point::new(to.center().x, to.top() + to.size.height * fraction);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let step = Point::new(start.x + px(10.), start.y + px(4.));
+        cx.simulate_mouse_move(step, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn siblings(
+        document: &Entity<Document>,
+        of: ItemId,
+        cx: &mut VisualTestContext,
+    ) -> Vec<ItemId> {
+        document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let parent = scene.item(of).unwrap().parent.unwrap();
+            scene.item(parent).unwrap().children.clone()
+        })
+    }
+
+    #[gpui::test]
+    fn dragging_a_row_to_the_edge_of_another_reorders(cx: &mut TestAppContext) {
+        let (_, document, cx) = setup(cx);
+        let (header, title) = (id(&document, "header", cx), id(&document, "title", cx));
+        let before = siblings(&document, title, cx);
+        let (parent, others): (ItemId, Vec<ItemId>) = document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let parent = scene.item(title).unwrap().parent.unwrap();
+            (parent, scene.item(parent).unwrap().children.clone())
+        });
+        assert_eq!(
+            parent, header,
+            "the starter screen's title sits in its header"
+        );
+        assert!(others.len() >= 2, "{others:?}");
+        let first = others[0];
+        let first_name =
+            document.read_with(cx, |doc, _| doc.scene().item(first).unwrap().name.clone());
+        assert_ne!(first, title);
+
+        // The top edge of the first sibling: the title moves before it, still in the header.
+        drag_row("title", &first_name, 0.1, cx);
+        let after = siblings(&document, title, cx);
+        assert_eq!(after.first(), Some(&title));
+        // The bottom edge of the same row: just after it.
+        drag_row("title", &first_name, 0.9, cx);
+        let after = siblings(&document, title, cx);
+        assert_eq!(&after[..2], &[first, title]);
+        assert_eq!(after.len(), before.len());
+        document.read_with(cx, |doc, _| {
+            assert_eq!(doc.scene().item(title).unwrap().parent, Some(header))
+        });
+
+        // The top edge of the header: the title moves out, just before it.
+        drag_row("title", "header", 0.1, cx);
+        let outer = siblings(&document, header, cx);
+        let at = outer.iter().position(|c| *c == header).unwrap();
+        assert!(at > 0 && outer[at - 1] == title, "{outer:?}");
+
+        // The middle of the header: back inside it, last.
+        drag_row("title", "header", 0.5, cx);
+        assert_eq!(siblings(&document, title, cx).last(), Some(&title));
+        document.read_with(cx, |doc, _| {
+            assert_eq!(doc.scene().item(title).unwrap().parent, Some(header))
+        });
+    }
+
+    #[gpui::test]
+    fn folding_hides_children_until_one_is_selected(cx: &mut TestAppContext) {
+        let (workspace, document, cx) = setup(cx);
+        let title = id(&document, "title", cx);
+        assert!(cx.debug_bounds("navigator-title").is_some());
+        let fold = cx.debug_bounds("nav-fold-header").unwrap().center();
+        cx.simulate_click(fold, Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigator-title").is_none(), "folded away");
+        document.read_with(cx, |doc, cx| {
+            assert!(
+                doc.selection().read(cx).items().is_empty()
+                    || !doc.selection().read(cx).contains(title)
+            )
+        });
+
+        // Selecting the title elsewhere, as on the canvas, unfolds its parent.
+        let selection = document.read_with(cx, |doc, _| doc.selection().clone());
+        selection.update(cx, |s, cx| s.select(title, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("navigator-title").is_some(), "revealed");
+        let _ = workspace;
+    }
+
+    #[gpui::test]
+    fn hovering_a_row_previews_the_item(cx: &mut TestAppContext) {
+        let (_, _, cx) = setup(cx);
+        let row = cx.debug_bounds("navigator-header").unwrap().center();
+        cx.simulate_mouse_move(row, None, Modifiers::none());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("item-preview").is_some(),
+            "the preview shows after a pause"
+        );
     }
 }

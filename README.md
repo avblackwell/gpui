@@ -12,7 +12,10 @@ The window shows a sample scene from the shared document model:
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder,
   ← moves the selection out of its parent and → into the item above it; drag rows onto
-  another row to move them inside it. Each row has ⇄ (export the item as a `property alias`
+  the middle of another row to move them inside it, or onto its top or bottom edge to place
+  them just before or after it (a line shows where they land). ▾ and ▸ fold and unfold an
+  item's children; selecting a folded item elsewhere unfolds its parents and scrolls it into
+  view. Hovering a row shows a preview of the item with its type and size. Each row has ⇄ (export the item as a `property alias`
   of the component), ◉ (hide it on the canvas) and □ (lock it, so clicks on the canvas pass
   through it and its children). Right-click (or ⋯) for Arrange (Bring to Front, Bring
   Forward, Send Backward, Send to Back, Reverse), Isolate Selection (Shift+B: only the

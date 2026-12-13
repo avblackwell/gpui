@@ -148,6 +148,133 @@ pub fn move_into(document: &Entity<Document>, ids: Vec<ItemId>, target: ItemId, 
     });
 }
 
+/// Where rows dragged onto a row land: before it, inside it or after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropZone {
+    Before,
+    Into,
+    After,
+}
+
+impl DropZone {
+    /// The zone for a pointer `fraction` of the way down a row: the top and bottom
+    /// quarters place the rows beside it, the middle inside it. The root only takes
+    /// rows inside it.
+    pub fn at(fraction: f32, is_root: bool) -> DropZone {
+        if is_root {
+            DropZone::Into
+        } else if fraction < 0.25 {
+            DropZone::Before
+        } else if fraction > 0.75 {
+            DropZone::After
+        } else {
+            DropZone::Into
+        }
+    }
+}
+
+/// Whether `ids` can be dropped in `zone` of `target`.
+pub fn can_drop(scene: &SceneDocument, ids: &[ItemId], target: ItemId, zone: DropZone) -> bool {
+    match zone {
+        DropZone::Into => can_move_into(scene, ids, target),
+        DropZone::Before | DropZone::After => {
+            scene
+                .item(target)
+                .and_then(|t| t.parent)
+                .is_some_and(|parent| can_move_into(scene, ids, parent))
+                && !ids.contains(&target)
+        }
+    }
+}
+
+/// Drops rows on `target`: inside it, or as its siblings just before or after it, in
+/// tree order. One undoable step.
+pub fn drop_rows(
+    document: &Entity<Document>,
+    ids: Vec<ItemId>,
+    target: ItemId,
+    zone: DropZone,
+    cx: &mut App,
+) {
+    if zone == DropZone::Into {
+        return move_into(document, ids, target, cx);
+    }
+    document.update(cx, |doc, cx| {
+        let scene = doc.scene();
+        if !can_drop(scene, &ids, target, zone) {
+            return;
+        }
+        let Some(parent) = scene.item(target).and_then(|t| t.parent) else {
+            return;
+        };
+        // Tree order, and no item whose ancestor moves with it.
+        let ordered: Vec<ItemId> = scene
+            .flatten()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| ids.contains(id))
+            .filter(|id| {
+                !ids.iter()
+                    .any(|other| other != id && scene.is_ancestor_or_self(*other, *id))
+            })
+            .collect();
+        let label = if ordered.len() == 1 {
+            format!(
+                "Move {}",
+                scene.item(ordered[0]).map_or("", |i| i.name.as_str())
+            )
+        } else {
+            format!("Move {} items", ordered.len())
+        };
+        let _ = doc.transact(label, Some(ordered.clone()), cx, |tx| {
+            // Each item lands after the one placed before it.
+            let (mut anchor, mut after) = (target, zone == DropZone::After);
+            for id in ordered {
+                let scene = tx.doc();
+                let Some(at) = scene.index_in_parent(anchor) else {
+                    continue;
+                };
+                let mut index = at + usize::from(after);
+                if scene.item(id).and_then(|i| i.parent) == Some(parent)
+                    && scene.index_in_parent(id).is_some_and(|cur| cur < index)
+                {
+                    index -= 1;
+                }
+                tx.apply(Op::MoveItem {
+                    id,
+                    new_parent: parent,
+                    index,
+                })?;
+                (anchor, after) = (id, true);
+            }
+            Ok(())
+        });
+    });
+}
+
+/// The tree rows left showing when the items in `collapsed` hide their children.
+pub fn visible_rows(
+    rows: &[(ItemId, usize)],
+    collapsed: &std::collections::HashSet<ItemId>,
+) -> Vec<(ItemId, usize)> {
+    let mut out = Vec::with_capacity(rows.len());
+    // The depth of the collapsed row whose subtree is being skipped.
+    let mut skip_below: Option<usize> = None;
+    for &(id, depth) in rows {
+        if let Some(d) = skip_below {
+            if depth > d {
+                continue;
+            }
+            skip_below = None;
+        }
+        out.push((id, depth));
+        if collapsed.contains(&id) {
+            skip_below = Some(depth);
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrange {
     BringToFront,
@@ -409,6 +536,70 @@ mod tests {
             assert!(bare.contains(&root) && !hidden.contains(&a));
             show_all(&doc, cx);
             assert!(doc.read(cx).isolated().is_none());
+        });
+    }
+    #[test]
+    fn collapsed_rows_hide_their_subtree() {
+        let c = ids(5);
+        let rows = vec![(c[0], 0), (c[1], 1), (c[2], 2), (c[3], 1), (c[4], 2)];
+        let collapsed = [c[1]].into_iter().collect();
+        assert_eq!(
+            visible_rows(&rows, &collapsed),
+            vec![(c[0], 0), (c[1], 1), (c[3], 1), (c[4], 2)]
+        );
+        let collapsed = [c[0]].into_iter().collect();
+        assert_eq!(visible_rows(&rows, &collapsed), vec![(c[0], 0)]);
+        assert_eq!(DropZone::at(0.1, false), DropZone::Before);
+        assert_eq!(DropZone::at(0.5, false), DropZone::Into);
+        assert_eq!(DropZone::at(0.9, false), DropZone::After);
+        assert_eq!(DropZone::at(0.1, true), DropZone::Into);
+    }
+
+    #[gpui::test]
+    fn dropping_rows_between_siblings(cx: &mut TestAppContext) {
+        let doc = cx.new(|cx| {
+            let selection = cx.new(|_| Selection::default());
+            let qml = "import QtQuick\nItem {\n    id: root\n    Rectangle { id: a }\n    Rectangle { id: b }\n    Rectangle { id: c }\n    Item { id: g\n        Rectangle { id: d }\n    }\n}\n";
+            Document::new(scene::SceneDocument::from_qml(qml).unwrap().document, selection)
+        });
+        cx.update(|cx| {
+            let find = |name: &str, cx: &App| doc.read(cx).scene().find_by_name(name).unwrap().id;
+            let (a, b, c, g, d, root) = (
+                find("a", cx),
+                find("b", cx),
+                find("c", cx),
+                find("g", cx),
+                find("d", cx),
+                find("root", cx),
+            );
+            let children =
+                |id: ItemId, cx: &App| doc.read(cx).scene().item(id).unwrap().children.clone();
+            // Down past a sibling.
+            drop_rows(&doc, vec![a], c, DropZone::After, cx);
+            assert_eq!(children(root, cx), vec![b, c, a, g]);
+            // Up before a sibling, two at once keep their order.
+            drop_rows(&doc, vec![a, c], b, DropZone::Before, cx);
+            assert_eq!(children(root, cx), vec![c, a, b, g]);
+            // Out of a parent, beside an item elsewhere.
+            drop_rows(&doc, vec![d], c, DropZone::Before, cx);
+            assert_eq!(children(root, cx), vec![d, c, a, b, g]);
+            assert!(children(g, cx).is_empty());
+            // Into another parent, beside its child.
+            drop_rows(&doc, vec![d], g, DropZone::Into, cx);
+            drop_rows(&doc, vec![b], d, DropZone::After, cx);
+            assert_eq!(children(g, cx), vec![d, b]);
+            // Not beside the root, nor inside itself.
+            assert!(!can_drop(
+                doc.read(cx).scene(),
+                &[a],
+                root,
+                DropZone::Before
+            ));
+            assert!(!can_drop(doc.read(cx).scene(), &[g], d, DropZone::After));
+            // One undo step per drop.
+            doc.update(cx, |doc, cx| doc.undo(cx));
+            assert_eq!(children(root, cx), vec![c, a, b, g]);
+            assert_eq!(children(g, cx), vec![d]);
         });
     }
 }
