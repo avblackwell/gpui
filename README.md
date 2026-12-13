@@ -15,7 +15,10 @@ The window shows a sample scene from the shared document model:
   the middle of another row to move them inside it, or onto its top or bottom edge to place
   them just before or after it (a line shows where they land). ▾ and ▸ fold and unfold an
   item's children; selecting a folded item elsewhere unfolds its parents and scrolls it into
-  view. Hovering a row shows a preview of the item with its type and size. Each row has ⇄ (export the item as a `property alias`
+  view. Hovering a row shows a preview of the item with its type and size. The ⋯ menu's display
+  options colorize icons by kind, show reference nodes (a ↪ row under an item for each
+  property that names another item, such as `anchors.centerIn: card`; click it to select
+  that item), hide invisible items and reverse the order to list the topmost child first. Each row has ⇄ (export the item as a `property alias`
   of the component), ◉ (hide it on the canvas) and □ (lock it, so clicks on the canvas pass
   through it and its children). Right-click (or ⋯) for Arrange (Bring to Front, Bring
   Forward, Send Backward, Send to Back, Reverse), Isolate Selection (Shift+B: only the
