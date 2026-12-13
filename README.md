@@ -204,7 +204,8 @@ The window shows a sample scene from the shared document model:
   go to the system menu bar.
 - **Issues and Output**: the Issues view lists the open file's problems: code that does
   not parse, UI file rules it breaks, bindings that read names nothing defines, objects
-  the editor keeps as code, and images whose file is missing. Click one to select its item
+  the editor keeps as code (except popups, dialogs, menus, tooltips and input handlers,
+  which draw nothing until used), and images whose file is missing. Click one to select its item
   or show its line in Code; the status bar counts errors and warnings and opens the view.
   The Output view shows what the live preview prints (standard error in red) and every
   message from the status bar.
