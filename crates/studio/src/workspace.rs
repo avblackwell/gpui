@@ -20,7 +20,7 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    canvas::Canvas, curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
+    assets::AssetsView, canvas::Canvas, curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
     states::StatesView, timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
@@ -38,6 +38,7 @@ pub struct Workspace {
     document: Entity<Document>,
     focus_handle: FocusHandle,
     navigator: Entity<Navigator>,
+    assets: Entity<AssetsView>,
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
@@ -106,6 +107,7 @@ impl Workspace {
         Self {
             focus_handle: cx.focus_handle(),
             navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
+            assets: cx.new(|cx| AssetsView::new(document.clone(), cx)),
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
             timeline,
@@ -439,9 +441,19 @@ impl Render for Workspace {
                 div()
                     .w(theme::NAVIGATOR_WIDTH)
                     .flex_none()
+                    .flex()
+                    .flex_col()
                     .border_r_1()
                     .border_color(theme::border())
-                    .child(self.navigator.clone()),
+                    .child(div().flex_1().min_h_0().child(self.navigator.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .child(self.assets.clone()),
+                    ),
             )
             .child(center)
             .child(

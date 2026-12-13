@@ -5157,7 +5157,10 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "imagesize",
  "scene",
+ "tempfile",
+ "ttf-parser",
  "unicode-segmentation",
 ]
 
