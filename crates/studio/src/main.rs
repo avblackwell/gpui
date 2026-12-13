@@ -3,6 +3,7 @@
 mod actions;
 mod commands;
 mod document;
+mod files;
 mod panels;
 mod selection;
 mod text_field;
@@ -17,6 +18,8 @@ use workspace::Workspace;
 
 fn main() {
     env_logger::init();
+    // `studio path/to/file.scene.ron` opens that file.
+    let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     gpui_platform::application().run(|cx: &mut App| {
         actions::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
@@ -30,7 +33,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let workspace = cx.new(Workspace::new);
+                let workspace = cx.new(|cx| Workspace::new(path, window, cx));
                 // Focus the workspace so its key bindings (undo, redo, delete) work at once.
                 window.focus(&workspace.focus_handle(cx), cx);
                 workspace

@@ -1,4 +1,4 @@
-//! A small sample scene, shown until save and load exist.
+//! A small sample scene, shown when the editor starts without a file.
 
 use std::sync::Arc;
 

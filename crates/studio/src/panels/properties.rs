@@ -168,9 +168,14 @@ impl Properties {
 
     /// Commits every field with a pending edit. Called before the fields are rebuilt for
     /// another item, so clicking elsewhere never loses a half-typed value.
-    fn commit_drafts(&mut self, cx: &mut Context<Self>) {
+    /// Commits text typed into fields but not yet entered, such as before saving.
+    pub fn commit_drafts(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = &self.fields else { return };
         let id = fields.id;
+        // After opening another file the fields may show an item that no longer exists.
+        if !self.document.read(cx).scene().contains(id) {
+            return;
+        }
         let name = fields.name.clone();
         let props: Vec<_> = fields.props.values().cloned().collect();
         let draft = |field: &Entity<TextField>, cx: &Context<Self>| {

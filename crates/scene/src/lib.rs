@@ -4,11 +4,13 @@
 //! typed base property values and named [`State`]s that override them. It is only ever
 //! changed through primitive [`Op`]s, each of which returns its own inverse when applied,
 //! so undo is replaying inverses. [`History`] records committed edits and [`Gesture`]
-//! covers edits that span many input events, such as drags.
+//! covers edits that span many input events, such as drags. [`SceneDocument::to_ron`] and
+//! [`SceneDocument::from_ron`] save and load it.
 //!
 //! This crate has no GPUI dependency; the editor wraps it in a GPUI entity.
 
 mod document;
+mod file;
 mod history;
 mod id;
 mod op;
@@ -17,7 +19,8 @@ mod types;
 mod value;
 
 pub use document::{Item, SceneDocument, State};
-pub use history::{Gesture, History, Restored, COALESCE_WINDOW};
+pub use file::{LoadError, FILE_EXTENSION, FORMAT_VERSION};
+pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ItemId, StateId};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
 pub use types::{PropSpec, TypeInfo, TypeRegistry};

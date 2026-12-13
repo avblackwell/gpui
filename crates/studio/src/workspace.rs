@@ -1,16 +1,23 @@
 //! The root view: toolbar on top, the four panels in the middle, status bar at the bottom.
 //!
 //! The workspace creates the shared `Document` and `Selection` entities and hands each
-//! panel a handle. It handles the editor-wide actions, such as undo and redo.
+//! panel a handle. It handles the editor-wide actions, such as undo and redo, and new,
+//! open and save.
+
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Window,
+    div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Task,
+    Window,
 };
 use scene::sample;
 
-use crate::actions::{Cancel, DeleteSelection, Redo, Undo};
+use crate::actions::{Cancel, DeleteSelection, NewFile, OpenFile, Redo, Save, SaveAs, Undo};
 use crate::commands;
 use crate::document::Document;
+use crate::files;
 use crate::panels::{
     canvas::Canvas, navigator::Navigator, properties::Properties, small_button, timeline::Timeline,
 };
@@ -24,20 +31,111 @@ pub struct Workspace {
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
+    /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
+    /// the shortcut again does not stack a second dialog on top.
+    file_busy: Rc<Cell<bool>>,
+    /// The window title last set, to avoid setting it on every frame.
+    window_title: String,
 }
 
 impl Workspace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    /// Opens `path` if given; otherwise starts with the sample scene.
+    pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
+        let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
+        if let Some(path) = path {
+            files::open_path(document.clone(), path, cx).detach();
+        }
+
+        // Closing the window with unsaved changes asks first.
+        let closing = Rc::new(Cell::new(false));
+        window.on_window_should_close(cx, {
+            let document = document.clone();
+            let properties = properties.clone();
+            move |window, cx| {
+                if closing.get() {
+                    return true;
+                }
+                properties.update(cx, |properties, cx| properties.commit_drafts(cx));
+                if !document.read(cx).is_dirty() {
+                    return true;
+                }
+                let confirm = files::confirm_discard(document.clone(), window, cx);
+                let closing = closing.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        if confirm.await {
+                            closing.set(true);
+                            cx.update(|window, _| window.remove_window()).ok();
+                        }
+                    })
+                    .detach();
+                false
+            }
+        });
+
         Self {
             focus_handle: cx.focus_handle(),
             navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
-            properties: cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx)),
+            properties,
             timeline: cx.new(|_| Timeline::new()),
             document,
+            file_busy: Rc::new(Cell::new(false)),
+            window_title: String::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    /// Runs a new, open or save flow, unless one is already running. Text typed into a
+    /// property field but not yet entered is committed first, so it is saved (or counts
+    /// as an unsaved change).
+    fn run_file_flow<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        flow: impl FnOnce(Entity<Document>, &mut Window, &mut App) -> Task<T>,
+    ) {
+        if self.file_busy.get() {
+            return;
+        }
+        self.properties
+            .update(cx, |properties, cx| properties.commit_drafts(cx));
+        self.file_busy.set(true);
+        let task = flow(self.document.clone(), window, cx);
+        let busy = self.file_busy.clone();
+        cx.spawn(async move |this, cx| {
+            task.await;
+            busy.set(false);
+            // Re-enable the file buttons.
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_file_flow(window, cx, files::new_document);
+    }
+
+    fn open_file(&mut self, _: &OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_file_flow(window, cx, files::open);
+    }
+
+    fn save(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_file_flow(window, cx, |doc, window, cx| {
+            files::save(doc, false, window, cx)
+        });
+    }
+
+    fn save_as(&mut self, _: &SaveAs, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_file_flow(window, cx, |doc, window, cx| {
+            files::save(doc, true, window, cx)
+        });
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
@@ -102,6 +200,7 @@ impl Workspace {
             states.push(state_chip("named", name, Some(id), cx).into_any_element());
         }
 
+        let file_idle = !self.file_busy.get();
         div()
             .flex()
             .flex_none()
@@ -112,6 +211,21 @@ impl Workspace {
             .bg(theme::panel_bg())
             .border_b_1()
             .border_color(theme::border())
+            .child(
+                small_button("new", "New", file_idle).on_click(
+                    cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
+                ),
+            )
+            .child(
+                small_button("open", "Open…", file_idle).on_click(
+                    cx.listener(|this, _, window, cx| this.open_file(&OpenFile, window, cx)),
+                ),
+            )
+            .child(
+                small_button("save", "Save", file_idle)
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+            )
+            .child(div().w(px(12.)))
             .child(
                 small_button("undo", "↶ Undo", can_undo)
                     .on_click(cx.listener(|this, _, window, cx| this.undo(&Undo, window, cx))),
@@ -156,7 +270,9 @@ impl Workspace {
             .text_color(gpui::white())
             .child(text)
             .child(format!(
-                "{} items  ·  revision {}",
+                "{}{}  ·  {} items  ·  revision {}",
+                doc.display_name(),
+                if doc.is_dirty() { " (modified)" } else { "" },
                 doc.scene().item_count(),
                 doc.scene().revision()
             ))
@@ -170,7 +286,17 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = {
+            let doc = self.document.read(cx);
+            let dirty = if doc.is_dirty() { "*" } else { "" };
+            format!("{}{dirty} - Design Studio", doc.display_name())
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
+
         let center = div()
             .flex()
             .flex_col()
@@ -215,6 +341,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::delete_selection))
+            .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::save_as))
             .flex()
             .flex_col()
             .size_full()

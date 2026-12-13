@@ -214,3 +214,109 @@ proptest! {
         prop_assert_eq!(&doc, &end);
     }
 }
+
+/// What a random editing session does at each step.
+#[derive(Clone, Debug)]
+enum Action {
+    Edit(Step),
+    Undo,
+    Redo,
+    Save,
+}
+
+fn action() -> impl Strategy<Value = Action> {
+    prop_oneof![
+        6 => step().prop_map(Action::Edit),
+        2 => Just(Action::Undo),
+        1 => Just(Action::Redo),
+        1 => Just(Action::Save),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Mixes edits, undo, redo and saves. Whenever the history says the document is
+    /// clean it must equal what was saved, and every document survives a save and load.
+    #[test]
+    fn clean_means_saved_and_files_round_trip(
+        actions in prop::collection::vec(action(), 1..60),
+        limit in 1usize..8,
+    ) {
+        let mut doc = sample::screen01();
+        let mut saved = doc.clone();
+        let mut history: History<()> = History::with_limit(limit);
+        let mut now = Instant::now();
+        prop_assert!(!history.is_dirty());
+
+        for action in actions {
+            now += Duration::from_millis(300);
+            match action {
+                Action::Edit(step) => {
+                    let Some(op) = op_for(&doc, &step) else { continue };
+                    if let Ok(applied) = doc.apply_all([op]) {
+                        // Coalescing is on, so rapid edits of one property merge.
+                        history.record(&mut doc, "Edit", applied, (), (), true, now);
+                    }
+                }
+                Action::Undo => { history.undo(&mut doc).unwrap(); }
+                Action::Redo => { history.redo(&mut doc).unwrap(); }
+                Action::Save => {
+                    let text = doc.to_ron();
+                    let loaded = SceneDocument::from_ron(&text).unwrap();
+                    prop_assert_eq!(&loaded, &doc);
+                    history.mark_saved();
+                    saved = doc.clone();
+                }
+            }
+            if !history.is_dirty() {
+                prop_assert_eq!(&doc, &saved);
+            }
+        }
+        let loaded = SceneDocument::from_ron(&doc.to_ron()).unwrap();
+        prop_assert_eq!(&loaded, &doc);
+    }
+}
+
+#[test]
+fn undo_back_to_the_save_point_is_clean() {
+    let mut doc = sample::screen01();
+    let mut history: History<()> = History::new();
+    let title = doc.find_by_name("title").unwrap().id;
+    let set_x = |doc: &mut SceneDocument, x: f64| {
+        doc.apply_all([Op::SetProp {
+            id: title,
+            state: None,
+            prop: "x".into(),
+            value: Some(PropValue::Number(x)),
+        }])
+        .unwrap()
+    };
+    let now = Instant::now();
+
+    let applied = set_x(&mut doc, 1.);
+    history.record(&mut doc, "Set x", applied, (), (), true, now);
+    assert!(history.is_dirty());
+    history.mark_saved();
+    assert!(!history.is_dirty());
+
+    // Within the coalescing window, but the saved step is never merged into.
+    let applied = set_x(&mut doc, 2.);
+    history.record(&mut doc, "Set x", applied, (), (), true, now);
+    assert!(history.is_dirty());
+    history.undo(&mut doc).unwrap();
+    assert!(!history.is_dirty());
+    history.undo(&mut doc).unwrap();
+    assert!(history.is_dirty(), "before the save point");
+    history.redo(&mut doc).unwrap();
+    assert!(!history.is_dirty(), "redo back to the save point");
+
+    // A save that captured its position before a coalesced edit stays dirty.
+    let applied = set_x(&mut doc, 3.);
+    history.record(&mut doc, "Set x", applied, (), (), true, now);
+    let position = history.position();
+    let applied = set_x(&mut doc, 4.);
+    history.record(&mut doc, "Set x", applied, (), (), true, now);
+    history.mark_saved_at(position);
+    assert!(history.is_dirty());
+}

@@ -35,6 +35,9 @@ impl CoalesceKey {
 /// can restore what was selected.
 #[derive(Clone, Debug)]
 struct Entry<M> {
+    /// Names the document content right after this step. A step that changes (by
+    /// coalescing) gets a fresh id, so a save point never names content it did not see.
+    id: u64,
     label: String,
     ops: Vec<Op>,
     inverses: Vec<Op>,
@@ -53,12 +56,23 @@ pub struct Restored<M> {
     pub changes: Changes,
 }
 
-/// The undo and redo stacks.
+/// A point in the history: which document content undo and redo have reached. Compare
+/// positions to tell whether the document matches what was saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position(u64);
+
+/// The undo and redo stacks, and the position that was last saved.
 #[derive(Clone, Debug)]
 pub struct History<M> {
     undo: Vec<Entry<M>>,
     redo: Vec<Entry<M>>,
     limit: usize,
+    next_id: u64,
+    /// The position of an empty undo stack. Starts at 0; when the oldest step is dropped
+    /// to stay within the limit, it becomes that step's id, since undoing everything now
+    /// stops at the content right after it.
+    base: u64,
+    saved: Position,
 }
 
 impl<M: Clone> Default for History<M> {
@@ -78,7 +92,38 @@ impl<M: Clone> History<M> {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: limit.max(1),
+            next_id: 1,
+            base: 0,
+            saved: Position(0),
         }
+    }
+
+    fn fresh_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Where undo and redo stand now.
+    pub fn position(&self) -> Position {
+        Position(self.undo.last().map_or(self.base, |entry| entry.id))
+    }
+
+    /// Records that the document was saved as it is now.
+    pub fn mark_saved(&mut self) {
+        self.saved = self.position();
+    }
+
+    /// Records that the document was saved as it was at `position`. For saves that write
+    /// in the background: edits made while writing leave the document dirty.
+    pub fn mark_saved_at(&mut self, position: Position) {
+        self.saved = position;
+    }
+
+    /// Whether the document differs from what was last saved. Undoing back to the saved
+    /// content makes it clean again; so does redoing forward to it.
+    pub fn is_dirty(&self) -> bool {
+        self.position() != self.saved
     }
 
     pub fn can_undo(&self) -> bool {
@@ -101,9 +146,15 @@ impl<M: Clone> History<M> {
         self.undo.len()
     }
 
+    /// Drops every step. The document stays dirty if it was.
     pub fn clear(&mut self) {
+        let dirty = self.is_dirty();
         self.undo.clear();
         self.redo.clear();
+        self.base = self.fresh_id();
+        if !dirty {
+            self.saved = self.position();
+        }
     }
 
     /// Records an edit that was already applied to `doc`, clears redo and bumps the
@@ -132,9 +183,15 @@ impl<M: Clone> History<M> {
         } else {
             None
         };
+        let id = self.fresh_id();
+        let saved = self.saved;
         if let (Some(key), Some(last)) = (&key, self.undo.last_mut()) {
-            if last.coalesce.as_ref() == Some(key) && now.duration_since(last.at) <= COALESCE_WINDOW
+            // Never merge into the step that was saved, so undo can get back to it.
+            if last.coalesce.as_ref() == Some(key)
+                && now.duration_since(last.at) <= COALESCE_WINDOW
+                && Position(last.id) != saved
             {
+                last.id = id;
                 last.ops.extend(applied.ops);
                 last.inverses.extend(applied.inverses);
                 last.after = after;
@@ -143,6 +200,7 @@ impl<M: Clone> History<M> {
             }
         }
         self.undo.push(Entry {
+            id,
             label: label.into(),
             ops: applied.ops,
             inverses: applied.inverses,
@@ -152,7 +210,8 @@ impl<M: Clone> History<M> {
             at: now,
         });
         if self.undo.len() > self.limit {
-            self.undo.remove(0);
+            let dropped = self.undo.remove(0);
+            self.base = dropped.id;
         }
     }
 
