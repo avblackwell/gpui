@@ -1443,7 +1443,7 @@ impl Render for Canvas {
         // A newly shown file starts at 100%, or zoomed to fit when it is larger.
         let (serial, root) = {
             let doc = self.document.read(cx);
-            let eval = Evaluator::new(doc.scene(), None);
+            let eval = Evaluator::new(doc.scene(), None).with_default_root_size();
             (doc.file_serial(), eval.geometry(doc.scene().root()).size)
         };
         let surface = self.surface.get().size;
@@ -1493,6 +1493,7 @@ impl Render for Canvas {
                 .with_override(root_id, "width", PropValue::Number(w))
                 .with_override(root_id, "height", PropValue::Number(h));
         }
+        let eval = eval.with_default_root_size();
         let (hidden, bare) = document.canvas_filter();
         let locked: HashSet<ItemId> = document
             .scene()
