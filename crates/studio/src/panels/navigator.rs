@@ -6,12 +6,14 @@
 //!
 //! Rows with children fold and unfold. Dragging rows onto the top or bottom edge of
 //! another row places them before or after it; onto its middle, inside it. Hovering a row
-//! shows a preview of the item.
+//! shows a preview of the item. The ⋯ menu's display options colour icons by kind, list
+//! the items each item's properties refer to as reference rows, hide invisible items and
+//! list children topmost first.
 
 use std::collections::HashSet;
 
 use gpui::{
-    anchored, deferred, div, prelude::*, px, uniform_list, Context, Entity, FocusHandle, Hsla,
+    anchored, deferred, div, prelude::*, px, uniform_list, App, Context, Entity, FocusHandle, Hsla,
     IntoElement, MouseButton, Pixels, Point, Render, ScrollStrategy, SharedString, Subscription,
     UniformListScrollHandle, Window,
 };
@@ -121,11 +123,10 @@ impl Render for ItemPreview {
 pub struct Navigator {
     document: Entity<Document>,
     selection: Entity<Selection>,
-    /// The whole tree flattened to `(item, depth)` rows, rebuilt only when the structure
-    /// changes.
-    all_rows: Vec<(ItemId, usize)>,
-    /// The rows showing: `all_rows` without the children of folded items.
-    rows: Vec<(ItemId, usize)>,
+    /// The rows showing: the tree in `options`' order and filter, without the children
+    /// of folded items.
+    rows: Vec<nav::TreeRow>,
+    options: nav::TreeOptions,
     /// Items whose children are folded away.
     collapsed: HashSet<ItemId>,
     /// Where dragged rows would land, while a row drag is over the tree.
@@ -163,19 +164,18 @@ impl Navigator {
                 structure_changed, ..
             } = event;
             if *structure_changed {
-                this.all_rows = document.read(cx).scene().flatten();
                 let scene = document.read(cx).scene();
                 this.collapsed.retain(|id| scene.item(*id).is_some());
-                this.update_rows();
             }
+            // References and visibility follow property values, so any change counts.
+            this.update_rows(cx);
         });
         let on_select = cx.observe(&selection, |this, _, cx| this.reveal_selection(cx));
-        let all_rows = document.read(cx).scene().flatten();
-        Self {
+        let mut this = Self {
             document,
             selection,
-            rows: all_rows.clone(),
-            all_rows,
+            rows: Vec::new(),
+            options: nav::TreeOptions::default(),
             collapsed: HashSet::new(),
             drop_hint: None,
             scroll: UniformListScrollHandle::new(),
@@ -183,11 +183,25 @@ impl Navigator {
             menu: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: [on_change, on_select],
-        }
+        };
+        this.update_rows(cx);
+        this
     }
 
-    fn update_rows(&mut self) {
-        self.rows = nav::visible_rows(&self.all_rows, &self.collapsed);
+    fn update_rows(&mut self, cx: &App) {
+        let doc = self.document.read(cx);
+        self.rows = nav::tree_rows(doc.scene(), &self.collapsed, self.options, |id| {
+            doc.resolve(id, "visible")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+        });
+    }
+
+    /// Changes how the tree is listed.
+    pub fn set_options(&mut self, options: nav::TreeOptions, cx: &mut Context<Self>) {
+        self.options = options;
+        self.update_rows(cx);
+        cx.notify();
     }
 
     /// Folds or unfolds an item's children.
@@ -195,7 +209,7 @@ impl Navigator {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
         }
-        self.update_rows();
+        self.update_rows(cx);
         cx.notify();
     }
 
@@ -213,17 +227,17 @@ impl Navigator {
             }
         }
         if changed {
-            self.update_rows();
+            self.update_rows(cx);
         }
-        if let Some(ix) = selected
-            .first()
-            .and_then(|id| self.rows.iter().position(|(row, _)| row == id))
-        {
+        if let Some(ix) = selected.first().and_then(|id| {
+            self.rows
+                .iter()
+                .position(|row| row.id == *id && row.reference.is_none())
+        }) {
             self.scroll.scroll_to_item(ix, ScrollStrategy::Top);
         }
         cx.notify();
     }
-
 
     fn icon_button(
         id: SharedString,
@@ -253,7 +267,7 @@ impl Navigator {
         range: std::ops::Range<usize>,
         _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<impl IntoElement> {
+    ) -> Vec<gpui::AnyElement> {
         let doc = self.document.read(cx);
         let scene = doc.scene();
         let selection = self.selection.read(cx);
@@ -262,8 +276,34 @@ impl Navigator {
         self.rows[range.clone()]
             .iter()
             .zip(range)
-            .filter_map(|(&(id, depth), ix)| {
+            .filter_map(|(row, ix)| {
+                let (id, depth) = (row.id, row.depth);
                 let item = scene.item(id)?;
+                if let Some(prop) = &row.reference {
+                    // A reference row: the item a property of the row's owner names.
+                    return Some(
+                        div()
+                            .id(("navigator-ref", ix))
+                            .debug_selector(|| format!("navigator-ref-{prop}-{}", item.name))
+                            .flex()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .h(theme::ROW_HEIGHT)
+                            .pl(px(16. + 14. * depth as f32))
+                            .text_xs()
+                            .text_color(theme::text_muted())
+                            .cursor_pointer()
+                            .hover(|row| row.bg(theme::header_bg()))
+                            .child("↪")
+                            .child(div().italic().child(format!("{prop}:")))
+                            .child(div().text_color(theme::text()).child(item.name.clone()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selection.update(cx, |s, cx| s.select(id, cx));
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 let selected = selection.contains(id);
                 let visible = doc
                     .resolve(id, "visible")
@@ -503,7 +543,8 @@ impl Navigator {
                                     nav::toggle_flag(&this.document, id, Flag::Locked, cx)
                                 },
                             )),
-                        ),
+                        )
+                        .into_any_element(),
                 )
             })
             .collect()
@@ -527,6 +568,7 @@ impl Navigator {
         let row = |id: &'static str, label: String, enabled: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_string())
                 .px_3()
                 .h(px(22.))
                 .flex()
@@ -555,6 +597,59 @@ impl Navigator {
             .text_color(theme::text())
             .occlude()
             .on_mouse_down_out(cx.listener(move |this, _, _, cx| close(this, cx)));
+        // Display options, ticked when on.
+        let options = self.options;
+        let colorize = self.colorize;
+        let tick = |on: bool, label: &str| format!("{}  {label}", if on { "✓" } else { "  " });
+        menu = menu
+            .child(
+                row("nav-opt-color", tick(colorize, "Colorize Icons"), true).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.colorize = !this.colorize;
+                        close(this, cx);
+                    },
+                )),
+            )
+            .child(
+                row(
+                    "nav-opt-refs",
+                    tick(options.references, "Show Reference Nodes"),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut o = this.options;
+                    o.references = !o.references;
+                    this.set_options(o, cx);
+                    close(this, cx);
+                })),
+            )
+            .child(
+                row(
+                    "nav-opt-invisible",
+                    tick(options.show_invisible, "Show Invisible Items"),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut o = this.options;
+                    o.show_invisible = !o.show_invisible;
+                    this.set_options(o, cx);
+                    close(this, cx);
+                })),
+            )
+            .child(
+                row(
+                    "nav-opt-reverse",
+                    tick(options.reverse, "Reverse Order (Topmost First)"),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut o = this.options;
+                    o.reverse = !o.reverse;
+                    this.set_options(o, cx);
+                    close(this, cx);
+                })),
+            )
+            .child(div().my_1().h(px(1.)).bg(theme::border()));
         for (i, how) in Arrange::ALL.into_iter().enumerate() {
             let ids = ["arr-0", "arr-1", "arr-2", "arr-3", "arr-4"];
             menu = menu.child(row(ids[i], how.label().into(), has).on_click(cx.listener(
@@ -759,13 +854,13 @@ impl Render for Navigator {
                             }),
                         ))
                         .child(
-                            small_button("navigator-arrange", "⋯", has_selection).on_click(
-                                cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            small_button("navigator-arrange", "⋯", true)
+                                .debug_selector(|| "navigator-arrange".into())
+                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                                     let p = event.position();
                                     this.menu = Some(p);
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         ),
                 );
 
@@ -935,5 +1030,55 @@ mod tests {
             cx.debug_bounds("item-preview").is_some(),
             "the preview shows after a pause"
         );
+    }
+
+    #[gpui::test]
+    fn display_options_show_references_and_hide_invisible_items(cx: &mut TestAppContext) {
+        let (_, document, cx) = setup(cx);
+        let (footer, header) = (id(&document, "footer", cx), id(&document, "header", cx));
+        document.update(cx, |doc, cx| {
+            doc.transact("test", None, cx, |tx| {
+                tx.apply(scene::Op::SetFileBinding {
+                    id: footer,
+                    name: "anchors.fill".into(),
+                    value: Some("header".into()),
+                })?;
+                tx.apply(scene::Op::SetProp {
+                    id: footer,
+                    state: None,
+                    prop: "visible".into(),
+                    value: Some(scene::PropValue::Bool(false)),
+                })
+            })
+            .unwrap();
+        });
+        cx.run_until_parked();
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let at = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("no {selector}"))
+                .center();
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        assert!(cx
+            .debug_bounds("navigator-ref-anchors.fill-header")
+            .is_none());
+        click("navigator-arrange", cx);
+        click("nav-opt-refs", cx);
+        assert!(cx
+            .debug_bounds("navigator-ref-anchors.fill-header")
+            .is_some());
+
+        // A reference row selects the item it names.
+        click("navigator-ref-anchors.fill-header", cx);
+        document.read_with(cx, |doc, cx| {
+            assert_eq!(doc.selection().read(cx).items(), [header])
+        });
+
+        assert!(cx.debug_bounds("navigator-footer").is_some());
+        click("navigator-arrange", cx);
+        click("nav-opt-invisible", cx);
+        assert!(cx.debug_bounds("navigator-footer").is_none(), "invisible");
     }
 }

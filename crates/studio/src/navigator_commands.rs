@@ -252,24 +252,118 @@ pub fn drop_rows(
     });
 }
 
-/// The tree rows left showing when the items in `collapsed` hide their children.
-pub fn visible_rows(
-    rows: &[(ItemId, usize)],
-    collapsed: &std::collections::HashSet<ItemId>,
-) -> Vec<(ItemId, usize)> {
-    let mut out = Vec::with_capacity(rows.len());
-    // The depth of the collapsed row whose subtree is being skipped.
-    let mut skip_below: Option<usize> = None;
-    for &(id, depth) in rows {
-        if let Some(d) = skip_below {
-            if depth > d {
-                continue;
-            }
-            skip_below = None;
+/// How the Navigator lists the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TreeOptions {
+    /// List each item's children topmost first, the reverse of their order in the file.
+    pub reverse: bool,
+    /// List items whose `visible` is false (and their children).
+    pub show_invisible: bool,
+    /// List the items each item's properties refer to, as reference rows under it.
+    pub references: bool,
+}
+
+impl Default for TreeOptions {
+    fn default() -> Self {
+        Self {
+            reverse: false,
+            show_invisible: true,
+            references: false,
         }
-        out.push((id, depth));
+    }
+}
+
+/// One Navigator row: an item, or with `reference`, the item that a property of the row
+/// above it (one level up) refers to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub id: ItemId,
+    pub depth: usize,
+    /// The referring property's name, for a reference row.
+    pub reference: Option<String>,
+}
+
+/// The items `id`'s properties refer to: item references, and bindings or custom
+/// properties that name another item outright. In property order.
+pub fn references(scene: &SceneDocument, id: ItemId) -> Vec<(String, ItemId)> {
+    let Some(item) = scene.item(id) else {
+        return Vec::new();
+    };
+    let named = |source: &str| {
+        let source = source.trim();
+        (source != item.name)
+            .then(|| scene.find_by_name(source))
+            .flatten()
+            .map(|target| target.id)
+    };
+    let mut out: Vec<(String, ItemId)> = item
+        .props
+        .iter()
+        .filter_map(|(prop, value)| {
+            let target = match value {
+                scene::PropValue::ItemRef(target) => Some(*target),
+                scene::PropValue::Binding(expr) => named(&expr.source),
+                _ => None,
+            }?;
+            (target != id && scene.item(target).is_some()).then(|| (prop.to_string(), target))
+        })
+        .collect();
+    out.extend(
+        scene
+            .file_bindings(id)
+            .into_iter()
+            .filter(|(name, _)| scene.custom_property(id, name).is_none())
+            .filter_map(|(name, source)| Some((name, named(&source)?))),
+    );
+    out.extend(item.custom.iter().filter_map(|p| {
+        let target = named(&p.value.as_ref()?.source)?;
+        (p.type_name != "alias" || id != scene.root()).then(|| (p.name.clone(), target))
+    }));
+    out
+}
+
+/// The rows the Navigator shows: the tree in `options`' order and filter, without the
+/// children of the items in `collapsed`. `visible` says whether an item's `visible` is
+/// true.
+pub fn tree_rows(
+    scene: &SceneDocument,
+    collapsed: &std::collections::HashSet<ItemId>,
+    options: TreeOptions,
+    visible: impl Fn(ItemId) -> bool,
+) -> Vec<TreeRow> {
+    let mut out = Vec::with_capacity(scene.items().count());
+    let mut stack = vec![(scene.root(), 0)];
+    while let Some((id, depth)) = stack.pop() {
+        let Some(item) = scene.item(id) else {
+            continue;
+        };
+        if !options.show_invisible && id != scene.root() && !visible(id) {
+            continue;
+        }
+        out.push(TreeRow {
+            id,
+            depth,
+            reference: None,
+        });
         if collapsed.contains(&id) {
-            skip_below = Some(depth);
+            continue;
+        }
+        if options.references {
+            out.extend(
+                references(scene, id)
+                    .into_iter()
+                    .map(|(prop, target)| TreeRow {
+                        id: target,
+                        depth: depth + 1,
+                        reference: Some(prop),
+                    }),
+            );
+        }
+        let children = item.children.iter().map(|child| (*child, depth + 1));
+        if options.reverse {
+            stack.extend(children);
+        } else {
+            stack.extend(children.rev());
         }
     }
     out
@@ -440,6 +534,7 @@ mod tests {
     use super::*;
     use crate::selection::Selection;
     use gpui::{AppContext, TestAppContext};
+    use std::collections::HashSet;
 
     fn ids(n: usize) -> Vec<ItemId> {
         (0..n).map(|_| ItemId::new()).collect()
@@ -539,16 +634,49 @@ mod tests {
         });
     }
     #[test]
-    fn collapsed_rows_hide_their_subtree() {
-        let c = ids(5);
-        let rows = vec![(c[0], 0), (c[1], 1), (c[2], 2), (c[3], 1), (c[4], 2)];
-        let collapsed = [c[1]].into_iter().collect();
+    fn tree_rows_fold_filter_reverse_and_show_references() {
+        let qml = "import QtQuick\nItem {\n    id: root\n    property Item current: b\n    Rectangle { id: a\n        Rectangle { id: a1 }\n    }\n    Rectangle { id: b; visible: false }\n    Rectangle { id: c; width: a.width\n        anchors.fill: a\n    }\n}\n";
+        let scene = scene::SceneDocument::from_qml(qml).unwrap().document;
+        let id = |n: &str| scene.find_by_name(n).unwrap().id;
+        let (root, a, a1, b, c) = (id("root"), id("a"), id("a1"), id("b"), id("c"));
+        let names = |rows: Vec<TreeRow>| -> Vec<String> {
+            rows.into_iter()
+                .map(|r| {
+                    let name = scene.item(r.id).unwrap().name.clone();
+                    match r.reference {
+                        Some(p) => format!("{}{p}->{name}", " ".repeat(r.depth)),
+                        None => format!("{}{name}", " ".repeat(r.depth)),
+                    }
+                })
+                .collect()
+        };
+        let visible = |id: ItemId| id != b;
+        let none = HashSet::new();
+        let all = tree_rows(&scene, &none, TreeOptions::default(), visible);
+        assert_eq!(names(all), ["root", " a", "  a1", " b", " c"]);
+        let folded: HashSet<_> = [a].into_iter().collect();
         assert_eq!(
-            visible_rows(&rows, &collapsed),
-            vec![(c[0], 0), (c[1], 1), (c[3], 1), (c[4], 2)]
+            names(tree_rows(&scene, &folded, TreeOptions::default(), visible)),
+            ["root", " a", " b", " c"]
         );
-        let collapsed = [c[0]].into_iter().collect();
-        assert_eq!(visible_rows(&rows, &collapsed), vec![(c[0], 0)]);
+        let options = TreeOptions {
+            reverse: true,
+            show_invisible: false,
+            references: true,
+        };
+        assert_eq!(
+            names(tree_rows(&scene, &none, options, visible)),
+            [
+                "root",
+                " current->b",
+                " c",
+                "  anchors.fill->a",
+                " a",
+                "  a1"
+            ]
+        );
+        assert_eq!(references(&scene, c), [("anchors.fill".to_string(), a)]);
+        let _ = (root, a1);
         assert_eq!(DropZone::at(0.1, false), DropZone::Before);
         assert_eq!(DropZone::at(0.5, false), DropZone::Into);
         assert_eq!(DropZone::at(0.9, false), DropZone::After);
