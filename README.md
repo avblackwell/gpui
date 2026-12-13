@@ -176,6 +176,10 @@ The window shows a sample scene from the shared document model:
   or show its line in Code; the status bar counts errors and warnings and opens the view.
   The Output view shows what the live preview prints (standard error in red) and every
   message from the status bar.
+- **Context help** (F1, Help › Context Help): opens the Qt documentation for the
+  property under the pointer in Properties (its entry on the type's page, or on Item's
+  page for x, width, anchors and the like), the type name at the cursor in Code, or the
+  selected item's type. With nothing in focus it opens the Qt Design Studio manual.
 - **Preferences** (Edit › Preferences, Ctrl+,): a dark or light theme, the interface
   scale (90% to 150%), the snapping gaps from the parent's edges and between siblings, and
   whether the menu bar and the Welcome page show at startup. Changes apply at once and are

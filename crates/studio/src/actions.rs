@@ -56,6 +56,8 @@ actions!(
         ShowAbout,
         /// Open the Preferences dialog.
         OpenPreferences,
+        /// Open the documentation for the property, type or item in focus.
+        ContextHelp,
     ]
 );
 
@@ -89,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f4", JumpToCode, None),
         KeyBinding::new(secondary!("alt-m"), ToggleMenuBar, None),
         KeyBinding::new(secondary!(","), OpenPreferences, None),
+        KeyBinding::new("f1", ContextHelp, None),
         KeyBinding::new("alt-p", TogglePreview, None),
         KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
         KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),

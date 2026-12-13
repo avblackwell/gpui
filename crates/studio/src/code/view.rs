@@ -381,6 +381,15 @@ impl CodeView {
         }
     }
 
+    /// The word at the cursor, when the code editor has focus.
+    pub fn word_at_cursor(&self, window: &Window, cx: &App) -> Option<String> {
+        let editor = self.editor.read(cx);
+        if !editor.focus_handle(cx).is_focused(window) {
+            return None;
+        }
+        crate::help::word_at(editor.text(), editor.cursor()).map(str::to_string)
+    }
+
     /// Sends what the live preview prints to the output log.
     pub fn set_output(&mut self, sink: crate::output::Sink) {
         self.preview.set_output(sink);

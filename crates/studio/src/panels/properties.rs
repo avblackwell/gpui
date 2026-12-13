@@ -87,6 +87,8 @@ enum Menu {
 }
 
 pub struct Properties {
+    /// The property row under the pointer, for context help.
+    hovered_prop: Option<&'static str>,
     document: Entity<Document>,
     selection: Entity<Selection>,
     fields: Option<Fields>,
@@ -185,6 +187,7 @@ impl Properties {
             cx.notify();
         });
         Self {
+            hovered_prop: None,
             document: document.clone(),
             selection,
             fields: None,
@@ -810,17 +813,30 @@ impl Properties {
             });
 
         div()
+            .id(SharedString::from(format!("prop-row-{prop}")))
             .flex()
             .items_center()
             .h(theme::ROW_HEIGHT)
             .px_2()
             .gap_2()
             .text_xs()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                if *hovered {
+                    this.hovered_prop = Some(prop);
+                } else if this.hovered_prop == Some(prop) {
+                    this.hovered_prop = None;
+                }
+            }))
             .child(label)
             .child(editor)
             .child(actions)
             .child(keyframe)
             .child(reset)
+    }
+
+    /// The property under the pointer and the item it shows, for context help.
+    pub fn hovered_property(&self, cx: &gpui::App) -> Option<(ItemId, &'static str)> {
+        Some((self.shown(cx).first().copied()?, self.hovered_prop?))
     }
 
     /// The Anchors section of a single item: a row per side with its target, line and
