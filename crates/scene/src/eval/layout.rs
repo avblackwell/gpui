@@ -696,6 +696,17 @@ impl Evaluator<'_> {
     /// A window's or page's `menuBar`, `header` or `footer` as a document of its own,
     /// which sees the values of this file's named items, such as `window.title`.
     pub fn bar_document(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
+        self.doc.slot(id, name)?;
+        let key = (id, name.to_string());
+        if let Some(part) = self.parts.borrow().get(&key) {
+            return part.clone();
+        }
+        let part = self.guarded((id, "part", name), || None, || self.make_part(id, name));
+        self.parts.borrow_mut().insert(key, part.clone());
+        part
+    }
+
+    fn make_part(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
         let mut bar = self.doc.slot_document(id, name)?;
         let mut globals = (**self.doc.globals()).clone();
         for item in self.doc.items().filter(|item| !item.name.is_empty()) {

@@ -362,6 +362,8 @@ pub struct Evaluator<'a> {
     busy: RefCell<HashSet<(ItemId, &'static str, String)>>,
     /// Heights of each window's or page's `menuBar`, `header` and `footer`.
     bars: RefCell<HashMap<ItemId, [f64; 3]>>,
+    /// Each item's parts as documents of their own, see [`Evaluator::bar_document`].
+    parts: RefCell<HashMap<(ItemId, String), Option<SceneDocument>>>,
     /// Names declared in code kept as text, see [`SceneDocument::kept_names`].
     kept: std::cell::OnceCell<HashSet<String>>,
 }
@@ -392,6 +394,7 @@ impl<'a> Evaluator<'a> {
             arranged: RefCell::default(),
             busy: RefCell::default(),
             bars: RefCell::default(),
+            parts: RefCell::default(),
             kept: std::cell::OnceCell::new(),
         }
     }
@@ -445,6 +448,7 @@ impl<'a> Evaluator<'a> {
             self.geometry.borrow_mut().clear();
             self.arranged.borrow_mut().clear();
             self.bars.borrow_mut().clear();
+            self.parts.borrow_mut().clear();
         }
         self
     }
@@ -663,8 +667,13 @@ impl<'a> Evaluator<'a> {
                 .or_else(|| declared("padding"))
                 .unwrap_or(inset)
         };
-        // The child a control names as its `background` or `contentItem`.
+        // The child a control names as its `background` or `contentItem`, or the object
+        // it sets there.
         let slot = |name: &str| {
+            if let Some(part) = self.bar_document(id, name) {
+                let eval = Evaluator::with_measure(&part, None, self.measure);
+                return Some(eval.implicit_size(part.root(), None));
+            }
             let target = self.doc.file_binding(id, name)?.source.trim().to_string();
             let child = self.doc.find_by_name(&target)?.id;
             Some(self.implicit_size(child, None))
