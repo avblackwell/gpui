@@ -401,6 +401,20 @@ impl Evaluator<'_> {
                 }
             }
             "TextField" => Vec2 { x: 200., y: 40. },
+            // An image is as big as its picture, or its `sourceSize`, as in Qt.
+            "Image" | "AnimatedImage" | "BorderImage" if !self.is_declared(id, "implicitWidth") => {
+                let source = self.raw(id, "source").as_text().unwrap_or_default();
+                let pixels = self.measure.image_size(&source).unwrap_or_default();
+                let sw = self.num(id, "sourceSize.width").unwrap_or(0.);
+                let sh = self.num(id, "sourceSize.height").unwrap_or(0.);
+                let (x, y) = match (sw > 0., sh > 0.) {
+                    (true, true) => (sw, sh),
+                    (true, false) if pixels.x > 0. => (sw, pixels.y * sw / pixels.x),
+                    (false, true) if pixels.y > 0. => (pixels.x * sh / pixels.y, sh),
+                    _ => (pixels.x, pixels.y),
+                };
+                Vec2 { x, y }
+            }
             // A Repeater takes the room its delegates fill, so a positioner places what
             // follows it after them.
             "Repeater" => self

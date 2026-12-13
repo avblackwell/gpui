@@ -301,6 +301,11 @@ impl Value {
 pub trait TextMeasure {
     /// The size of `text` in `font`, wrapped at `wrap_width` if given.
     fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2;
+
+    /// The size in pixels of the picture an Image's `source` names, if it can be read.
+    fn image_size(&self, _source: &str) -> Option<Vec2> {
+        None
+    }
 }
 
 /// Assumes every character is 0.55 em wide and wraps at character boundaries.
@@ -547,7 +552,15 @@ impl<'a> Evaluator<'a> {
                     return value;
                 }
                 let declared = self.declared(id, prop).filter(|v| !v.is_undefined());
-                declared.unwrap_or_else(|| {
+                // A delegate's `required property string name` is given its model role.
+                let required = || {
+                    self.doc
+                        .custom_property(id, prop)
+                        .filter(|c| c.value.is_none())
+                        .and_then(|_| self.doc.global(prop))
+                        .map(Value::from_prop)
+                };
+                declared.or_else(required).unwrap_or_else(|| {
                     self.doc
                         .type_info(id)
                         .and_then(|info| info.prop(prop))
@@ -830,6 +843,8 @@ impl<'a> Evaluator<'a> {
             .type_info(id)
             .is_some_and(|info| info.prop(name).is_some())
             || self.doc.file_binding(id, name).is_some()
+            // A declared property without a value, such as `required property string title`.
+            || self.doc.custom_property(id, name).is_some()
             || self
                 .doc
                 .item(id)

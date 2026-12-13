@@ -211,6 +211,7 @@ impl TranslationsView {
         let measure = GpuiMeasure {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
+            base_dir: None,
         };
         let doc = self.document.read(cx);
         let results = self
