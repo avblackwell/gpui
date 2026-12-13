@@ -32,6 +32,17 @@ The window shows a sample scene from the shared document model:
   a binding that drives the current frame (such as `slider.value`), the timeline animations
   (from, to, duration, loops, ping-pong, run at start, state to go to when finished, ▶
   Preview), and what each state does with the timeline (run an animation or hold a frame).
+  "Edit curve…" on a keyframe opens the easing editor.
+- **Curves** (next tab): the animated properties as value-over-time curves. Pick tracks on
+  the left (shift adds more), pin one to keep it shown, lock one so it can't be edited.
+  Drag a keyframe to change its frame and value; double-click a curve to add a keyframe.
+  The toolbar sets the easing into the selected keyframe: Linear, Step or Spline. A spline
+  shows handles you can drag; Unify handles makes them line up. Delete removes the keyframe.
+- **Easing editor** ("Easing editor…" in Curves, "Edit curve…" in Timeline and Transitions):
+  pick one of Qt's presets or draw your own curve. Drag points and handles, double-click to
+  add a point, Delete point and Smooth point. Save a curve by name to reuse it (saved in
+  `~/.config/design-studio/easing-curves.txt`), paste or copy it as text (`Easing.OutBack`
+  or a `bezierCurve` list), and ▶ Preview it at a chosen duration before you apply it.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -119,7 +130,7 @@ crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
-  easing.rs        evaluating Qt's named easing curves and bezier curves
+  easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
   types.rs         TypeRegistry: built-in types, their properties and defaults
@@ -141,7 +152,9 @@ crates/studio/src/
   text_field.rs    single-line text field with its own typing undo
   render.rs        draws the evaluated scene as GPUI elements; text measuring
   theme.rs         shared colors and sizes
-  panels/          navigator, canvas, properties, states, transitions, timeline
+  graph.rs         drawing helpers for the curve graphs
+  easing_editor.rs the easing curve editor dialog and the saved curves
+  panels/          navigator, canvas, properties, states, transitions, timeline, curves
 ```
 
 ## Tests

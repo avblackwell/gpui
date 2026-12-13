@@ -23,7 +23,10 @@ mod types;
 mod value;
 
 pub use document::{Item, SceneDocument, State};
-pub use easing::{bezier_value, named_types, named_value};
+pub use easing::{
+    bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,
+    Handle, SPLINE, STEP,
+};
 pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ItemId, StateId, TimelineId, TransitionId};

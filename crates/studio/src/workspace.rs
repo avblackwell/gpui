@@ -17,10 +17,11 @@ use scene::sample;
 use crate::actions::{Cancel, DeleteSelection, NewFile, OpenFile, Redo, Save, SaveAs, Undo};
 use crate::commands;
 use crate::document::Document;
+use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    canvas::Canvas, navigator::Navigator, properties::Properties, small_button, states::StatesView,
-    timeline::Timeline, transitions::TransitionsView,
+    canvas::Canvas, curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
+    states::StatesView, timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -30,6 +31,7 @@ enum BottomTab {
     States,
     Transitions,
     Timeline,
+    Curves,
 }
 
 pub struct Workspace {
@@ -39,6 +41,8 @@ pub struct Workspace {
     canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
+    curves: Entity<CurvesView>,
+    easing_editor: Entity<EasingEditor>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
     /// Which view the dock below the canvas shows.
@@ -57,8 +61,11 @@ impl Workspace {
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
-        let transitions = cx.new(|cx| TransitionsView::new(document.clone(), cx));
-        let timeline = cx.new(|cx| Timeline::new(document.clone(), cx));
+        let easing_editor = cx.new(|_| EasingEditor::new(document.clone()));
+        let timeline = cx.new(|cx| Timeline::new(document.clone(), easing_editor.clone(), cx));
+        let curves = cx.new(|cx| CurvesView::new(document.clone(), easing_editor.clone(), cx));
+        let transitions =
+            cx.new(|cx| TransitionsView::new(document.clone(), easing_editor.clone(), cx));
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -102,6 +109,8 @@ impl Workspace {
             canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
             timeline,
+            curves,
+            easing_editor,
             states,
             transitions,
             bottom_tab: BottomTab::States,
@@ -177,6 +186,10 @@ impl Workspace {
     }
 
     fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if self.easing_editor.read(cx).is_open() {
+            self.easing_editor.update(cx, |editor, cx| editor.close(cx));
+            return;
+        }
         self.document.update(cx, |doc, cx| doc.cancel_gesture(cx));
     }
 
@@ -334,6 +347,7 @@ impl Workspace {
                 cx,
             ))
             .child(tab("tab-timeline", timeline_label, BottomTab::Timeline, cx))
+            .child(tab("tab-curves", "Curves".into(), BottomTab::Curves, cx))
             .child(div().flex_1())
             .child(
                 div()
@@ -346,6 +360,7 @@ impl Workspace {
             BottomTab::States => self.states.clone().into_any_element(),
             BottomTab::Transitions => self.transitions.clone().into_any_element(),
             BottomTab::Timeline => self.timeline.clone().into_any_element(),
+            BottomTab::Curves => self.curves.clone().into_any_element(),
         };
         div()
             .flex()
@@ -449,6 +464,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -456,5 +472,8 @@ impl Render for Workspace {
             .child(self.toolbar(cx))
             .child(main)
             .child(self.status_bar(cx))
+            .when(self.easing_editor.read(cx).is_open(), |el| {
+                el.child(self.easing_editor.clone())
+            })
     }
 }
