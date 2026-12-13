@@ -143,9 +143,19 @@ The window shows a sample scene from the shared document model:
   what they change shows at once. A value a handler writes breaks that property's binding,
   as in Qt; bindings that call the file's functions run again when what they read changes.
   Buttons set `pressed` while held, and check boxes, switches, radio and tab buttons
-  toggle `checked`. `console.log` and errors go to the Output view. Editing the design starts it
-  again; ■ Design goes back to editing. The file is never changed. Not yet run: animations
-  and transitions, hover, dragging, the wheel and keys, and typing into text fields.
+  toggle `checked`. Hover works too: a MouseArea with `hoverEnabled` gets `containsMouse`,
+  `entered` and `exited`, and buttons get `hovered`. Pressed and hovered areas get
+  `mouseX`, `mouseY` and `positionChanged`, and a MouseArea's `drag.target` drags that
+  item (within `drag.axis` and the `drag` minimums and maximums; a drag is not a click).
+  The wheel goes to a MouseArea's `onWheel`, or scrolls a Flickable, ListView or GridView
+  within its content. Keys go to the item with `focus` (or the last one
+  `forceActiveFocus()` was called on): `Keys.onPressed`, `Keys.onReleased` and the single
+  keys' handlers (`Keys.onReturnPressed`, `Keys.onLeftPressed` and so on), passing to its
+  parents until one accepts the event. Handlers written as functions
+  (`onPressed: (event) => { ... }`) are called with the signal's arguments.
+  `console.log` and errors go to the Output view. Editing the design starts it again;
+  ■ Design goes back to editing. The file is never changed. Not yet run: animations and
+  transitions, and typing into text fields.
 - **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
   restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
   the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written

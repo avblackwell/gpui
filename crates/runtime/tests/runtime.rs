@@ -327,3 +327,58 @@ Item {
     assert_eq!(script.handlers.len(), 1);
     assert_eq!(script.timers.len(), 1);
 }
+
+#[test]
+fn keys_go_to_the_focused_item_and_up_its_parents() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    id: root
+    property string log: ""
+    Keys.onPressed: (event) => { log = log + "root:" + event.text + " " }
+
+    Rectangle {
+        id: box
+        focus: true
+        Keys.onLeftPressed: x -= 10
+        Keys.onPressed: (event) => {
+            if (event.key === Qt.Key_Space) {
+                root.log = root.log + "space "
+                event.accepted = true
+            }
+        }
+    }
+
+    Item {
+        id: other
+        Keys.onReturnPressed: root.log = root.log + "other "
+    }
+
+    MouseArea {
+        id: area
+        onClicked: other.forceActiveFocus()
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (root, b) = (doc.root(), id(&doc, "box"));
+    assert_eq!(rt.focused(), b);
+    rt.key("Key_Left", "", 0, true);
+    rt.key("Key_Space", " ", 0, true);
+    // Not accepted by the box, so its parent hears it.
+    rt.key("Key_A", "a", 0, true);
+    quiet(&mut rt);
+    assert_eq!(rt.value(b, "x"), Value::Number(-10.));
+    assert_eq!(rt.value(root, "log"), Value::String("space root:a ".into()));
+    rt.emit(id(&doc, "area"), "clicked", &[json!({})]);
+    assert_eq!(rt.focused(), id(&doc, "other"));
+    rt.key("Key_Return", "\r", 0, true);
+    quiet(&mut rt);
+    assert_eq!(
+        rt.value(root, "log"),
+        Value::String("space root:a other ".into())
+    );
+}

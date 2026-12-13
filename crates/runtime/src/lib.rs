@@ -357,13 +357,46 @@ fn looks_like_object_literal(source: &str) -> bool {
         })
 }
 
-/// A handler's body: an expression or a block, run as statements.
+/// A handler's body: an expression or a block, run as statements. A handler written as
+/// a function (`onPressed: (event) => { ... }` or `function (event) { ... }`) is called
+/// with the signal's arguments.
 fn handler_body(source: &str) -> String {
     let source = source.trim();
+    if is_function_expression(source) {
+        return format!("return ({source}\n).apply(this, arguments);");
+    }
     match source.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
         Some(inner) => inner.to_string(),
         None => source.to_string(),
     }
+}
+
+/// Whether `source` is a function expression: `function (a) { ... }`, `(a) => ...` or
+/// `a => ...`.
+fn is_function_expression(source: &str) -> bool {
+    let source = source.trim();
+    if let Some(rest) = source.strip_prefix("function") {
+        return rest
+            .trim_start()
+            .starts_with(|c: char| c == '(' || c.is_alphabetic());
+    }
+    let head = if source.starts_with('(') {
+        match source.find(')') {
+            Some(close) => {
+                let params = &source[1..close];
+                if !params.chars().all(|c| {
+                    c.is_alphanumeric() || c == '_' || c == '$' || c == ',' || c.is_whitespace()
+                }) {
+                    return false;
+                }
+                &source[close + 1..]
+            }
+            None => return false,
+        }
+    } else {
+        source.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+    };
+    head.trim_start().starts_with("=>")
 }
 
 /// `function f(a: int, b): string { ... }` without QML's type annotations, as plain
@@ -738,7 +771,7 @@ impl Runtime {
                         quote(&target),
                         quote(&handler.signal),
                         quote(&given),
-                        quote(&handler.body),
+                        quote(&handler_body(&handler.body)),
                         quote(&format!(
                             "{label}.Connections.on{}",
                             capitalized(&handler.signal)
@@ -858,6 +891,54 @@ impl Runtime {
         ));
     }
 
+    /// Whether `prop` of `id` has a value of its own, from the file or from code, rather
+    /// than its type's default.
+    pub fn declared(&self, id: ItemId, prop: &str) -> bool {
+        let mut host = self.host.borrow_mut();
+        host.overrides.contains_key(&(id, prop.to_string())) || host.eval().is_declared(id, prop)
+    }
+
+    /// The item keyboard input goes to: the one `forceActiveFocus()` was last called on,
+    /// else the first whose `focus` is true, else the root.
+    pub fn focused(&mut self) -> ItemId {
+        let items = self.host.borrow().items.clone();
+        let called = self
+            .call("__focus")
+            .and_then(|v| v.as_number())
+            .filter(|n| *n >= 0.)
+            .and_then(|n| items.get(n as usize).copied());
+        called
+            .or_else(|| {
+                items
+                    .iter()
+                    .copied()
+                    .find(|id| self.value(*id, "focus") == Value::Bool(true))
+            })
+            .unwrap_or(items[0])
+    }
+
+    /// Delivers a key to the focused item and on up its parents until a handler accepts
+    /// it. `key` is Qt's name for it (`Key_Return`, `Key_A`), `text` what it types, and
+    /// `pressed` whether it went down (else up).
+    pub fn key(&mut self, key: &str, text: &str, modifiers: i64, pressed: bool) {
+        let id = self.focused();
+        let Some(i) = self.index(id) else { return };
+        let specific = if pressed { specific_key(key) } else { None };
+        let event = json!({
+            "key": key,
+            "text": text,
+            "modifiers": modifiers,
+            "isAutoRepeat": false,
+            "count": 1,
+        });
+        self.call(&format!(
+            "__key({i}, {}, {}, {});",
+            quote(if pressed { "pressed" } else { "released" }),
+            specific.map_or("null".to_string(), quote),
+            quote(&event.to_string())
+        ));
+    }
+
     /// Moves the clock on by `ms` milliseconds, firing the timers that come due.
     pub fn advance(&mut self, ms: f64) {
         if self.timers {
@@ -923,6 +1004,37 @@ impl Runtime {
     }
 }
 
+/// The `Keys` signal Qt has for one key, such as `returnPressed` for `Key_Return`.
+fn specific_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "Key_Return" => "returnPressed",
+        "Key_Enter" => "enterPressed",
+        "Key_Escape" => "escapePressed",
+        "Key_Space" => "spacePressed",
+        "Key_Left" => "leftPressed",
+        "Key_Right" => "rightPressed",
+        "Key_Up" => "upPressed",
+        "Key_Down" => "downPressed",
+        "Key_Tab" => "tabPressed",
+        "Key_Backtab" => "backtabPressed",
+        "Key_Delete" => "deletePressed",
+        "Key_Back" => "backPressed",
+        "Key_Asterisk" => "asteriskPressed",
+        "Key_NumberSign" => "numberSignPressed",
+        "Key_0" => "digit0Pressed",
+        "Key_1" => "digit1Pressed",
+        "Key_2" => "digit2Pressed",
+        "Key_3" => "digit3Pressed",
+        "Key_4" => "digit4Pressed",
+        "Key_5" => "digit5Pressed",
+        "Key_6" => "digit6Pressed",
+        "Key_7" => "digit7Pressed",
+        "Key_8" => "digit8Pressed",
+        "Key_9" => "digit9Pressed",
+        _ => return None,
+    })
+}
+
 fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
     match chars.next() {
@@ -945,6 +1057,16 @@ mod tests {
             ))
         );
         assert_eq!(plain_function("function () {}"), None);
+    }
+
+    #[test]
+    fn handlers_written_as_functions_are_called() {
+        assert!(is_function_expression("(event) => { x = 1 }"));
+        assert!(is_function_expression("mouse => print(mouse.x)"));
+        assert!(is_function_expression("function (event) { }"));
+        assert!(!is_function_expression("(a + b) * 2"));
+        assert!(!is_function_expression("{ x = 1 }"));
+        assert!(!is_function_expression("root.go()"));
     }
 
     #[test]

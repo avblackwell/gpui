@@ -989,6 +989,9 @@ impl<'a> Evaluator<'a> {
             .type_info(id)
             .is_some_and(|info| info.prop(name).is_some())
             || self.doc.file_binding(id, name).is_some()
+            // A value laid over the document, such as a MouseArea's `containsMouse` while
+            // a design runs.
+            || self.overrides.contains_key(&(id, name.to_string()))
             // A declared property without a value, such as `required property string title`.
             || self.doc.custom_property(id, name).is_some()
             || self
