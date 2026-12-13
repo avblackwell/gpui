@@ -16,6 +16,7 @@
 //! loads with the same ids.
 
 mod connections;
+mod effects;
 mod designer;
 mod read;
 mod syntax;
@@ -176,6 +177,12 @@ pub(crate) enum Entry {
     },
     /// The place of a `Connections` object.
     Connection(ConnectionId),
+    /// A `DesignEffect` object, as read and with its text.
+    Effect {
+        read: crate::DesignEffect,
+        text: String,
+        column: usize,
+    },
     /// A binding kept as text, with its expression and its whole text as read. While the
     /// expression is unchanged the text is written back as it was.
     Extra {

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::annotation::{Annotation, FileAnnotation};
+use crate::effect::DesignEffect;
 use crate::qml::QmlSource;
 use crate::{
     value::Expr, Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline,
@@ -29,6 +30,8 @@ pub struct Item {
     pub editor: EditorFlags,
     /// Review comments on the item, saved in the file's Designer block.
     pub annotation: Option<Annotation>,
+    /// Design effects: blurs and shadows, written as a `DesignEffect` object.
+    pub effect: Option<DesignEffect>,
 }
 
 /// How the editor treats an item, without changing what the QML does.
@@ -54,6 +57,7 @@ impl Item {
             connections: Vec::new(),
             editor: EditorFlags::default(),
             annotation: None,
+            effect: None,
         }
     }
 

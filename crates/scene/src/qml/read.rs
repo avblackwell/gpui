@@ -12,7 +12,8 @@ use super::{
 use crate::document::is_valid_name;
 use crate::eval::{Gradient, GradientStop};
 use crate::{
-    Animation, AnimationKind, Connection, ConnectionId, ConnectionTarget, CustomProperty, Easing,
+    Animation, AnimationKind, Connection, ConnectionId, ConnectionTarget, CustomProperty,
+    DesignEffect, Easing,
     Expr, Item, ItemId, Op, OpError, PropName, PropValue, SceneDocument, State, StateId,
     StateMatch, Subtree, Timeline, TimelineId, Transition, TransitionId, TypeRegistry,
 };
@@ -36,6 +37,8 @@ struct Draft<'a> {
     timelines: Vec<(&'a Object<'a>, &'a Member<'a>, TimelineId)>,
     /// `property` declarations.
     custom: Vec<CustomProperty>,
+    /// The `DesignEffect` object, if the model covers it.
+    effect: Option<DesignEffect>,
     /// `Connections` objects with their text and column, targets not yet resolved.
     connections: Vec<(Connection, String, usize)>,
     // Settled in `assign_names`.
@@ -91,6 +94,7 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     let mut root_item = Item::new(root.type_name, root_name);
     root_item.id = root.id;
     root_item.custom = root.custom.clone();
+    root_item.effect = root.effect.clone();
     let mut pending = vec![(root.id, std::mem::take(&mut root.connections))];
     let mut doc = SceneDocument::with_types(types.clone(), root_item);
     for (prop, value) in values(&root, &doc, &id_of) {
@@ -377,6 +381,7 @@ fn insert(
     let mut item = Item::new(draft.type_name, draft.name.clone().expect("assigned"));
     item.id = draft.id;
     item.custom = draft.custom.clone();
+    item.effect = draft.effect.clone();
     pending.push((draft.id, std::mem::take(&mut draft.connections)));
     // Value kinds come from the type, which the insert below validates.
     if let Some(info) = doc.types.get(draft.type_name) {
@@ -490,6 +495,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         transitions: None,
         timelines: Vec::new(),
         custom: Vec::new(),
+        effect: None,
         connections: Vec::new(),
         id: ItemId::new(),
         implicit: false,
@@ -516,6 +522,21 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 draft.timelines.push((child, member, id));
                 draft.entries.push(DraftEntry::Done(Entry::Timeline(id)));
                 draft.entries.extend(trailing_entry(member));
+            }
+            MemberKind::Object(child)
+                if draft.effect.is_none() && super::effects::is_design_effect(child.type_name) =>
+            {
+                match super::effects::read_effect(child) {
+                    Some(effect) => {
+                        draft.effect = Some(effect.clone());
+                        draft.entries.push(DraftEntry::Done(Entry::Effect {
+                            read: effect,
+                            text: format!("{}{}", member.text, member.trailing),
+                            column: member.column,
+                        }));
+                    }
+                    None => draft.entries.push(text_entry(member)),
+                }
             }
             MemberKind::Object(child) if cn::is_connections(child.type_name) => {
                 let text = format!("{}{}", member.text, member.trailing);

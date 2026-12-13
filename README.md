@@ -119,6 +119,12 @@ The window shows a sample scene from the shared document model:
   selection, the root or the first selected item) and spreads them evenly by edges, centers
   or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
   stay where they are, with a note in the status bar.
+- **Effects** (Properties): Add Effects gives an item Qt Design Studio's design effects (beta,
+  `QtQuick.Studio.DesignEffects`, imported when needed): a layer blur, a background blur
+  with the item behind it, and stacked drop and inner shadows with blur, spread, offset,
+  color, show and hide, and Show behind. Shadows are drawn on the canvas; blurs show in
+  Live Preview. They are written as a `DesignEffect` object inside the item, and one you
+  have not changed is written back as it was.
 - **Annotations**: Add Annotation in Properties (or Edit Annotation in the Navigator's menu)
   gives an item a name and review comments, each with a title, author and text (⏎ marks a
   new line). Edit File Annotation comments on the whole file and sets its review status
@@ -229,6 +235,7 @@ crates/scene/src/          the document model, no GPUI dependency
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
   annotation.rs    annotations, comments and the review status
+  effect.rs        design effects: blurs and drop and inner shadows
   logic.rs         custom properties, connections, and the actions and conditions of handlers
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets

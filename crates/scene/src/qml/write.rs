@@ -145,6 +145,7 @@ enum Out<'a> {
     Custom(&'a str, Option<&'a Entry>),
     Connection(ConnectionId),
     Extra(&'a str, Option<&'a Entry>),
+    Effect(Option<&'a Entry>),
 }
 
 struct Writer<'d> {
@@ -219,6 +220,7 @@ impl<'d> Writer<'d> {
                 Out::Custom(name, entry) => self.custom(item, name, entry, inner),
                 Out::Connection(id) => self.connection(item, id, inner),
                 Out::Extra(name, entry) => self.extra(id, name, entry, inner),
+                Out::Effect(entry) => self.effect(item, entry, inner),
             }
         }
         self.indent(depth);
@@ -265,6 +267,22 @@ impl<'d> Writer<'d> {
                 let mut out = String::new();
                 write_connection(connection, &target, depth, &mut out);
                 self.out.push_str(&out);
+                self.out.push('\n');
+            }
+        }
+    }
+
+    fn effect(&mut self, item: &Item, entry: Option<&Entry>, depth: usize) {
+        let Some(effect) = &item.effect else { return };
+        match entry {
+            Some(Entry::Effect { read, text, column }) if read == effect => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                self.indent(depth);
+                self.out
+                    .push_str(&super::effects::write_effect(effect, depth));
                 self.out.push('\n');
             }
         }
@@ -338,6 +356,7 @@ impl<'d> Writer<'d> {
         let mut custom_written: HashSet<&str> = HashSet::new();
         let mut connections_written = HashSet::new();
         let mut extras_written: HashSet<&str> = HashSet::new();
+        let mut has_effect = false;
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -394,6 +413,12 @@ impl<'d> Writer<'d> {
                         && custom_written.insert(name.as_str())
                     {
                         plan.push(Out::Custom(name, Some(entry)));
+                    }
+                }
+                Entry::Effect { .. } => {
+                    has_effect = true;
+                    if item.effect.is_some() {
+                        plan.push(Out::Effect(Some(entry)));
                     }
                 }
                 Entry::Extra { name, .. } => {
@@ -474,6 +499,16 @@ impl<'d> Writer<'d> {
                 at..at,
                 new_extras.into_iter().map(|name| Out::Extra(name, None)),
             );
+        }
+        // An effect added since loading goes after the properties, before the children.
+        if item.effect.is_some() && !has_effect {
+            let at = plan
+                .iter()
+                .rposition(|out| {
+                    matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..) | Out::Custom(..))
+                })
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::Effect(None));
         }
         if write_default && !has_default {
             let at = plan
