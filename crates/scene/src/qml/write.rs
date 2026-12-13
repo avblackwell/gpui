@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{format_value, Entry, ItemLayout};
-use crate::{Item, ItemId, PropValue, SceneDocument};
+use super::{format_value, quote, Entry, ItemLayout};
+use crate::{Animation, Easing, Item, ItemId, PropValue, SceneDocument, StateMatch, Transition};
 
 const INDENT: &str = "    ";
 const DEFAULT_HEADER: &str = "import QtQuick\nimport QtQuick.Controls\n\n";
@@ -48,6 +48,9 @@ fn referenced_items(doc: &SceneDocument) -> HashSet<ItemId> {
             add_value(value, &mut referenced);
         }
     }
+    for transition in doc.transitions() {
+        referenced.extend(transition.animations.iter().filter_map(|a| a.target));
+    }
     referenced
 }
 
@@ -59,6 +62,8 @@ enum Out<'a> {
     Prop(&'a str, Option<&'a Entry>),
     Child(ItemId),
     States,
+    DefaultState,
+    Transitions,
 }
 
 struct Writer<'d> {
@@ -127,6 +132,8 @@ impl<'d> Writer<'d> {
                     self.out.push('\n');
                 }
                 Out::States => self.states(inner),
+                Out::DefaultState => self.default_state(inner),
+                Out::Transitions => self.transitions(inner),
             }
         }
         self.indent(depth);
@@ -171,6 +178,16 @@ impl<'d> Writer<'d> {
         let mut plan = Vec::new();
         let mut has_id = false;
         let mut has_states = false;
+        let mut has_default = false;
+        let mut has_transitions = false;
+        let doc = self.doc;
+        let write_default = is_root
+            && (doc.default_state().is_some()
+                || doc
+                    .qml
+                    .default_state
+                    .as_ref()
+                    .is_some_and(|read| read.state == doc.default_state()));
         for entry in layout.map_or(&[][..], |l| &l.entries) {
             match entry {
                 Entry::Blank => plan.push(Out::Blank),
@@ -195,6 +212,18 @@ impl<'d> Writer<'d> {
                     has_states = true;
                     if is_root && !self.doc.states().is_empty() {
                         plan.push(Out::States);
+                    }
+                }
+                Entry::DefaultState => {
+                    has_default = true;
+                    if write_default {
+                        plan.push(Out::DefaultState);
+                    }
+                }
+                Entry::Transitions => {
+                    has_transitions = true;
+                    if is_root && !self.doc.transitions().is_empty() {
+                        plan.push(Out::Transitions);
                     }
                 }
             }
@@ -223,6 +252,13 @@ impl<'d> Writer<'d> {
                 new_props.into_iter().map(|name| Out::Prop(name, None)),
             );
         }
+        if write_default && !has_default {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id))
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::DefaultState);
+        }
         if needs_id && !has_id {
             plan.insert(0, Out::Id);
         }
@@ -230,7 +266,193 @@ impl<'d> Writer<'d> {
         if is_root && !has_states && !self.doc.states().is_empty() {
             plan.push(Out::States);
         }
+        if is_root && !has_transitions && !self.doc.transitions().is_empty() {
+            plan.push(Out::Transitions);
+        }
         plan
+    }
+
+    fn default_state(&mut self, depth: usize) {
+        let doc = self.doc;
+        match &doc.qml.default_state {
+            Some(read)
+                if read.state == doc.default_state()
+                    && read.state.is_none_or(|id| {
+                        doc.state(id)
+                            .is_some_and(|state| scene_state_id(&state.name) == id)
+                    }) =>
+            {
+                let text = read.text.clone();
+                self.text_block(depth, &text, read.column);
+            }
+            _ => {
+                let name = doc
+                    .default_state()
+                    .and_then(|id| doc.state(id))
+                    .map_or("", |state| state.name.as_str());
+                self.text_block(depth, &format!("state: {}", quote(name)), 0);
+            }
+        }
+    }
+
+    fn state_names(&self, matched: &StateMatch) -> String {
+        match matched {
+            StateMatch::Any => "*".into(),
+            StateMatch::States(states) => states
+                .iter()
+                .map(|state| {
+                    state
+                        .and_then(|id| self.doc.state(id))
+                        .map_or("", |state| state.name.as_str())
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        }
+    }
+
+    fn transitions(&mut self, depth: usize) {
+        let doc = self.doc;
+        let transitions = doc.transitions();
+        if doc.qml.single_transition && transitions.len() == 1 {
+            let transition = &transitions[0];
+            self.indent(depth);
+            self.out.push_str("transitions: ");
+            match doc.qml.transitions.get(&transition.id) {
+                Some((read, text, column)) if read == transition && self.names_unchanged(read) => {
+                    let start = self.out.len();
+                    self.text_block(0, text, *column);
+                    self.out.pop();
+                    // Continuation lines need the member's own depth.
+                    let written = self.out.split_off(start);
+                    let indent = INDENT.repeat(depth);
+                    for (index, line) in written.split('\n').enumerate() {
+                        if index > 0 {
+                            self.out.push('\n');
+                            if !line.is_empty() {
+                                self.out.push_str(&indent);
+                            }
+                        }
+                        self.out.push_str(line);
+                    }
+                }
+                _ => {
+                    let start = self.out.len();
+                    self.transition(transition, depth);
+                    let written = self.out.split_off(start);
+                    self.out.push_str(written.trim_start_matches(' '));
+                }
+            }
+            self.out.push('\n');
+            return;
+        }
+        self.indent(depth);
+        self.out.push_str("transitions: [\n");
+        for (index, transition) in transitions.iter().enumerate() {
+            let d = depth + 1;
+            match doc.qml.transitions.get(&transition.id) {
+                Some((read, text, column)) if read == transition && self.names_unchanged(read) => {
+                    self.text_block(d, text, *column);
+                    // text_block ends with a newline; the separator goes before it.
+                    self.out.pop();
+                }
+                _ => self.transition(transition, d),
+            }
+            if index + 1 < transitions.len() {
+                self.out.push(',');
+            }
+            self.out.push('\n');
+        }
+        self.indent(depth);
+        self.out.push_str("]\n");
+    }
+
+    /// Whether the states and items a read transition names are still called what they
+    /// were, so its text still says the same thing.
+    fn names_unchanged(&self, transition: &Transition) -> bool {
+        let doc = self.doc;
+        let states_ok = transition
+            .from
+            .named_states()
+            .chain(transition.to.named_states())
+            .all(|id| {
+                doc.state(id)
+                    .is_some_and(|state| scene_state_id(&state.name) == id)
+            });
+        let targets_ok = transition.animations.iter().all(|animation| {
+            animation.target.is_none_or(|target| {
+                doc.item(target)
+                    .is_some_and(|item| ItemId::from_qml_id(&item.name) == target)
+            })
+        });
+        states_ok && targets_ok
+    }
+
+    /// Writes `Transition { ... }` in Qt Design Studio's form: one parallel group holding
+    /// a pause and an animation per bar. Ends after the closing brace.
+    fn transition(&mut self, transition: &Transition, depth: usize) {
+        let doc = self.doc;
+        self.indent(depth);
+        self.out.push_str("Transition {\n");
+        let d = depth + 1;
+        if let Some(name) = &transition.name {
+            self.text_block(d, &format!("id: {name}"), 0);
+        }
+        let from = self.state_names(&transition.from);
+        let to = self.state_names(&transition.to);
+        self.text_block(d, &format!("from: {}", quote(&from)), 0);
+        self.text_block(d, &format!("to: {}", quote(&to)), 0);
+        if transition.reversible {
+            self.text_block(d, "reversible: true", 0);
+        }
+        let animations: Vec<&Animation> = transition
+            .animations
+            .iter()
+            .filter(|animation| animation.target.is_none_or(|t| doc.contains(t)))
+            .collect();
+        if !animations.is_empty() {
+            self.text_block(d, "ParallelAnimation {", 0);
+            for (index, animation) in animations.into_iter().enumerate() {
+                if index > 0 {
+                    self.out.push('\n');
+                }
+                let d = d + 1;
+                self.text_block(d, "SequentialAnimation {", 0);
+                self.text_block(d + 1, "PauseAnimation {", 0);
+                self.text_block(d + 2, &format!("duration: {}", animation.delay), 0);
+                self.text_block(d + 1, "}", 0);
+                self.out.push('\n');
+                self.text_block(d + 1, &format!("{} {{", animation.kind.qml_name()), 0);
+                let e = d + 2;
+                if let Some(target) = animation.target.and_then(|t| doc.item(t)) {
+                    let name = target.name.clone();
+                    self.text_block(e, &format!("target: {name}"), 0);
+                }
+                if !animation.property.is_empty() {
+                    self.text_block(e, &format!("property: {}", quote(&animation.property)), 0);
+                }
+                self.text_block(e, &format!("duration: {}", animation.duration), 0);
+                match &animation.easing {
+                    Easing::Type(name) if name == "Linear" => {}
+                    Easing::Type(name) => {
+                        self.text_block(e, &format!("easing.type: Easing.{name}"), 0)
+                    }
+                    Easing::Bezier(points) => {
+                        let points: Vec<String> =
+                            points.iter().map(|p| super::format_number(*p)).collect();
+                        self.text_block(
+                            e,
+                            &format!("easing.bezierCurve: [{}]", points.join(", ")),
+                            0,
+                        );
+                    }
+                }
+                self.text_block(d + 1, "}", 0);
+                self.text_block(d, "}", 0);
+            }
+            self.text_block(d, "}", 0);
+        }
+        self.indent(depth);
+        self.out.push('}');
     }
 
     fn states(&mut self, depth: usize) {
@@ -252,6 +474,12 @@ impl<'d> Writer<'d> {
             self.out.push_str("name: ");
             self.out.push_str(&super::quote(&state.name));
             self.out.push('\n');
+            if let Some(extend) = state.extend.and_then(|id| doc.state(id)) {
+                self.indent(d + 1);
+                self.out.push_str("extend: ");
+                self.out.push_str(&quote(&extend.name));
+                self.out.push('\n');
+            }
             if let Some(when) = &state.when {
                 self.text_block(d + 1, &format!("when: {}", when.source), 0);
             }
@@ -301,4 +529,8 @@ impl<'d> Writer<'d> {
         self.indent(depth);
         self.out.push_str("]\n");
     }
+}
+
+fn scene_state_id(name: &str) -> crate::StateId {
+    crate::StateId::from_qml_name(name)
 }

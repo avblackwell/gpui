@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 use scene::{
-    sample, Gesture, History, Item, ItemId, Op, PropKind, PropValue, Rect, Rgba, SceneDocument,
-    State, Subtree, Vec2,
+    sample, Animation, Expr, Gesture, History, Item, ItemId, Op, PropKind, PropValue, Rect, Rgba,
+    SceneDocument, State, StateMatch, Subtree, Transition, Vec2,
 };
 
 /// A random step, resolved against the document as it is when the step runs.
@@ -22,7 +22,7 @@ struct Step {
 
 fn step() -> impl Strategy<Value = Step> {
     (
-        0u8..10,
+        0u8..15,
         any::<usize>(),
         any::<usize>(),
         any::<usize>(),
@@ -143,6 +143,70 @@ fn op_for(doc: &SceneDocument, step: &Step) -> Option<Op> {
             Op::RemoveState {
                 id: states[step.a % states.len()].id,
             }
+        }
+        // Kinds 8 and 9 are gestures and batches, see the test.
+        10 => {
+            let states = doc.states();
+            if states.is_empty() {
+                return None;
+            }
+            let state = &states[step.a % states.len()];
+            let extend = match step.b % 3 {
+                0 => None,
+                _ => Some(states[step.c % states.len()].id), // sometimes a cycle
+            };
+            Op::EditState {
+                id: state.id,
+                name: format!("s{}", step.v.unsigned_abs() % 4),
+                when: (step.v % 2 == 0).then(|| Expr::new("true")),
+                extend,
+            }
+        }
+        11 => {
+            let states = doc.states();
+            if states.is_empty() {
+                return None;
+            }
+            Op::MoveState {
+                id: states[step.a % states.len()].id,
+                index: step.c % (states.len() + 1),
+            }
+        }
+        12 => {
+            let states = doc.states();
+            let state =
+                (!states.is_empty() && step.v % 3 != 0).then(|| states[step.a % states.len()].id);
+            Op::SetDefaultState { state }
+        }
+        13 => {
+            let mut transition = Transition::new(
+                (step.v % 2 == 0).then(|| format!("transition{}", step.v.unsigned_abs() % 3)),
+            );
+            if let Some(state) = doc.states().first() {
+                transition.to = StateMatch::States(vec![Some(state.id)]);
+            }
+            transition
+                .animations
+                .push(Animation::new(pick(step.b), "x"));
+            Op::AddTransition {
+                transition,
+                index: step.c % (doc.transitions().len() + 1),
+            }
+        }
+        14 => {
+            let transitions = doc.transitions();
+            if transitions.is_empty() {
+                return None;
+            }
+            let mut transition = transitions[step.a % transitions.len()].clone();
+            if step.v % 3 == 0 {
+                return Some(Op::RemoveTransition { id: transition.id });
+            }
+            transition.reversible = !transition.reversible;
+            if let Some(animation) = transition.animations.first_mut() {
+                animation.delay = step.c as u32 % 500;
+            }
+            Op::SetTransition { transition }
         }
         _ => return None,
     })

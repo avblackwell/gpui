@@ -14,6 +14,10 @@ pub struct ItemId(Uuid);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StateId(Uuid);
 
+/// Stable identity of a transition.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TransitionId(Uuid);
+
 macro_rules! impl_id {
     ($ty:ident, $prefix:literal) => {
         impl $ty {
@@ -54,6 +58,7 @@ macro_rules! impl_id {
 
 impl_id!(ItemId, "Item");
 impl_id!(StateId, "State");
+impl_id!(TransitionId, "Transition");
 
 impl ItemId {
     /// The id of the item whose QML id is `name`: the same name always gives the same id.
@@ -72,5 +77,17 @@ impl StateId {
             &QML_NAMESPACE,
             format!("state:{name}").as_bytes(),
         ))
+    }
+}
+
+impl TransitionId {
+    /// The id of a transition read from a file: its QML id if it has one, else its place
+    /// in the list. The same file always gives the same ids.
+    pub fn from_qml(name: Option<&str>, index: usize) -> Self {
+        let key = match name {
+            Some(name) => format!("transition:{name}"),
+            None => format!("transition#{index}"),
+        };
+        Self(Uuid::new_v5(&QML_NAMESPACE, key.as_bytes()))
     }
 }

@@ -1,9 +1,11 @@
-//! The four docked panels of the editor, plus a shared header helper.
+//! The docked panels of the editor, plus shared helpers.
 
 pub mod canvas;
 pub mod navigator;
 pub mod properties;
+pub mod states;
 pub mod timeline;
+pub mod transitions;
 
 use gpui::{div, prelude::*, Div, FontWeight, SharedString};
 

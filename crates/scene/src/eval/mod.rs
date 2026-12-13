@@ -305,10 +305,13 @@ impl<'a> Evaluator<'a> {
     /// it is set in this context.
     fn declared(&self, id: ItemId, prop: &str) -> Option<Value> {
         let item = self.doc.item(id)?;
+        // The state's own change, then those of the states it extends, then base.
+        let key = (id, prop.to_string());
         let model = self
-            .state
-            .and_then(|state| self.doc.state(state))
-            .and_then(|state| state.overrides.get(&(id, prop.to_string())))
+            .doc
+            .state_chain(self.state)
+            .into_iter()
+            .find_map(|state| self.doc.state(state)?.overrides.get(&key))
             .or_else(|| item.props.get(prop));
         match model {
             Some(PropValue::Binding(expr)) => Some(self.eval(id, &expr.source)),
@@ -324,6 +327,7 @@ impl<'a> Evaluator<'a> {
     pub fn is_declared(&self, id: ItemId, prop: &str) -> bool {
         self.doc.is_set(id, prop, None)
             || self.doc.is_set(id, prop, self.state)
+            || self.doc.inherited_from(id, prop, self.state).is_some()
             || self.doc.file_binding(id, prop).is_some()
     }
 

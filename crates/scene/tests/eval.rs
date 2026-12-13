@@ -333,3 +333,43 @@ Item {
     assert_eq!(eval.geometry(id(&doc, "second")), rect(0., 44., 300., 36.));
     assert_eq!(eval.geometry(id(&doc, "list")), rect(0., 0., 300., 80.));
 }
+
+#[test]
+fn extended_states_inherit_changes() {
+    let doc = load(
+        r##"
+import QtQuick
+
+Rectangle {
+    id: root
+    width: 100
+    height: 100
+    Rectangle {
+        id: box
+        width: 10
+        height: 10
+    }
+    states: [
+        State {
+            name: "wide"
+            PropertyChanges {
+                target: box
+                width: 80
+            }
+        },
+        State {
+            name: "tall"
+            extend: "wide"
+            PropertyChanges {
+                target: box
+                height: 90
+            }
+        }
+    ]
+}
+"##,
+    );
+    let tall = doc.states().iter().find(|s| s.name == "tall").unwrap().id;
+    let eval = Evaluator::new(&doc, Some(tall));
+    assert_eq!(eval.geometry(id(&doc, "box")), rect(0., 0., 80., 90.));
+}
