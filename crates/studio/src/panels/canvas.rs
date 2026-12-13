@@ -16,6 +16,7 @@
 //! pointer (or the root), with its top-left corner at the drop point.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
@@ -128,6 +129,8 @@ pub struct Canvas {
     selection: Entity<Selection>,
     /// Visible items in paint order, from the last render. Hit testing walks it backwards.
     boxes: Vec<ItemBox>,
+    /// Items locked in the Navigator, which clicks pass through.
+    locked: HashSet<ItemId>,
     /// Window position of the scene's top-left corner, captured during prepaint.
     origin: Rc<Cell<Point<Pixels>>>,
     /// The working area's bounds in the window, for fitting and zooming at the pointer.
@@ -184,6 +187,7 @@ impl Canvas {
             document,
             selection,
             boxes: Vec::new(),
+            locked: HashSet::new(),
             origin: Rc::new(Cell::new(Point::default())),
             surface: Rc::new(Cell::new(Bounds::default())),
             gesture: None,
@@ -324,7 +328,7 @@ impl Canvas {
         self.boxes
             .iter()
             .rev()
-            .find(|b| b.contains(local))
+            .find(|b| b.contains(local) && !self.locked.contains(&b.id))
             .map(|b| b.id)
     }
 
@@ -1012,6 +1016,13 @@ impl Render for Canvas {
                 .with_override(root_id, "width", PropValue::Number(w))
                 .with_override(root_id, "height", PropValue::Number(h));
         }
+        let (hidden, bare) = document.canvas_filter();
+        let locked: HashSet<ItemId> = document
+            .scene()
+            .items()
+            .map(|item| item.id)
+            .filter(|id| document.is_locked(*id))
+            .collect();
         let mut renderer = SceneRenderer {
             eval: &eval,
             base_dir: document
@@ -1020,9 +1031,12 @@ impl Render for Canvas {
                 .map(|dir| dir.to_path_buf()),
             boxes: Vec::new(),
             scale: zoom,
+            hidden,
+            bare,
         };
         let scene = renderer.render_root();
         self.boxes = renderer.boxes;
+        self.locked = locked;
         let selection = self.selection.read(cx);
         let selected: Vec<ItemId> = selection.items().to_vec();
 

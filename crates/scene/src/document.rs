@@ -24,6 +24,17 @@ pub struct Item {
     pub custom: Vec<CustomProperty>,
     /// The `Connections` objects inside this item, in file order.
     pub connections: Vec<Connection>,
+    /// Editor-only flags, saved in the file's Designer block.
+    pub editor: EditorFlags,
+}
+
+/// How the editor treats an item, without changing what the QML does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EditorFlags {
+    /// The item and its children cannot be selected or moved on the canvas.
+    pub locked: bool,
+    /// The item and its children are not drawn on the canvas.
+    pub hidden: bool,
 }
 
 impl Item {
@@ -38,6 +49,7 @@ impl Item {
             props: BTreeMap::new(),
             custom: Vec::new(),
             connections: Vec::new(),
+            editor: EditorFlags::default(),
         }
     }
 

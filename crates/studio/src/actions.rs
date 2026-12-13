@@ -26,6 +26,10 @@ actions!(
         JumpToCode,
         /// Start or stop running the scene in Qt's QML runtime.
         TogglePreview,
+        /// Show only the selected items on the canvas.
+        IsolateSelection,
+        /// Show every item again after Isolate Selection.
+        ShowAll,
     ]
 );
 
@@ -53,6 +57,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("f4", JumpToCode, None),
         KeyBinding::new("alt-p", TogglePreview, None),
+        KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
+        KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),
+        KeyBinding::new("alt-b", ShowAll, Some("Navigator")),
+        KeyBinding::new("alt-b", ShowAll, Some("Canvas")),
         KeyBinding::new("escape", Cancel, Some("Workspace")),
         KeyBinding::new("delete", DeleteSelection, Some("Workspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("Workspace")),

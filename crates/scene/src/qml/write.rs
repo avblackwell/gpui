@@ -31,9 +31,19 @@ pub(super) fn write(doc: &SceneDocument) -> String {
         writer.out.push_str(&tl::with_import(&header));
     }
     writer.item(doc.root(), 0);
+    let flags = doc
+        .flatten()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (id, _))| {
+            let flags = doc.item(id)?.editor;
+            (flags != crate::EditorFlags::default()).then_some((index, flags))
+        })
+        .collect();
+    let footer = doc.qml.footer.as_deref().unwrap_or("\n");
     writer
         .out
-        .push_str(doc.qml.footer.as_deref().unwrap_or("\n"));
+        .push_str(&super::designer::write_flags(footer, &flags));
     writer.out
 }
 

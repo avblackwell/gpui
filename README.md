@@ -10,7 +10,16 @@ The window shows a sample scene from the shared document model:
   drop point; onto a navigator row to add it inside that item (or after it, if the item is not
   a container); or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
-- **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
+- **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder,
+  ← moves the selection out of its parent and → into the item above it; drag rows onto
+  another row to move them inside it. Each row has ⇄ (export the item as a `property alias`
+  of the component), ◉ (hide it on the canvas) and □ (lock it, so clicks on the canvas pass
+  through it and its children). Right-click (or ⋯) for Arrange (Bring to Front, Bring
+  Forward, Send Backward, Send to Back, Reverse), Isolate Selection (Shift+B: only the
+  selection shows on the canvas) and Show All (Alt+B), and Jump to Code. Color tints each
+  item's icon by kind. Hidden and locked items are saved in the file's Designer block
+  (`D{i:N;locked:true}`, `invisible:true`, by depth-first item index), as Qt Design Studio
+  does, so the QML stays plain for developers.
 - **Assets** (left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
   files in the open file's folder and its subfolders, grouped by folder (click a folder to
   fold it) with thumbnails, image sizes and font family names. Type in Filter to narrow the

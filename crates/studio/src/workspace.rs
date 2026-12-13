@@ -16,7 +16,8 @@ use gpui::{
 use scene::sample;
 
 use crate::actions::{
-    Cancel, DeleteSelection, JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs, TogglePreview, Undo,
+    Cancel, DeleteSelection, IsolateSelection, JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs,
+    ShowAll, TogglePreview, Undo,
 };
 use crate::code::view::CodeView;
 use crate::commands;
@@ -448,6 +449,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::jump_to_code))
+            .on_action(cx.listener(|this, _: &IsolateSelection, _, cx| {
+                crate::navigator_commands::isolate_selection(&this.document, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowAll, _, cx| {
+                crate::navigator_commands::show_all(&this.document, cx)
+            }))
             .on_action(cx.listener(Self::toggle_preview))
             .relative()
             .flex()
