@@ -9,3 +9,7 @@ description = "Runs a scene document without Qt: its bindings, functions, signal
 scene = { path = "../scene" }
 boa_engine = "0.22"
 serde_json = "1"
+
+# In the browser, Boa reads the clock through JavaScript: the standard library's panics there.
+[target.'cfg(target_family = "wasm")'.dependencies]
+boa_engine = { version = "0.22", features = ["js"] }

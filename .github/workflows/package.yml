@@ -15,6 +15,7 @@ on:
       - "crates/studio/Packager.toml"
       - "crates/studio/packaging/**"
       - "crates/studio/web/**"
+      - "crates/player/web/**"
       - "rust-toolchain.toml"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -78,7 +79,7 @@ jobs:
           sed -i.bak "s/^version = .*/version = \"$version\"/" crates/studio/Packager.toml
 
       - name: Build
-        run: cargo build --profile dist -p studio --target ${{ matrix.target }}
+        run: cargo build --profile dist -p studio -p player --target ${{ matrix.target }}
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --version ${{ env.PACKAGER_VERSION }} --locked
@@ -100,7 +101,8 @@ jobs:
           # With a config file cargo-packager reads the binary from its binaries-dir
           # (target/dist) and ignores --binaries-dir, so put this target's build there.
           mkdir -p target/dist
-          cp target/${{ matrix.target }}/dist/studio${{ runner.os == 'Windows' && '.exe' || '' }} target/dist/
+          exe="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          cp target/${{ matrix.target }}/dist/studio$exe target/${{ matrix.target }}/dist/design-player$exe target/dist/
           cargo packager -c crates/studio/Packager.toml \
             --target ${{ matrix.target }} --formats ${{ matrix.formats }}
           ls -la target/packages
@@ -135,7 +137,10 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
 
       - name: Build
-        run: crates/studio/web/build.sh target/web
+        run: |
+          crates/studio/web/build.sh target/web
+          # The Design Player beside it, at /player/: add an exported design.qmlbundle.
+          crates/player/web/build.sh target/web/player
 
       - uses: actions/upload-artifact@v4
         with:

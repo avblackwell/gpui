@@ -101,7 +101,7 @@ pub struct Workspace {
     /// The window title last set, to avoid setting it on every frame.
     window_title: String,
     /// The project started with Run.
-    runner: crate::run::Runner,
+    runner: crate::player_window::PlayerWindow,
     /// Files shown, for Back and Forward.
     visits: crate::run::Visits,
     /// The open-file switcher's list is showing.
@@ -378,7 +378,7 @@ impl Workspace {
             info: None,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
-            runner: crate::run::Runner::default(),
+            runner: crate::player_window::PlayerWindow::default(),
             visits: crate::run::Visits::default(),
             file_menu: false,
         }
@@ -799,10 +799,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Starts the project in the QML runtime from its saved files, or stops it.
+    /// Starts the project from its saved files in the Design Player's window, or stops it.
     fn run_project(&mut self, cx: &mut Context<Self>) {
-        if self.runner.is_running() {
-            self.runner.stop();
+        if self.runner.is_open(cx) {
+            self.runner.close(cx);
             cx.notify();
             return;
         }
@@ -826,10 +826,20 @@ impl Workspace {
                 )
             });
         }
-        if let Err(err) = self
-            .runner
-            .start(crate::code::preview::system_runtime(), &target, sink)
-        {
+        let title = target
+            .file
+            .file_stem()
+            .map(|s| s.to_string_lossy().trim_end_matches(".ui").to_string())
+            .unwrap_or_default();
+        let result = player::view::open(&target.file).and_then(|(scene, dir)| {
+            sink.lock().unwrap().push(crate::output::Line {
+                source: crate::output::Source::Preview,
+                error: false,
+                text: format!("Running {}", target.file.display()),
+            });
+            self.runner.show(&title, scene, dir, Some(sink), cx)
+        });
+        if let Err(err) = result {
             self.document
                 .update(cx, |doc, cx| doc.report_error(err, cx));
         }
@@ -961,7 +971,7 @@ impl Workspace {
         }
 
         let file_idle = !self.file_busy.get();
-        let running = self.runner.is_running();
+        let running = self.runner.is_open(cx);
         div()
             .flex()
             .flex_none()
@@ -1352,6 +1362,18 @@ impl Render for Workspace {
                 }),
             )
             .on_action(
+                cx.listener(|this, _: &crate::actions::ExportForPlayer, window, cx| {
+                    crate::files::export_bundle(
+                        this.document.clone(),
+                        this.output.clone(),
+                        None,
+                        window,
+                        cx,
+                    )
+                    .detach();
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::actions::GenerateBuildFiles, _, cx| {
                     this.generate_build_files(cx);
                 }),
@@ -1540,6 +1562,67 @@ fn view_title(view: ViewId, document: &Entity<Document>, cx: &App) -> SharedStri
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn run_and_live_preview_open_the_design_player(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\n\nRectangle {\n    id: root\n    width: 200\n    height: 100\n    property int n: 3\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        workspace.update(cx, |ws, cx| ws.run_project(cx));
+        cx.run_until_parked();
+        let player = workspace
+            .update(cx, |ws, cx| {
+                assert!(ws.runner.is_open(cx));
+                ws.runner.handle()
+            })
+            .expect("a player window");
+        let root = workspace.read_with(cx, |ws, cx| ws.document.read(cx).scene().root());
+        let n = player
+            .update(cx, |view, _, _| view.play().runtime.value(root, "n"))
+            .unwrap();
+        assert_eq!(n, scene::Value::Number(3.));
+        // Run again stops it.
+        workspace.update(cx, |ws, cx| ws.run_project(cx));
+        cx.run_until_parked();
+        workspace.update(cx, |ws, cx| assert!(!ws.runner.is_open(cx)));
+
+        // Live Preview follows edits.
+        workspace.update_in(cx, |ws, window, cx| {
+            ws.toggle_preview(&TogglePreview, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |ws, cx| ws.code.read(cx).preview_on()));
+        let output = workspace.read_with(cx, |ws, cx| ws.output.read(cx).sink());
+        assert!(
+            output.lock().unwrap().iter().all(|line| !line.error),
+            "{:?}",
+            output.lock().unwrap()
+        );
+
+        // Export packs the design into a bundle the player opens.
+        let bundle = dir.path().join("out.qmlbundle");
+        let task = workspace.update_in(cx, |ws, window, cx| {
+            crate::files::export_bundle(
+                ws.document.clone(),
+                ws.output.clone(),
+                Some(bundle.clone()),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        drop(task);
+        let (scene, _) = player::view::open(&bundle).unwrap();
+        assert_eq!(scene.item(scene.root()).unwrap().type_name, "Rectangle");
+    }
 
     #[gpui::test]
     fn the_file_switcher_and_back_and_forward_move_between_files(cx: &mut TestAppContext) {

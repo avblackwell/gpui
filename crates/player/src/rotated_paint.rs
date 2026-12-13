@@ -672,7 +672,7 @@ fn sample(fill: &Raster, (x, y): (f64, f64)) -> Option<Rgba> {
             geometry,
             stops,
             size,
-        } => Some(crate::gradient_editor::color_at(
+        } => Some(crate::gradient::color_at(
             stops,
             shape_paint::gradient_t(*geometry, size.x, size.y, x, y),
         )),

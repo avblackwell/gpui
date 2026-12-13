@@ -702,7 +702,7 @@ impl Runtime {
                 Some(dir) => dir.join(&file),
                 None => PathBuf::from(&file),
             };
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(text) = scene::files::read_to_string(&path) else {
                 self.setup.push(format!(
                     "warning: {file} could not be read, so {name} is empty"
                 ));

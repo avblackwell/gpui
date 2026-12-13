@@ -88,8 +88,10 @@ actions!(
         StepOut,
         /// Write CMake build files and C++ and Python entry points for the project.
         GenerateBuildFiles,
-        /// Start or stop the whole project in Qt's QML runtime, from its saved files.
+        /// Start or stop the whole project in the Design Player, from its saved files.
         RunProject,
+        /// Pack the project into one file the Design Player runs.
+        ExportForPlayer,
         /// Show the file shown before this one.
         GoBack,
         /// Show the file walked back from.

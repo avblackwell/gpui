@@ -27,17 +27,22 @@ thread_local! {
 /// Runs `function` of the script at `path` with `args`. `None` if the script cannot be
 /// read or run, or has no such function.
 pub fn call(path: &Path, function: &str, args: &[Value]) -> Option<Value> {
-    if !function.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+    if !function
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
         return None;
     }
-    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let modified = scene::files::modified(path);
     SCRIPTS.with(|scripts| {
         let mut scripts = scripts.borrow_mut();
         let stale = scripts
             .get(path)
             .is_none_or(|loaded| loaded.modified != modified);
         if stale {
-            let context = std::fs::read_to_string(path).ok().and_then(|t| start(&t));
+            let context = scene::files::read_to_string(path)
+                .ok()
+                .and_then(|t| start(&t));
             scripts.insert(
                 path.to_path_buf(),
                 Loaded {
@@ -79,9 +84,7 @@ fn start(text: &str) -> Option<Context> {
         .runtime_limits_mut()
         .set_loop_iteration_limit(1_000_000);
     context.runtime_limits_mut().set_recursion_limit(400);
-    context
-        .eval(JsSource::from_bytes(crate::simulation::PRELUDE))
-        .ok()?;
+    context.eval(JsSource::from_bytes(PRELUDE)).ok()?;
     // `.pragma library` and `.import` lines are QML's, not JavaScript.
     let body: String = text
         .lines()
@@ -123,6 +126,143 @@ fn from_json(json: serde_json::Value) -> Value {
     }
 }
 
+/// The engine's own helpers: objects with bindings and change handlers, timers, the
+/// clock, `console` and a few of `Qt`'s functions.
+pub const PRELUDE: &str = r#"
+var __states = [];
+var __timers = [];
+var __log = [];
+var __depth = 0;
+function __text(args) {
+    return Array.prototype.map.call(args, function (a) {
+        return typeof a === 'object' ? JSON.stringify(a) : String(a);
+    }).join(' ');
+}
+var console = {
+    log: function () { __log.push(__text(arguments)); },
+    info: function () { __log.push(__text(arguments)); },
+    debug: function () { __log.push(__text(arguments)); },
+    warn: function () { __log.push('warning: ' + __text(arguments)); },
+    error: function () { __log.push('error: ' + __text(arguments)); }
+};
+function __hex(v) {
+    v = Math.max(0, Math.min(255, Math.round(v * 255)));
+    return (v < 16 ? '0' : '') + v.toString(16);
+}
+function __hue(p, q, t) {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+}
+var Qt = {
+    rgba: function (r, g, b, a) {
+        if (a === undefined) a = 1;
+        return '#' + (a < 1 ? __hex(a) : '') + __hex(r) + __hex(g) + __hex(b);
+    },
+    hsla: function (h, s, l, a) {
+        var q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+        return Qt.rgba(__hue(p, q, h + 1 / 3), __hue(p, q, h), __hue(p, q, h - 1 / 3), a);
+    },
+    hsva: function (h, s, v, a) {
+        var l = v * (1 - s / 2);
+        var sl = (l === 0 || l === 1) ? 0 : (v - l) / Math.min(l, 1 - l);
+        return Qt.hsla(h, sl, l, a);
+    },
+    point: function (x, y) { return { x: x, y: y }; },
+    size: function (w, h) { return { width: w, height: h }; },
+    rect: function (x, y, w, h) { return { x: x, y: y, width: w, height: h }; }
+};
+function __error(where, e) { __log.push('error: ' + where + ': ' + e); }
+// A QML object: properties kept in `values`, read and written through accessors on
+// `self`, so writing one breaks its binding and runs its change handler.
+function __object(where) {
+    var st = { where: where, self: Object.create(null), values: Object.create(null),
+               bindings: Object.create(null), broken: Object.create(null),
+               changed: Object.create(null) };
+    __states.push(st);
+    return st;
+}
+function __store(st, name, value) {
+    var old = st.values[name];
+    st.values[name] = value;
+    if (old !== value && st.changed[name] && __depth < 20) {
+        __depth++;
+        try { st.changed[name](); } catch (e) { __error(st.where + '.' + name, e); }
+        __depth--;
+    }
+}
+function __property(st, name, initial) {
+    st.values[name] = initial;
+    Object.defineProperty(st.self, name, {
+        enumerable: true,
+        get: function () { return st.values[name]; },
+        set: function (v) { st.broken[name] = true; __store(st, name, v); }
+    });
+}
+// Recomputes bindings that no script has overwritten, until they settle.
+function __refresh() {
+    for (var pass = 0; pass < 8; pass++) {
+        var moved = false;
+        for (var i = 0; i < __states.length; i++) {
+            var st = __states[i];
+            for (var name in st.bindings) {
+                if (st.broken[name]) continue;
+                var v;
+                try { v = st.bindings[name](); } catch (e) { continue; }
+                if (v !== st.values[name]) { __store(st, name, v); moved = true; }
+            }
+        }
+        if (!moved) return;
+    }
+}
+function __timer(st, fire) {
+    var t = { st: st, fire: fire, elapsed: 0, was: false };
+    st.self.start = function () { st.self.running = true; };
+    st.self.stop = function () { st.self.running = false; };
+    st.self.restart = function () { st.self.running = true; t.was = false; };
+    __timers.push(t);
+}
+function __trigger(t) {
+    try { t.fire(); } catch (e) { __error(t.st.where + '.onTriggered', e); }
+    __refresh();
+}
+// Moves the clock on by `ms` milliseconds, firing every timer that comes due.
+function __advance(ms) {
+    __refresh();
+    for (var i = 0; i < __timers.length; i++) {
+        var t = __timers[i], v = t.st.values;
+        if (!v.running) { t.was = false; continue; }
+        if (!t.was) {
+            t.was = true;
+            t.elapsed = 0;
+            if (v.triggeredOnStart) __trigger(t);
+            continue;
+        }
+        t.elapsed += ms;
+        var interval = Math.max(1, Number(v.interval) || 1);
+        var fired = 0;
+        while (v.running && t.was && t.elapsed >= interval && fired < 1000) {
+            t.elapsed -= interval;
+            fired++;
+            if (!v.repeat) __store(t.st, 'running', false);
+            __trigger(t);
+        }
+        if (fired === 1000) t.elapsed = 0;
+    }
+}
+function __read(st) {
+    var out = {};
+    for (var name in st.values) {
+        var v = st.values[name];
+        if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') out[name] = v;
+    }
+    return JSON.stringify(out);
+}
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,7 +289,10 @@ mod tests {
             ),
             Some(Value::Number(3.))
         );
-        assert_eq!(call(&path, "tint", &[]), Some(Value::String("#ff0000".into())));
+        assert_eq!(
+            call(&path, "tint", &[]),
+            Some(Value::String("#ff0000".into()))
+        );
         assert_eq!(call(&path, "missing", &[]), None);
         assert_eq!(call(&path, "spin", &[]), None);
         assert_eq!(call(&dir.join("none.js"), "label", &[]), None);

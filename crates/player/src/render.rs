@@ -141,15 +141,25 @@ impl GpuiMeasure<'_> {
 impl TextMeasure for GpuiMeasure<'_> {
     fn image_size(&self, source: &str) -> Option<Vec2> {
         let path = find_image(self.base_dir.as_deref(), source)?;
-        let size = imagesize::size(path).ok()?;
+        // From the file's header on disk, else from the whole file in memory.
+        let size = imagesize::size(&path)
+            .ok()
+            .or_else(|| imagesize::blob_size(&scene::files::read(&path).ok()?).ok())?;
         Some(Vec2 {
             x: size.width as f64,
             y: size.height as f64,
         })
     }
 
-    fn call_script(&self, file: &str, function: &str, args: &[scene::Value]) -> Option<scene::Value> {
-        let file = file.trim_start_matches("qrc:/").trim_start_matches("file://");
+    fn call_script(
+        &self,
+        file: &str,
+        function: &str,
+        args: &[scene::Value],
+    ) -> Option<scene::Value> {
+        let file = file
+            .trim_start_matches("qrc:/")
+            .trim_start_matches("file://");
         crate::scripts::call(&self.base_dir.as_deref()?.join(file), function, args)
     }
 
@@ -448,7 +458,7 @@ impl SceneRenderer<'_> {
             .trim_start_matches("qrc:/")
             .trim_start_matches("file://");
         let path = self.base_dir.as_deref()?.join(source);
-        let text = std::fs::read_to_string(&path).ok()?;
+        let text = scene::files::read_to_string(&path).ok()?;
         let types = scene::components::file_types(&path, &scene::TypeRegistry::builtin());
         scene::SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(types))
             .ok()
@@ -580,7 +590,11 @@ impl SceneRenderer<'_> {
             return (background, label);
         }
         let content = doc.slot(id, "contentItem").and_then(|_| {
-            let pad = |side: &str| self.eval.number(id, &format!("{side}Padding")).unwrap_or(0.);
+            let pad = |side: &str| {
+                self.eval
+                    .number(id, &format!("{side}Padding"))
+                    .unwrap_or(0.)
+            };
             let (l, t, r, b) = (pad("left"), pad("top"), pad("right"), pad("bottom"));
             self.part(
                 id,
@@ -802,7 +816,7 @@ impl SceneRenderer<'_> {
                 let base = match eval.gradient(id) {
                     // GPUI gradients have two stops, so each pair of stops is a piece.
                     Some((horizontal, stops)) => {
-                        let mut pieces = crate::gradient_editor::strip(&stops, horizontal);
+                        let mut pieces = crate::gradient::strip(&stops, horizontal);
                         let r = self.f(radius);
                         let count = pieces.len();
                         if let Some(first) = pieces.first_mut() {
@@ -1117,7 +1131,7 @@ fn component_document(dir: &Path, name: &str) -> Option<scene::SceneDocument> {
         static CACHE: RefCell<HashMap<PathBuf, Cached>> = RefCell::new(HashMap::new());
     }
     let path = scene::components::locate(dir, name)?;
-    let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let modified = scene::files::modified(&path);
     if let Some(found) = CACHE.with(|cache| {
         cache
             .borrow()
@@ -1127,7 +1141,7 @@ fn component_document(dir: &Path, name: &str) -> Option<scene::SceneDocument> {
     }) {
         return found;
     }
-    let read = std::fs::read_to_string(&path).ok().and_then(|text| {
+    let read = scene::files::read_to_string(&path).ok().and_then(|text| {
         let types = scene::components::file_types(&path, &scene::TypeRegistry::builtin());
         scene::SceneDocument::from_qml_with_types(&text, std::sync::Arc::new(types))
             .ok()
@@ -1188,14 +1202,14 @@ pub fn find_image(base_dir: Option<&Path>, source: &str) -> Option<PathBuf> {
         let relative = path.strip_prefix("/").unwrap_or(path);
         base_dir?.join(relative)
     };
-    if path.is_file() {
+    if scene::files::is_file(&path) {
         return Some(path);
     }
     // As Qt does, a source without a suffix finds the file with an image format's suffix.
     if path.extension().is_none() {
         for suffix in ["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "svgz"] {
             let found = path.with_extension(suffix);
-            if found.is_file() {
+            if scene::files::is_file(&found) {
                 return Some(found);
             }
         }

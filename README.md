@@ -171,10 +171,16 @@ The window shows a sample scene from the shared document model:
   Home and End, and `accepted` on Return. `ListModel` changes from code (`append`,
   `insert`, `remove`, `set`, `setProperty`, `move`, `clear`) show in the views that use
   it. Not yet run: Popups, Dialogs, Menus and Drawers opening, and text selection.
-- **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
-  restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
-  the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written
-  to a hidden `.<name>.preview.qml` beside the file so relative images and imports resolve.
+- **Live preview** (toolbar, Alt-P): runs the scene in its own window with the Design
+  Player (no Qt), and starts it again whenever the design or the code changes. What it
+  prints goes to Output. While the Performance view records, it runs in Qt's QML runtime
+  instead, whose frame timing that view measures: `$QML_RUNTIME` if set, else the first of
+  `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`.
+- **Run Project** (Ctrl-R): runs the project's `mainFile` from its saved files in the
+  Design Player's window; Ctrl-R again closes it.
+- **Export for Design Player** (File): packs the project, as saved, into one
+  `.qmlbundle` file: its `.qml` files, components, scripts and images. The Design Player
+  runs it anywhere, with no Qt and no project folder.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value. **Anchors** anchors
   each side (top, bottom, left, right, centers, baseline) to the parent or a sibling: click a
@@ -448,6 +454,22 @@ cargo run -p studio
 
 Installers for macOS, Windows and Linux, and the browser version, are built by the Package
 workflow; see [crates/studio/packaging/README.md](crates/studio/packaging/README.md).
+
+### The Design Player
+
+The `player` crate runs designs with no Qt, on the desktop and in the browser. Studio's
+Play mode, Run Project and Live Preview use it too.
+
+```sh
+cargo run -p player -- path/to/Main.qml          # or a .qmlproject, or a .qmlbundle
+crates/player/web/build.sh target/web-player     # the browser version
+cp MyApp.qmlbundle target/web-player/design.qmlbundle
+python3 -m http.server -d target/web-player 8000 # then open http://localhost:8000
+```
+
+The browser player runs `design.qmlbundle` beside its page, or the bundle that
+`?design=<url>` names. The installers include `design-player`, and the browser build puts
+the player at `player/`.
 
 Requires a recent stable Rust toolchain (tested with 1.100; gpui 0.3 does not build on 1.97).
 

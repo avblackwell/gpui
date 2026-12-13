@@ -368,6 +368,95 @@ pub fn new_document(document: Entity<Document>, _: &mut Window, cx: &mut App) ->
     Task::ready(())
 }
 
+/// Packs the project of the open file, as saved, into one `.qmlbundle` file that the
+/// Design Player runs on the desktop or in the browser (File > Export for Design
+/// Player). Says in Output where it went. `Some(path)` writes there without asking.
+pub fn export_bundle(
+    document: Entity<Document>,
+    output: Entity<crate::output::OutputLog>,
+    to: Option<PathBuf>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()> {
+    window.spawn(cx, async move |cx| {
+        if cfg!(target_family = "wasm") {
+            report(
+                &document,
+                "Export for Design Player needs the desktop app: the browser keeps no project folder.".into(),
+                cx,
+            );
+            return;
+        }
+        let Some(path) = document.read_with(cx, |doc, _| doc.path().map(Path::to_path_buf)) else {
+            report(&document, "Save the file to export it.".into(), cx);
+            return;
+        };
+        let main = crate::run::target(&path).file;
+        let collected = cx
+            .background_spawn({
+                let main = main.clone();
+                async move { player::bundle::collect(&main) }
+            })
+            .await;
+        let (main_path, files) = match collected {
+            Ok(found) => found,
+            Err(err) => {
+                report(&document, format!("Could not export: {err}"), cx);
+                return;
+            }
+        };
+        let target = match to {
+            Some(target) => target,
+            None => {
+                let root = scene::components::project_root(main.parent().unwrap_or(Path::new(".")));
+                let name = root
+                    .file_name()
+                    .map_or("design".to_string(), |n| n.to_string_lossy().to_string());
+                let suggested = format!("{name}.{}", player::bundle::EXTENSION);
+                let Ok(prompt) = cx.update(|_, cx| cx.prompt_for_new_path(&root, Some(&suggested)))
+                else {
+                    return;
+                };
+                match prompt.await {
+                    Ok(Ok(Some(target))) => target,
+                    Ok(Ok(None)) | Err(_) => return,
+                    Ok(Err(err)) => {
+                        report(&document, format!("Could not open the save dialog: {err}"), cx);
+                        return;
+                    }
+                }
+            }
+        };
+        let count = files.len();
+        let bytes = player::bundle::write(&main_path, &files);
+        let size = bytes.len();
+        let written = cx
+            .background_spawn({
+                let target = target.clone();
+                async move { std::fs::write(&target, bytes) }
+            })
+            .await;
+        match written {
+            Ok(()) => {
+                let text = format!(
+                    "Exported {count} files ({} KB) to {}. Run it with design-player, or put it beside the web player as design.qmlbundle.",
+                    size.div_ceil(1024),
+                    target.display()
+                );
+                output
+                    .update(cx, |log, cx| {
+                        log.push(crate::output::Source::Editor, false, text, cx)
+                    });
+            }
+            Err(err) => report(
+                &document,
+                format!("Could not write {}: {err}", target.display()),
+                cx,
+            ),
+        }
+    })
+}
+
 fn report(document: &Entity<Document>, message: String, cx: &mut AsyncWindowContext) {
     document.update(cx, |doc, cx| doc.report_error(message, cx));
 }
