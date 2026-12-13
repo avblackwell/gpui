@@ -124,6 +124,9 @@ pub struct SceneDocument {
     /// Values from outside the file that bindings can read by dotted name, such as design
     /// tokens (`Brand.colors.primary`). Editor context, not content: never saved or compared.
     pub(crate) globals: Arc<HashMap<String, PropValue>>,
+    /// List models from outside the file, by the name a view's `model` uses, such as the
+    /// placeholder data in `dummydata`. Editor context like `globals`.
+    pub(crate) models: Arc<HashMap<String, Vec<crate::list_model::ListElement>>>,
 }
 
 /// Documents are equal when their content is: the type registry, revision and file
@@ -173,12 +176,25 @@ impl SceneDocument {
             imports: Vec::new(),
             file_annotation: FileAnnotation::default(),
             globals: Arc::default(),
+            models: Arc::default(),
         }
     }
 
     /// Sets the values bindings can read by dotted name, such as design tokens.
     pub fn set_globals(&mut self, globals: Arc<HashMap<String, PropValue>>) {
         self.globals = globals;
+    }
+
+    /// Sets the list models from outside the file, by name.
+    pub fn set_models(
+        &mut self,
+        models: Arc<HashMap<String, Vec<crate::list_model::ListElement>>>,
+    ) {
+        self.models = models;
+    }
+
+    pub fn models(&self) -> &Arc<HashMap<String, Vec<crate::list_model::ListElement>>> {
+        &self.models
     }
 
     /// Every value from outside the file.

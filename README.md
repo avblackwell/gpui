@@ -152,6 +152,14 @@ The window shows a sample scene from the shared document model:
   section in Properties) shows a model as a grid with one row per element and one column
   per role. Add, remove and move rows and columns, rename roles, and apply the result as
   one undo step. Text is saved as a string, and numbers and `true`/`false` as they are.
+- **Placeholder and simulated data**: so a design renders without its backend, the
+  canvas reads `dummydata/<name>.qml` beside the file or at the project root (a ListModel
+  there is what a view's `model: <name>` shows; another object's properties read as
+  `<name>.prop`), `dummydata/context/<file>.qml` (a `DummyContextObject` whose `parent`
+  gives the root's `parent.width` and `parent.height`), and every QML singleton a project
+  `qmldir` lists (`Values.speed`). It reloads on opening a file and after each save. New
+  File offers Placeholder Data and Data Singleton templates; the singleton is added to
+  its folder's `qmldir`.
 - **Logic helpers** (Components › Logic Helpers, from `QtQuick.Studio.LogicHelper`): And,
   Or and Not operators, Bidirectional Binding, and the Min Max, Range and String mappers.
   They are non-visual objects: Navigator lists them, the canvas does not draw them, and
@@ -299,6 +307,7 @@ crates/scene/src/          the document model, no GPUI dependency
   logic.rs         custom properties, connections, and the actions and conditions of handlers
   logic_helper.rs  the QtQuick.Studio.LogicHelper types and what their outputs compute
   list_model.rs    list model elements and roles, and the views that show them
+  placeholder.rs   reading dummydata, context and singleton files
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
@@ -323,6 +332,7 @@ crates/studio/src/
   files.rs         new, open, close, save and save as, and the "save changes?" prompts
   design_tokens.rs design token collections: model, generated QML, the project's token store
   translations.rs  translation model: JSON, .ts files, language preview, the test
+  placeholder.rs   loads the open file's placeholder and simulated data for the canvas
   templates.rs     project presets and file templates, and writing them to disk
   new_dialog.rs    the New Project and New File dialogs
   welcome.rs       the Welcome page; recent.rs keeps its recent projects

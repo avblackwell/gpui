@@ -65,6 +65,8 @@ pub struct Workspace {
     easing_editor: Entity<EasingEditor>,
     annotation_editor: Entity<AnnotationEditor>,
     list_model_editor: Entity<ListModelEditor>,
+    /// Keeps the open file's placeholder data on the canvas.
+    _placeholders: Entity<crate::placeholder::PlaceholderStore>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
     connections: Entity<ConnectionsView>,
@@ -92,6 +94,8 @@ impl Workspace {
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let tokens = cx.new(|cx| TokenStore::new(document.clone(), cx));
         let translations = cx.new(|cx| TranslationStore::new(document.clone(), cx));
+        let placeholders =
+            cx.new(|cx| crate::placeholder::PlaceholderStore::new(document.clone(), cx));
         let properties =
             cx.new(|cx| Properties::new(document.clone(), selection.clone(), tokens.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
@@ -223,6 +227,7 @@ impl Workspace {
             easing_editor,
             annotation_editor,
             list_model_editor,
+            _placeholders: placeholders,
             states,
             transitions,
             connections,

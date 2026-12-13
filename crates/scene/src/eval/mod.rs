@@ -361,7 +361,19 @@ impl<'a> Evaluator<'a> {
         if let Some(inline) = self.doc.inline_model(view) {
             return elements(inline);
         }
-        match self.raw(view, "model") {
+        // A model named but not in the file, such as placeholder data.
+        if let Some(PropValue::Binding(expr)) =
+            self.doc.item(view).and_then(|item| item.props.get("model"))
+        {
+            let name = expr.source.trim();
+            if let Some(found) = self.doc.models().get(name) {
+                if !self.names.contains_key(name) {
+                    return elements(found);
+                }
+            }
+        }
+        let value = self.raw(view, "model");
+        match value {
             Value::Item(model) => self
                 .doc
                 .list_elements(model)
@@ -629,10 +641,7 @@ impl<'a> Evaluator<'a> {
                 } else if self.has_group(target, name) {
                     Value::Group(target, name.to_string())
                 } else if name == "parent" {
-                    self.doc
-                        .item(target)
-                        .and_then(|item| item.parent)
-                        .map_or(Value::Null, Value::Item)
+                    self.parent_of(target)
                 } else {
                     Value::Undefined
                 }
@@ -667,13 +676,18 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// An item's parent. The root's is the stand-in a placeholder context gives, if any.
+    fn parent_of(&self, id: ItemId) -> Value {
+        match self.doc.item(id).and_then(|item| item.parent) {
+            Some(parent) => Value::Item(parent),
+            None if self.doc.has_global_prefix("parent") => Value::Namespace("parent".into()),
+            None => Value::Null,
+        }
+    }
+
     fn ident(&self, id: ItemId, name: &str) -> Value {
         if name == "parent" {
-            return self
-                .doc
-                .item(id)
-                .and_then(|item| item.parent)
-                .map_or(Value::Null, Value::Item);
+            return self.parent_of(id);
         }
         if let Some(item) = self.names.get(name) {
             return Value::Item(*item);

@@ -209,15 +209,19 @@ pub enum FileTemplate {
     CustomButton,
     ListModel,
     JavaScript,
+    PlaceholderData,
+    DataSingleton,
 }
 
 impl FileTemplate {
-    pub const ALL: [FileTemplate; 5] = [
+    pub const ALL: [FileTemplate; 7] = [
         FileTemplate::QtQuickFile,
         FileTemplate::UiForm,
         FileTemplate::CustomButton,
         FileTemplate::ListModel,
         FileTemplate::JavaScript,
+        FileTemplate::PlaceholderData,
+        FileTemplate::DataSingleton,
     ];
 
     pub fn name(self) -> &'static str {
@@ -227,6 +231,8 @@ impl FileTemplate {
             FileTemplate::CustomButton => "Custom Button",
             FileTemplate::ListModel => "List Model",
             FileTemplate::JavaScript => "JavaScript File",
+            FileTemplate::PlaceholderData => "Placeholder Data",
+            FileTemplate::DataSingleton => "Data Singleton",
         }
     }
 
@@ -239,6 +245,12 @@ impl FileTemplate {
             }
             FileTemplate::ListModel => "A ListModel with a few elements.",
             FileTemplate::JavaScript => "A JavaScript library for logic and data.",
+            FileTemplate::PlaceholderData => {
+                "A list model in dummydata/: a view whose model has this name shows it."
+            }
+            FileTemplate::DataSingleton => {
+                "A QML singleton of sample values, listed in qmldir: bind to Name.value."
+            }
         }
     }
 
@@ -257,12 +269,14 @@ impl FileTemplate {
             FileTemplate::CustomButton => "CustomButton",
             FileTemplate::ListModel => "MyListModel",
             FileTemplate::JavaScript => "logic",
+            FileTemplate::PlaceholderData => "dataModel",
+            FileTemplate::DataSingleton => "SimulatedData",
         }
     }
 
     /// Whether the editor opens the file once created.
     pub fn opens(self) -> bool {
-        self != FileTemplate::JavaScript
+        !matches!(self, FileTemplate::JavaScript | FileTemplate::DataSingleton)
     }
 
     pub fn contents(self, name: &str) -> String {
@@ -273,7 +287,8 @@ impl FileTemplate {
             }
             FileTemplate::UiForm => "import QtQuick\nimport QtQuick.Controls\n\nRectangle {\n    id: root\n    width: 1080\n    height: 1920\n    color: \"#eaeaea\"\n}\n".into(),
             FileTemplate::CustomButton => "import QtQuick\n\nRectangle {\n    id: control\n    width: 160\n    height: 48\n    color: \"#00000000\"\n    radius: 4\n    border.width: 1\n    border.color: \"#047eff\"\n\n    Text {\n        id: label\n        x: 0\n        y: 0\n        width: 160\n        height: 48\n        color: \"#047eff\"\n        text: qsTr(\"Button\")\n        font.pixelSize: 16\n        horizontalAlignment: Text.AlignHCenter\n        verticalAlignment: Text.AlignVCenter\n    }\n\n    MouseArea {\n        id: mouseArea\n        x: 0\n        y: 0\n        width: 160\n        height: 48\n    }\n\n    states: [\n        State {\n            name: \"pressed\"\n            when: mouseArea.pressed\n            PropertyChanges {\n                target: control\n                color: \"#047eff\"\n            }\n            PropertyChanges {\n                target: label\n                color: \"#ffffff\"\n            }\n        }\n    ]\n}\n".into(),
-            FileTemplate::ListModel => "import QtQuick\n\nListModel {\n    ListElement {\n        name: \"Red\"\n        colorCode: \"red\"\n    }\n    ListElement {\n        name: \"Green\"\n        colorCode: \"green\"\n    }\n    ListElement {\n        name: \"Blue\"\n        colorCode: \"blue\"\n    }\n}\n".into(),
+            FileTemplate::DataSingleton => "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property real value: 42\n    property string label: \"Sample\"\n    property bool active: true\n}\n".into(),
+            FileTemplate::ListModel | FileTemplate::PlaceholderData => "import QtQuick\n\nListModel {\n    ListElement {\n        name: \"Red\"\n        colorCode: \"red\"\n    }\n    ListElement {\n        name: \"Green\"\n        colorCode: \"green\"\n    }\n    ListElement {\n        name: \"Blue\"\n        colorCode: \"blue\"\n    }\n}\n".into(),
             FileTemplate::JavaScript => format!(
                 "// {name}.js\n.pragma library\n\nfunction clamp(value, low, high) {{\n    return Math.max(low, Math.min(high, value))\n}}\n"
             ),
@@ -289,12 +304,31 @@ pub fn create_file(template: FileTemplate, name: &str, folder: &Path) -> Result<
             "\"{name}\" is not a valid file name: start with a letter and use letters, digits or _"
         ));
     }
+    // Placeholder data lives in the `dummydata` folder beside the files that use it.
+    let folder = if template == FileTemplate::PlaceholderData {
+        folder.join(crate::placeholder::DUMMY_FOLDER)
+    } else {
+        folder.to_path_buf()
+    };
     let path = folder.join(template.file_name(name));
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     std::fs::write(&path, template.contents(name)).map_err(|e| e.to_string())?;
+    // A singleton is only one once its folder's qmldir says so.
+    if template == FileTemplate::DataSingleton {
+        let qmldir = folder.join("qmldir");
+        let mut text = std::fs::read_to_string(&qmldir).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "singleton {name} 1.0 {}\n",
+            template.file_name(name)
+        ));
+        std::fs::write(&qmldir, text).map_err(|e| e.to_string())?;
+    }
     Ok(path)
 }
 

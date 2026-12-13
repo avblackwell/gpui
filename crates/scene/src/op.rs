@@ -1245,6 +1245,7 @@ impl SceneDocument {
                 document.revision = self.revision;
                 document.types = self.types.clone();
                 document.globals = self.globals.clone();
+                document.models = self.models.clone();
                 let old = std::mem::replace(self, document);
                 Op::ReplaceDocument {
                     document: Box::new(old),
