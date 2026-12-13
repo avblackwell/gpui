@@ -20,13 +20,14 @@ mod syntax;
 mod timeline;
 mod write;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::eval::Gradient;
 use crate::{
-    ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Timeline, TimelineId, Transition,
-    TransitionId, TypeRegistry,
+    Expr, ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Timeline, TimelineId,
+    Transition, TransitionId, TypeRegistry,
 };
 
 /// The extension scene files are saved with, without the leading dot. Qt Design Studio's
@@ -123,6 +124,12 @@ pub(crate) struct ItemLayout {
     /// The generated name of an item that had no `id` in the file. It is not written
     /// unless the item is renamed or something refers to it.
     pub implicit_name: Option<String>,
+    /// Bindings on properties the model does not know (`anchors.fill`, `Layout.fillWidth`,
+    /// `property bool busy: false`), as read. The canvas evaluates them; editing them is
+    /// not supported yet, so they never change after loading.
+    pub extras: BTreeMap<PropName, Expr>,
+    /// The `gradient` of a Rectangle.
+    pub gradient: Option<Gradient>,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +162,28 @@ pub(crate) enum Entry {
 }
 
 impl SceneDocument {
+    /// The binding of a property the model does not know, as read from the file, such as
+    /// `anchors.fill` or a custom `property`. Read-only: edits never change it.
+    pub fn file_binding(&self, id: ItemId, name: &str) -> Option<&Expr> {
+        self.qml.items.get(&id)?.extras.get(name)
+    }
+
+    /// Whether the file set any property starting with `prefix`, such as `anchors.`.
+    pub fn has_file_bindings(&self, id: ItemId, prefix: &str) -> bool {
+        self.qml.items.get(&id).is_some_and(|layout| {
+            layout
+                .extras
+                .range(prefix.to_string()..)
+                .next()
+                .is_some_and(|(name, _)| name.starts_with(prefix))
+        })
+    }
+
+    /// The Rectangle `gradient` read from the file, if any.
+    pub fn file_gradient(&self, id: ItemId) -> Option<&Gradient> {
+        self.qml.items.get(&id)?.gradient.as_ref()
+    }
+
     /// The document as QML text. Deterministic: the same content and source layout always
     /// give the same text.
     pub fn to_qml(&self) -> String {

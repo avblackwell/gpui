@@ -1,0 +1,754 @@
+//! Geometry: implicit sizes, anchors, positioners and layouts.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::{AnchorLine, Evaluator, Value};
+use crate::{ItemId, Rect, Vec2};
+
+/// A Text item's font.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Font {
+    /// `None` for the default font.
+    pub family: Option<String>,
+    pub pixel_size: f64,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Font {
+    /// The height of one line of text, about what Qt uses for common fonts.
+    pub fn line_height(&self) -> f64 {
+        (self.pixel_size * 1.2).ceil()
+    }
+}
+
+/// What a positioner or layout decides for one child. `None` leaves it to the child.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Placement {
+    x: Option<f64>,
+    y: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+/// How an item arranges its children.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arranger {
+    Row,
+    Column,
+    Grid,
+    RowLayout,
+    ColumnLayout,
+    GridLayout,
+}
+
+impl Arranger {
+    fn of(type_name: &str) -> Option<Self> {
+        Some(match type_name {
+            "Row" => Self::Row,
+            "Column" => Self::Column,
+            "Grid" => Self::Grid,
+            "RowLayout" => Self::RowLayout,
+            "ColumnLayout" => Self::ColumnLayout,
+            "GridLayout" => Self::GridLayout,
+            _ => return None,
+        })
+    }
+
+    fn is_layout(self) -> bool {
+        matches!(
+            self,
+            Self::RowLayout | Self::ColumnLayout | Self::GridLayout
+        )
+    }
+}
+
+/// A layout child's size hints along one axis.
+#[derive(Clone, Copy, Debug)]
+struct Hint {
+    preferred: f64,
+    minimum: f64,
+    maximum: f64,
+    fill: bool,
+}
+
+impl Hint {
+    fn clamp(&self, len: f64) -> f64 {
+        len.min(self.maximum).max(self.minimum)
+    }
+}
+
+/// Lays out `hints` along one axis in `available` space (or at their preferred sizes when
+/// `None`), sharing extra or missing space among the children that fill. Returns each
+/// child's start and length, and the total length used.
+fn distribute(hints: &[Hint], available: Option<f64>, spacing: f64) -> (Vec<(f64, f64)>, f64) {
+    let gaps = spacing * hints.len().saturating_sub(1) as f64;
+    let preferred: f64 = hints.iter().map(|h| h.preferred).sum::<f64>() + gaps;
+    let fillers = hints.iter().filter(|h| h.fill).count();
+    let share = match available {
+        Some(available) if fillers > 0 => (available - preferred) / fillers as f64,
+        _ => 0.,
+    };
+    let mut out = Vec::with_capacity(hints.len());
+    let mut pos = 0.;
+    for hint in hints {
+        let len = if hint.fill {
+            hint.clamp(hint.preferred + share)
+        } else {
+            hint.preferred
+        };
+        out.push((pos, len));
+        pos += len + spacing;
+    }
+    (out, (pos - spacing).max(0.))
+}
+
+impl Evaluator<'_> {
+    fn arranger(&self, id: ItemId) -> Option<Arranger> {
+        Arranger::of(&self.doc.item(id)?.type_name)
+    }
+
+    fn num(&self, id: ItemId, prop: &str) -> Option<f64> {
+        self.raw(id, prop).as_number()
+    }
+
+    /// A Text item's font.
+    pub fn font(&self, id: ItemId) -> Font {
+        let pixel_size = if !self.is_declared(id, "font.pixelSize") {
+            self.num(id, "font.pointSize")
+                .map(|pt| (pt * 4. / 3.).round())
+        } else {
+            None
+        }
+        .or_else(|| self.num(id, "font.pixelSize"))
+        .unwrap_or(14.)
+        .max(1.);
+        let weight_bold = matches!(
+            self.raw(id, "font.weight"),
+            Value::Enum(ref w) if matches!(w.as_str(), "Bold" | "DemiBold" | "ExtraBold" | "Black")
+        );
+        Font {
+            family: self
+                .raw(id, "font.family")
+                .as_text()
+                .filter(|family| !family.is_empty()),
+            pixel_size,
+            bold: self.raw(id, "font.bold").truthy() || weight_bold,
+            italic: self.raw(id, "font.italic").truthy(),
+        }
+    }
+
+    /// Whether a Text item wraps its lines.
+    pub fn wraps(&self, id: ItemId) -> bool {
+        self.enum_name(id, "wrapMode")
+            .is_some_and(|mode| mode != "NoWrap")
+    }
+
+    /// The size an item has when nothing sets it: a Text's text extent, a positioner's
+    /// content, a control's usual size. `width` is the Text wrap width, if known.
+    pub(super) fn implicit_size(&self, id: ItemId, width: Option<f64>) -> Vec2 {
+        let Some(item) = self.doc.item(id) else {
+            return Vec2::default();
+        };
+        let declared_or_default = |prop: &str| self.num(id, prop).unwrap_or(0.);
+        match item.type_name.as_str() {
+            "Text" => {
+                let font = self.font(id);
+                let text = self.raw(id, "text").as_text().unwrap_or_default();
+                let wrap = width.filter(|_| self.wraps(id));
+                let size = self.measure.measure(&text, &font, wrap);
+                Vec2 {
+                    x: size.x,
+                    y: size.y.max(font.line_height()),
+                }
+            }
+            "Button" => {
+                let text = self.raw(id, "text").as_text().unwrap_or_default();
+                let font = Font {
+                    family: None,
+                    pixel_size: 14.,
+                    bold: false,
+                    italic: false,
+                };
+                let size = self.measure.measure(&text, &font, None);
+                Vec2 {
+                    x: size.x + 24.,
+                    y: 40.,
+                }
+            }
+            "TextField" => Vec2 { x: 200., y: 40. },
+            _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
+            _ => Vec2 {
+                x: declared_or_default("implicitWidth"),
+                y: declared_or_default("implicitHeight"),
+            },
+        }
+    }
+
+    /// The item's own width or height: declared, else implicit. Axes are separate, as in
+    /// QML, so a Column's height can depend on children whose width is `parent.width`.
+    fn size_axis(&self, id: ItemId, horizontal: bool) -> f64 {
+        if let Some(len) = self.sizes.borrow().get(&(id, horizontal)) {
+            return *len;
+        }
+        let prop = if horizontal { "width" } else { "height" };
+        let len = self.guarded(
+            (id, "size", prop),
+            || 0.,
+            || {
+                if self.is_declared(id, prop) {
+                    if let Some(len) = self.num(id, prop) {
+                        return len;
+                    }
+                }
+                if horizontal {
+                    self.implicit_size(id, None).x
+                } else {
+                    // Wrapped text is as tall as its lines at its final width.
+                    let width = self.wraps(id).then(|| self.axis(id, true).1);
+                    self.implicit_size(id, width).y
+                }
+            },
+        );
+        self.sizes.borrow_mut().insert((id, horizontal), len);
+        len
+    }
+
+    fn size(&self, id: ItemId) -> Vec2 {
+        Vec2 {
+            x: self.size_axis(id, true),
+            y: self.size_axis(id, false),
+        }
+    }
+
+    /// The item's box in its parent's coordinates, after anchors and layouts. The root is
+    /// always at the origin.
+    pub fn geometry(&self, id: ItemId) -> Rect {
+        let (x, width) = self.axis(id, true);
+        let (y, height) = self.axis(id, false);
+        Rect {
+            origin: Vec2 { x, y },
+            size: Vec2 {
+                x: width,
+                y: height,
+            },
+        }
+    }
+
+    /// The item's position and length along one axis, in its parent's coordinates.
+    pub(super) fn axis(&self, id: ItemId, horizontal: bool) -> (f64, f64) {
+        if let Some(axis) = self.geometry.borrow().get(&(id, horizontal)) {
+            return *axis;
+        }
+        let (pos_prop, len_prop) = if horizontal {
+            ("x", "width")
+        } else {
+            ("y", "height")
+        };
+        let axis = self.guarded(
+            (id, "geometry", len_prop),
+            || {
+                (
+                    self.num(id, pos_prop).unwrap_or(0.),
+                    self.size_axis(id, horizontal),
+                )
+            },
+            || self.compute_axis(id, horizontal),
+        );
+        self.geometry.borrow_mut().insert((id, horizontal), axis);
+        axis
+    }
+
+    /// The item's box relative to the root's top-left corner.
+    pub fn scene_rect(&self, id: ItemId) -> Rect {
+        let mut rect = self.geometry(id);
+        let mut current = self.doc.item(id).and_then(|item| item.parent);
+        while let Some(ancestor) = current {
+            if ancestor == self.doc.root() {
+                break;
+            }
+            let geometry = self.geometry(ancestor);
+            rect.origin.x += geometry.origin.x;
+            rect.origin.y += geometry.origin.y;
+            current = self.doc.item(ancestor).and_then(|item| item.parent);
+        }
+        rect
+    }
+
+    fn compute_axis(&self, id: ItemId, horizontal: bool) -> (f64, f64) {
+        let mut len = self.size_axis(id, horizontal);
+        let Some(parent) = self
+            .doc
+            .item(id)
+            .and_then(|item| item.parent)
+            .filter(|_| id != self.doc.root())
+        else {
+            return (0., len);
+        };
+        let pos_prop = if horizontal { "x" } else { "y" };
+        let mut pos = self.num(id, pos_prop).unwrap_or(0.);
+
+        let placement = self
+            .arranger(parent)
+            .and_then(|_| self.arrange(parent).get(&id).copied())
+            .unwrap_or_default();
+        let (placed_pos, placed_len) = if horizontal {
+            (placement.x, placement.width)
+        } else {
+            (placement.y, placement.height)
+        };
+        pos = placed_pos.unwrap_or(pos);
+        len = placed_len.unwrap_or(len);
+        // Anchors apply on axes the parent does not manage.
+        if placed_pos.is_none() {
+            self.anchor_axis(id, parent, horizontal, &mut pos, &mut len);
+        }
+        (pos, len)
+    }
+
+    /// Where an anchor line of `target` is, in `parent`'s coordinates.
+    fn line_position(&self, target: ItemId, line: AnchorLine, parent: ItemId) -> Option<f64> {
+        let horizontal = matches!(
+            line,
+            AnchorLine::Left | AnchorLine::Right | AnchorLine::HorizontalCenter
+        );
+        let (start, len) = if target == parent {
+            (0., self.axis(parent, horizontal).1)
+        } else if self.doc.item(target)?.parent == Some(parent) {
+            self.axis(target, horizontal)
+        } else {
+            let rect = self.scene_rect(target);
+            let parent_origin = if parent == self.doc.root() {
+                Vec2::default()
+            } else {
+                self.scene_rect(parent).origin
+            };
+            if horizontal {
+                (rect.origin.x - parent_origin.x, rect.size.x)
+            } else {
+                (rect.origin.y - parent_origin.y, rect.size.y)
+            }
+        };
+        Some(match line {
+            AnchorLine::Left | AnchorLine::Top => start,
+            AnchorLine::Right | AnchorLine::Bottom => start + len,
+            AnchorLine::HorizontalCenter | AnchorLine::VerticalCenter => start + len / 2.,
+        })
+    }
+
+    /// Applies `anchors.*` along one axis.
+    fn anchor_axis(
+        &self,
+        id: ItemId,
+        parent: ItemId,
+        horizontal: bool,
+        pos: &mut f64,
+        len: &mut f64,
+    ) {
+        if !self.doc.has_file_bindings(id, "anchors.") {
+            return;
+        }
+        let (start_name, end_name, center_name, offset_name) = if horizontal {
+            (
+                "left",
+                "right",
+                "horizontalCenter",
+                "horizontalCenterOffset",
+            )
+        } else {
+            ("top", "bottom", "verticalCenter", "verticalCenterOffset")
+        };
+        let margin = |side: &str| {
+            self.num(id, &format!("anchors.{side}Margin"))
+                .or_else(|| self.num(id, "anchors.margins"))
+                .unwrap_or(0.)
+        };
+        let line = |name: &str| match self.raw(id, &format!("anchors.{name}")) {
+            Value::Anchor(target, line) => self.line_position(target, line, parent),
+            _ => None,
+        };
+        let item_lines = |target_value: Value| match target_value {
+            Value::Item(target) => {
+                let (start, end, center) = if horizontal {
+                    (
+                        AnchorLine::Left,
+                        AnchorLine::Right,
+                        AnchorLine::HorizontalCenter,
+                    )
+                } else {
+                    (
+                        AnchorLine::Top,
+                        AnchorLine::Bottom,
+                        AnchorLine::VerticalCenter,
+                    )
+                };
+                Some((
+                    self.line_position(target, start, parent)?,
+                    self.line_position(target, end, parent)?,
+                    self.line_position(target, center, parent)?,
+                ))
+            }
+            _ => None,
+        };
+        if let Some((start, end, _)) = item_lines(self.raw(id, "anchors.fill")) {
+            *pos = start + margin(start_name);
+            *len = (end - margin(end_name) - *pos).max(0.);
+            return;
+        }
+        if let Some((_, _, center)) = item_lines(self.raw(id, "anchors.centerIn")) {
+            *pos = center - *len / 2.
+                + self
+                    .num(id, &format!("anchors.{offset_name}"))
+                    .unwrap_or(0.);
+            return;
+        }
+        let start = line(start_name).map(|p| p + margin(start_name));
+        let end = line(end_name).map(|p| p - margin(end_name));
+        match (start, end) {
+            (Some(start), Some(end)) => {
+                *pos = start;
+                *len = (end - start).max(0.);
+            }
+            (Some(start), None) => *pos = start,
+            (None, Some(end)) => *pos = end - *len,
+            (None, None) => {
+                if let Some(center) = line(center_name) {
+                    *pos = center - *len / 2.
+                        + self
+                            .num(id, &format!("anchors.{offset_name}"))
+                            .unwrap_or(0.);
+                }
+            }
+        }
+    }
+
+    /// The children a positioner or layout places: visible ones, and for positioners only
+    /// those with a size.
+    fn arranged_children(&self, id: ItemId, arranger: Arranger) -> Vec<ItemId> {
+        let Some(item) = self.doc.item(id) else {
+            return Vec::new();
+        };
+        item.children
+            .iter()
+            .copied()
+            .filter(|child| self.visible(*child))
+            .filter(|child| {
+                arranger.is_layout() || {
+                    let size = self.size(*child);
+                    size.x > 0. && size.y > 0.
+                }
+            })
+            .collect()
+    }
+
+    fn hint(&self, child: ItemId, horizontal: bool) -> Hint {
+        let (axis, size) = if horizontal {
+            ("Width", self.size(child).x)
+        } else {
+            ("Height", self.size(child).y)
+        };
+        let attached = |name: &str| self.num(child, &format!("Layout.{name}{axis}"));
+        let minimum = attached("minimum").unwrap_or(0.);
+        let maximum = attached("maximum").unwrap_or(f64::INFINITY).max(minimum);
+        let preferred = attached("preferred").filter(|p| *p >= 0.).unwrap_or(size);
+        Hint {
+            preferred: preferred.min(maximum).max(minimum),
+            minimum,
+            maximum,
+            fill: self.raw(child, &format!("Layout.fill{axis}")).truthy(),
+        }
+    }
+
+    /// Where a layout puts a child of `len` in a cell of `cell` along one axis.
+    fn align(&self, child: ItemId, horizontal: bool, cell: f64, len: f64) -> f64 {
+        let alignment = self.raw(child, "Layout.alignment").to_text();
+        let has = |name: &str| alignment.split('|').any(|part| part == name);
+        let (start, end, center) = if horizontal {
+            ("AlignLeft", "AlignRight", "AlignHCenter")
+        } else {
+            ("AlignTop", "AlignBottom", "AlignVCenter")
+        };
+        if has(start) {
+            0.
+        } else if has(end) {
+            cell - len
+        } else if has(center) || has("AlignCenter") || !horizontal {
+            // Layouts center vertically and start on the left by default.
+            (cell - len) / 2.
+        } else {
+            0.
+        }
+    }
+
+    fn arrange(&self, id: ItemId) -> Rc<HashMap<ItemId, Placement>> {
+        if let Some(arranged) = self.arranged.borrow().get(&id) {
+            return arranged.clone();
+        }
+        let arranged = self.guarded(
+            (id, "arrange", ""),
+            || Rc::new(HashMap::new()),
+            || {
+                let available = self
+                    .arranger(id)
+                    .is_some_and(Arranger::is_layout)
+                    .then(|| self.geometry(id).size);
+                Rc::new(self.arrange_contents(id, available).0)
+            },
+        );
+        self.arranged.borrow_mut().insert(id, arranged.clone());
+        arranged
+    }
+
+    /// Places `id`'s children. Layouts fit them into `available` (their own size) when
+    /// given; positioners ignore it. Also returns the content size, which is the
+    /// container's implicit size.
+    fn arrange_contents(
+        &self,
+        id: ItemId,
+        available: Option<Vec2>,
+    ) -> (HashMap<ItemId, Placement>, Vec2) {
+        let Some(arranger) = self.arranger(id) else {
+            return Default::default();
+        };
+        let children = self.arranged_children(id, arranger);
+        let mut placements = HashMap::new();
+        let spacing = |name: &str, default: f64| {
+            self.num(id, name)
+                .or_else(|| self.num(id, "spacing"))
+                .unwrap_or(default)
+        };
+        let padding = |side: &str| {
+            self.num(id, &format!("{side}Padding"))
+                .or_else(|| self.num(id, "padding"))
+                .unwrap_or(0.)
+        };
+
+        let content = match arranger {
+            Arranger::Row | Arranger::Column => {
+                let horizontal = arranger == Arranger::Row;
+                let gap = spacing("spacing", 0.);
+                let (lead, trail, cross_lead, cross_trail) = if horizontal {
+                    (
+                        padding("left"),
+                        padding("right"),
+                        padding("top"),
+                        padding("bottom"),
+                    )
+                } else {
+                    (
+                        padding("top"),
+                        padding("bottom"),
+                        padding("left"),
+                        padding("right"),
+                    )
+                };
+                let mut pos = lead;
+                let mut cross: f64 = 0.;
+                for child in &children {
+                    let size = self.size(*child);
+                    let (main, other) = if horizontal {
+                        (size.x, size.y)
+                    } else {
+                        (size.y, size.x)
+                    };
+                    let placement = if horizontal {
+                        Placement {
+                            x: Some(pos),
+                            ..Default::default()
+                        }
+                    } else {
+                        Placement {
+                            y: Some(pos),
+                            ..Default::default()
+                        }
+                    };
+                    placements.insert(*child, placement);
+                    pos += main + gap;
+                    cross = cross.max(other);
+                }
+                let main = if children.is_empty() { lead } else { pos - gap } + trail;
+                let cross = cross + cross_lead + cross_trail;
+                if horizontal {
+                    Vec2 { x: main, y: cross }
+                } else {
+                    Vec2 { x: cross, y: main }
+                }
+            }
+            Arranger::Grid | Arranger::GridLayout => {
+                let layout = arranger == Arranger::GridLayout;
+                let count = children.len().max(1);
+                let declared = |prop: &str| {
+                    self.is_declared(id, prop)
+                        .then(|| self.num(id, prop))
+                        .flatten()
+                        .filter(|n| *n >= 1.)
+                        .map(|n| n as usize)
+                };
+                let columns = match (declared("columns"), declared("rows")) {
+                    (Some(columns), _) => columns,
+                    (None, Some(rows)) => count.div_ceil(rows),
+                    // A Grid defaults to 4 columns; a GridLayout to one row.
+                    (None, None) if layout => count,
+                    (None, None) => 4,
+                };
+                let default_gap = if layout { 5. } else { 0. };
+                let column_gap = spacing("columnSpacing", default_gap);
+                let row_gap = spacing("rowSpacing", default_gap);
+                let row_count = children.len().div_ceil(columns);
+                let merge = |hints: Vec<Hint>| {
+                    hints
+                        .into_iter()
+                        .fold(None::<Hint>, |acc, h| {
+                            Some(match acc {
+                                None => h,
+                                Some(a) => Hint {
+                                    preferred: a.preferred.max(h.preferred),
+                                    minimum: a.minimum.max(h.minimum),
+                                    maximum: a.maximum.max(h.maximum),
+                                    fill: a.fill || h.fill,
+                                },
+                            })
+                        })
+                        .unwrap_or(Hint {
+                            preferred: 0.,
+                            minimum: 0.,
+                            maximum: f64::INFINITY,
+                            fill: false,
+                        })
+                };
+                let hint = |child: ItemId, horizontal: bool| {
+                    if layout {
+                        self.hint(child, horizontal)
+                    } else {
+                        let size = self.size(child);
+                        let preferred = if horizontal { size.x } else { size.y };
+                        Hint {
+                            preferred,
+                            minimum: preferred,
+                            maximum: preferred,
+                            fill: false,
+                        }
+                    }
+                };
+                let column_hints: Vec<Hint> = (0..columns)
+                    .map(|c| {
+                        merge(
+                            children
+                                .iter()
+                                .skip(c)
+                                .step_by(columns)
+                                .map(|child| hint(*child, true))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let row_hints: Vec<Hint> = (0..row_count)
+                    .map(|r| {
+                        merge(
+                            children
+                                .iter()
+                                .skip(r * columns)
+                                .take(columns)
+                                .map(|child| hint(*child, false))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                let (column_cells, width) =
+                    distribute(&column_hints, available.map(|a| a.x), column_gap);
+                let (row_cells, height) = distribute(&row_hints, available.map(|a| a.y), row_gap);
+                for (ix, child) in children.iter().enumerate() {
+                    let (cx, cw) = column_cells[ix % columns];
+                    let (cy, ch) = row_cells[ix / columns];
+                    let placement = if layout {
+                        let h = self.hint(*child, true);
+                        let v = self.hint(*child, false);
+                        let w = if h.fill { h.clamp(cw) } else { h.preferred };
+                        let hgt = if v.fill { v.clamp(ch) } else { v.preferred };
+                        Placement {
+                            x: Some(cx + self.align(*child, true, cw, w)),
+                            y: Some(cy + self.align(*child, false, ch, hgt)),
+                            width: Some(w),
+                            height: Some(hgt),
+                        }
+                    } else {
+                        Placement {
+                            x: Some(cx + padding("left")),
+                            y: Some(cy + padding("top")),
+                            ..Default::default()
+                        }
+                    };
+                    placements.insert(*child, placement);
+                }
+                if layout {
+                    Vec2 {
+                        x: width,
+                        y: height,
+                    }
+                } else {
+                    Vec2 {
+                        x: width + padding("left") + padding("right"),
+                        y: height + padding("top") + padding("bottom"),
+                    }
+                }
+            }
+            Arranger::RowLayout | Arranger::ColumnLayout => {
+                let horizontal = arranger == Arranger::RowLayout;
+                let gap = spacing("spacing", 5.);
+                let main_hints: Vec<Hint> =
+                    children.iter().map(|c| self.hint(*c, horizontal)).collect();
+                let cross_hints: Vec<Hint> = children
+                    .iter()
+                    .map(|c| self.hint(*c, !horizontal))
+                    .collect();
+                let (main_available, cross_available) = match available {
+                    Some(a) if horizontal => (Some(a.x), Some(a.y)),
+                    Some(a) => (Some(a.y), Some(a.x)),
+                    None => (None, None),
+                };
+                let (cells, main) = distribute(&main_hints, main_available, gap);
+                let cross_content = cross_hints.iter().map(|h| h.preferred).fold(0., f64::max);
+                let cell = cross_available.unwrap_or(cross_content);
+                for (ix, child) in children.iter().enumerate() {
+                    let (pos, len) = cells[ix];
+                    let hint = cross_hints[ix];
+                    let cross_len = if hint.fill {
+                        hint.clamp(cell)
+                    } else {
+                        hint.preferred
+                    };
+                    let cross_pos = self.align(*child, !horizontal, cell, cross_len);
+                    let placement = if horizontal {
+                        Placement {
+                            x: Some(pos),
+                            y: Some(cross_pos),
+                            width: Some(len),
+                            height: Some(cross_len),
+                        }
+                    } else {
+                        Placement {
+                            x: Some(cross_pos),
+                            y: Some(pos),
+                            width: Some(cross_len),
+                            height: Some(len),
+                        }
+                    };
+                    placements.insert(*child, placement);
+                }
+                if horizontal {
+                    Vec2 {
+                        x: main,
+                        y: cross_content,
+                    }
+                } else {
+                    Vec2 {
+                        x: cross_content,
+                        y: main,
+                    }
+                }
+            }
+        };
+        (placements, content)
+    }
+}

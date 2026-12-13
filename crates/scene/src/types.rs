@@ -78,25 +78,22 @@ impl TypeRegistry {
         use PropKind as K;
         use PropValue as V;
 
-        // Every visual type inherits Item's properties, like QtQuick.
+        // Every visual type inherits Item's properties, like QtQuick. Width and height
+        // default to 0 as in Qt; items that have content (Text, positioners, layouts)
+        // size themselves when they are not set.
         let item_props = || {
             vec![
                 spec("Geometry - 2D", "x", "X", K::Number, V::Number(0.)),
                 spec("Geometry - 2D", "y", "Y", K::Number, V::Number(0.)),
-                spec(
-                    "Geometry - 2D",
-                    "width",
-                    "Width",
-                    K::Number,
-                    V::Number(100.),
-                ),
+                spec("Geometry - 2D", "width", "Width", K::Number, V::Number(0.)),
                 spec(
                     "Geometry - 2D",
                     "height",
                     "Height",
                     K::Number,
-                    V::Number(100.),
+                    V::Number(0.),
                 ),
+                spec("Geometry - 2D", "z", "Z", K::Number, V::Number(0.)),
                 spec("Visibility", "visible", "Visible", K::Bool, V::Bool(true)),
                 spec("Visibility", "opacity", "Opacity", K::Number, V::Number(1.)),
                 spec("Visibility", "clip", "Clip", K::Bool, V::Bool(false)),
@@ -107,7 +104,10 @@ impl TypeRegistry {
             props.extend(own);
             TypeInfo { name, props }
         };
-        const H_ALIGN: &[&str] = &["AlignLeft", "AlignHCenter", "AlignRight"];
+        const H_ALIGN: &[&str] = &["AlignLeft", "AlignHCenter", "AlignRight", "AlignJustify"];
+        const V_ALIGN: &[&str] = &["AlignTop", "AlignVCenter", "AlignBottom"];
+        const WRAP_MODE: &[&str] = &["NoWrap", "WordWrap", "WrapAnywhere", "Wrap"];
+        const ELIDE: &[&str] = &["ElideNone", "ElideLeft", "ElideMiddle", "ElideRight"];
         const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
         let black = V::Color(Rgba::rgb(0x000000));
 
@@ -147,12 +147,41 @@ impl TypeRegistry {
                 spec("Text", "color", "Color", K::Color, black.clone()),
                 spec("Font", "font.pixelSize", "Size", K::Int, V::Int(14)),
                 spec("Font", "font.bold", "Bold", K::Bool, V::Bool(false)),
+                spec("Font", "font.italic", "Italic", K::Bool, V::Bool(false)),
+                spec(
+                    "Font",
+                    "font.family",
+                    "Family",
+                    K::String,
+                    V::String(String::new()),
+                ),
                 spec(
                     "Text",
                     "horizontalAlignment",
-                    "Alignment",
+                    "H align",
                     K::Enum(H_ALIGN),
                     V::Enum("AlignLeft".into()),
+                ),
+                spec(
+                    "Text",
+                    "verticalAlignment",
+                    "V align",
+                    K::Enum(V_ALIGN),
+                    V::Enum("AlignTop".into()),
+                ),
+                spec(
+                    "Text",
+                    "wrapMode",
+                    "Wrap",
+                    K::Enum(WRAP_MODE),
+                    V::Enum("NoWrap".into()),
+                ),
+                spec(
+                    "Text",
+                    "elide",
+                    "Elide",
+                    K::Enum(ELIDE),
+                    V::Enum("ElideNone".into()),
                 ),
             ],
         ));
@@ -188,6 +217,48 @@ impl TypeRegistry {
                 K::Number,
                 V::Number(0.),
             )],
+        ));
+        registry.register(ty(
+            "Grid",
+            vec![
+                spec("Layout", "columns", "Columns", K::Int, V::Int(4)),
+                spec("Layout", "rows", "Rows", K::Int, V::Int(-1)),
+                spec("Layout", "spacing", "Spacing", K::Number, V::Number(0.)),
+            ],
+        ));
+        // QtQuick.Layouts.
+        for name in ["RowLayout", "ColumnLayout"] {
+            registry.register(ty(
+                name,
+                vec![spec(
+                    "Layout",
+                    "spacing",
+                    "Spacing",
+                    K::Number,
+                    V::Number(5.),
+                )],
+            ));
+        }
+        registry.register(ty(
+            "GridLayout",
+            vec![
+                spec("Layout", "columns", "Columns", K::Int, V::Int(-1)),
+                spec("Layout", "rows", "Rows", K::Int, V::Int(-1)),
+                spec(
+                    "Layout",
+                    "columnSpacing",
+                    "Column spacing",
+                    K::Number,
+                    V::Number(5.),
+                ),
+                spec(
+                    "Layout",
+                    "rowSpacing",
+                    "Row spacing",
+                    K::Number,
+                    V::Number(5.),
+                ),
+            ],
         ));
         registry.register(ty(
             "TextField",

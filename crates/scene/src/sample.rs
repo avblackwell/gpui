@@ -85,6 +85,10 @@ pub fn screen01() -> SceneDocument {
         root,
         geometry(Item::new("Text", "footer"), 200., 294., 80., 16.)
             .with_prop("text", text("footer"))
+            .with_prop(
+                "horizontalAlignment",
+                PropValue::Enum("AlignHCenter".into()),
+            )
             .with_prop("color", color(0x707070))
             .with_prop("font.pixelSize", PropValue::Int(12)),
     );

@@ -9,6 +9,7 @@ use super::{
     parse_value, unquote, DefaultStateSource, Entry, ItemLayout, LoadError, Loaded, QmlSource,
 };
 use crate::document::is_valid_name;
+use crate::eval::{Gradient, GradientStop};
 use crate::{
     Animation, AnimationKind, Easing, Expr, Item, ItemId, Op, OpError, PropName, PropValue,
     SceneDocument, State, StateId, StateMatch, Subtree, Timeline, TimelineId, Transition,
@@ -25,6 +26,9 @@ struct Draft<'a> {
     children: Vec<Draft<'a>>,
     /// The root's `states`, `state` and `transitions` members.
     states: Option<&'a Member<'a>>,
+    /// Bindings on properties the model does not know, such as `anchors.fill`.
+    extras: Vec<(PropName, String)>,
+    gradient: Option<Gradient>,
     default_state: Option<&'a Member<'a>>,
     transitions: Option<&'a Member<'a>>,
     /// The root's `Timeline` objects, with the id each will have.
@@ -382,6 +386,12 @@ fn layout(
     ItemLayout {
         entries,
         implicit_name: draft.implicit.then(|| draft.name.clone()).flatten(),
+        extras: draft
+            .extras
+            .iter()
+            .map(|(name, raw)| (name.clone(), Expr::new(raw.clone())))
+            .collect(),
+        gradient: draft.gradient.clone(),
     }
 }
 
@@ -412,6 +422,8 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         entries: Vec::new(),
         children: Vec::new(),
         states: None,
+        extras: Vec::new(),
+        gradient: None,
         default_state: None,
         transitions: None,
         timelines: Vec::new(),
@@ -497,6 +509,9 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                                 trailing: inner_member.trailing,
                             });
                         } else {
+                            draft
+                                .extras
+                                .push((inner_name.clone(), dedent(raw, inner_member.column)));
                             draft.entries.push(DraftEntry::Done(Entry::Text {
                                 text: format!("{inner_name}: {raw}{}", inner_member.trailing),
                                 column: inner_member.column,
@@ -507,10 +522,102 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 }
                 None => draft.entries.push(text_entry(member)),
             },
+            MemberKind::Property {
+                name,
+                value: Value::Expr(raw),
+            } => {
+                draft
+                    .extras
+                    .push((name.to_string(), dedent(raw, member.column)));
+                draft.entries.push(text_entry(member));
+            }
+            MemberKind::Property {
+                name: "gradient",
+                value: Value::Object(object),
+            } => {
+                draft.gradient = read_gradient(object);
+                draft.entries.push(text_entry(member));
+            }
+            MemberKind::Other => {
+                if let Some((name, raw)) = property_declaration(member.text) {
+                    draft.extras.push((name, dedent(raw, member.column)));
+                }
+                draft.entries.push(text_entry(member));
+            }
             _ => draft.entries.push(text_entry(member)),
         }
     }
     draft
+}
+
+/// The name and initial value of `property int count: 3` and the like, if it has one.
+fn property_declaration(text: &str) -> Option<(PropName, &str)> {
+    let mut rest = text.trim_start();
+    loop {
+        let word_end = rest.find(|c: char| c.is_whitespace())?;
+        let word = &rest[..word_end];
+        rest = rest[word_end..].trim_start();
+        match word {
+            "readonly" | "required" | "default" => continue,
+            "property" => break,
+            _ => return None,
+        }
+    }
+    // The type, which may be generic such as `list<Item>`, then the name.
+    let type_end = rest.find(|c: char| c.is_whitespace())?;
+    rest = rest[type_end..].trim_start();
+    let name_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let name = &rest[..name_end];
+    let value = rest[name_end..].trim_start().strip_prefix(':')?;
+    (!name.is_empty()).then(|| (name.to_string(), value.trim()))
+}
+
+/// `Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: "red" } }`.
+fn read_gradient(object: &Object<'_>) -> Option<Gradient> {
+    if object.type_name.rsplit('.').next() != Some("Gradient") {
+        return None;
+    }
+    let mut gradient = Gradient {
+        horizontal: false,
+        stops: Vec::new(),
+    };
+    for node in &object.nodes {
+        let Node::Member(member) = node else { continue };
+        match &member.kind {
+            MemberKind::Property {
+                name: "orientation",
+                value: Value::Expr(raw),
+            } => gradient.horizontal = raw.trim().ends_with("Horizontal"),
+            MemberKind::Object(stop)
+                if stop.type_name.rsplit('.').next() == Some("GradientStop") =>
+            {
+                let mut position = Expr::new("0");
+                let mut color = Expr::new("\"black\"");
+                for node in &stop.nodes {
+                    if let Node::Member(Member {
+                        kind:
+                            MemberKind::Property {
+                                name,
+                                value: Value::Expr(raw),
+                            },
+                        ..
+                    }) = node
+                    {
+                        match *name {
+                            "position" => position = Expr::new(raw.trim()),
+                            "color" => color = Expr::new(raw.trim()),
+                            _ => {}
+                        }
+                    }
+                }
+                gradient.stops.push(GradientStop { position, color });
+            }
+            _ => {}
+        }
+    }
+    (!gradient.stops.is_empty()).then_some(gradient)
 }
 
 /// `font { pixelSize: 12; bold: true }` as `font.pixelSize` and `font.bold`, when the group

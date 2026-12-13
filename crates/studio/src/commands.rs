@@ -40,10 +40,12 @@ pub fn add_item(document: &Entity<Document>, type_name: &str, cx: &mut App) {
         let mut item = Item::new(type_name, scene.unique_name(type_name))
             .with_prop("x", PropValue::Number(20.))
             .with_prop("y", PropValue::Number(20.));
-        if type_name == "Text" {
+        // Text sizes itself to its content; everything else starts at 100 × 100, as new
+        // items do in Qt Design Studio.
+        if type_name != "Text" {
             item = item
-                .with_prop("width", PropValue::Number(80.))
-                .with_prop("height", PropValue::Number(20.));
+                .with_prop("width", PropValue::Number(100.))
+                .with_prop("height", PropValue::Number(100.));
         }
         let id = item.id;
         let _ = doc.transact(format!("Add {type_name}"), Some(vec![id]), cx, |tx| {

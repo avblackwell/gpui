@@ -11,6 +11,7 @@
 
 mod document;
 mod easing;
+pub mod eval;
 mod history;
 mod id;
 mod op;
@@ -26,6 +27,7 @@ pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,
     Handle, SPLINE, STEP,
 };
+pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ItemId, StateId, TimelineId, TransitionId};
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};

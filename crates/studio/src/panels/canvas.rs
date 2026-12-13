@@ -1,41 +1,26 @@
-//! 2D canvas: the design surface. Shows each item as a simple box at its document
-//! geometry, selects by clicking and moves the selection by dragging.
+//! 2D canvas: the design surface. Draws the scene as QtQuick would (see [`crate::render`]),
+//! selects by clicking and moves the selection by dragging.
 //!
-//! Drawing is deliberately basic for now (no layouts, images or clipping). Hit testing
-//! uses document geometry, not GPUI hitboxes.
+//! Hit testing uses the evaluated geometry from the last render, not GPUI hitboxes, and
+//! respects clipping and z-order.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, prelude::*, px, rgb, Context, Div, Entity, FocusHandle, FontWeight, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, Pixels, Point, Render, Window,
+    canvas, div, prelude::*, px, Context, Div, Entity, FocusHandle, IntoElement, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, Window,
 };
-use scene::{ItemId, Op, PropValue};
+use scene::{Evaluator, ItemId, Op, PropValue};
 
 use super::{panel_header, track_drag};
 use crate::document::Document;
+use crate::render::{GpuiMeasure, ItemBox, SceneRenderer};
 use crate::selection::Selection;
 use crate::theme;
 
 /// Pixels the pointer must travel before a press becomes a drag.
 const DRAG_THRESHOLD: f32 = 3.;
-
-/// An item's resolved box in scene coordinates (relative to the root's top-left).
-#[derive(Clone, Copy, Debug)]
-struct ItemBox {
-    id: ItemId,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-impl ItemBox {
-    fn contains(&self, p: (f64, f64)) -> bool {
-        p.0 >= self.x && p.0 < self.x + self.width && p.1 >= self.y && p.1 < self.y + self.height
-    }
-}
 
 struct Drag {
     start: Point<Pixels>,
@@ -64,19 +49,6 @@ fn number(document: &Document, id: ItemId, prop: &str) -> f64 {
         .unwrap_or(0.)
 }
 
-fn color(document: &Document, id: ItemId, prop: &str) -> Option<Hsla> {
-    let c = document.resolve(id, prop)?.as_color()?;
-    Some(
-        gpui::Rgba {
-            r: c.r,
-            g: c.g,
-            b: c.b,
-            a: c.a,
-        }
-        .into(),
-    )
-}
-
 impl Canvas {
     pub fn new(
         document: Entity<Document>,
@@ -91,41 +63,6 @@ impl Canvas {
             drag: None,
             focus_handle: cx.focus_handle(),
         }
-    }
-
-    /// Resolves every visible item's box, parents before children.
-    fn layout(document: &Document) -> Vec<ItemBox> {
-        let scene = document.scene();
-        let mut boxes = Vec::new();
-        let mut stack = vec![(scene.root(), 0., 0.)];
-        while let Some((id, parent_x, parent_y)) = stack.pop() {
-            let Some(item) = scene.item(id) else { continue };
-            if !document
-                .resolve(id, "visible")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true)
-            {
-                continue;
-            }
-            // The root is drawn at the origin; everything else is relative to its parent.
-            let (x, y) = if id == scene.root() {
-                (0., 0.)
-            } else {
-                (
-                    parent_x + number(document, id, "x"),
-                    parent_y + number(document, id, "y"),
-                )
-            };
-            boxes.push(ItemBox {
-                id,
-                x,
-                y,
-                width: number(document, id, "width").max(0.),
-                height: number(document, id, "height").max(0.),
-            });
-            stack.extend(item.children.iter().rev().map(|child| (*child, x, y)));
-        }
-        boxes
     }
 
     fn hit_test(&self, position: Point<Pixels>) -> Option<ItemId> {
@@ -174,7 +111,13 @@ impl Canvas {
                     .iter()
                     .any(|other| other != id && scene.is_ancestor_or_self(*other, *id))
             })
-            .map(|id| (id, number(document, id, "x"), number(document, id, "y")))
+            .map(|id| {
+                // Start from where the item is drawn, which may come from a binding.
+                match self.boxes.iter().find(|b| b.id == id) {
+                    Some(b) => (id, b.local.x, b.local.y),
+                    None => (id, number(document, id, "x"), number(document, id, "y")),
+                }
+            })
             .collect();
         if items.is_empty() {
             return;
@@ -235,108 +178,42 @@ impl Canvas {
     }
 }
 
-/// A simple stand-in drawing of one item, by type.
-fn item_element(document: &Document, b: &ItemBox) -> Option<Div> {
-    let item = document.scene().item(b.id)?;
-    let text = |prop: &str| {
-        document
-            .resolve(b.id, prop)
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default()
-    };
-    let base = div()
-        .absolute()
-        .left(px(b.x as f32))
-        .top(px(b.y as f32))
-        .w(px(b.width as f32))
-        .h(px(b.height as f32))
-        .opacity(number(document, b.id, "opacity").clamp(0., 1.) as f32)
-        .overflow_hidden();
-    let centered = |el: Div| el.flex().items_center().justify_center();
-    Some(match item.type_name.as_str() {
-        "Rectangle" => {
-            let border = number(document, b.id, "border.width") as f32;
-            base.bg(color(document, b.id, "color").unwrap_or(gpui::white()))
-                .rounded(px(number(document, b.id, "radius") as f32))
-                .when(border > 0., |el| {
-                    el.border(px(border)).border_color(
-                        color(document, b.id, "border.color").unwrap_or(gpui::black()),
-                    )
-                })
-        }
-        "Text" => {
-            let size = number(document, b.id, "font.pixelSize").max(1.) as f32;
-            let bold = document
-                .resolve(b.id, "font.bold")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let align = text("horizontalAlignment");
-            base.flex()
-                .items_center()
-                .when(align == "AlignHCenter", |el| el.justify_center())
-                .when(align == "AlignRight", |el| el.justify_end())
-                .text_size(px(size))
-                .when(bold, |el| el.font_weight(FontWeight::BOLD))
-                .text_color(color(document, b.id, "color").unwrap_or(gpui::black()))
-                .child(text("text"))
-        }
-        "Image" => centered(base)
-            .bg(rgb(0xd0d0d0))
-            .text_size(px(10.))
-            .text_color(rgb(0x606060))
-            .child("IMG"),
-        "Button" => centered(base)
-            .bg(rgb(0x2d9cdb))
-            .rounded_sm()
-            .text_sm()
-            .text_color(gpui::white())
-            .child(text("text")),
-        "TextField" => {
-            let value = text("text");
-            let (label, label_color) = if value.is_empty() {
-                (text("placeholderText"), rgb(0x909090))
-            } else {
-                (value, rgb(0x202020))
-            };
-            base.flex()
-                .items_center()
-                .px_2()
-                .bg(gpui::white())
-                .border_1()
-                .border_color(rgb(0xb0b0b0))
-                .text_sm()
-                .text_color(label_color)
-                .child(label)
-        }
-        // Containers such as Item, Row and Column draw nothing themselves.
-        _ => return None,
-    })
-}
-
 impl Render for Canvas {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let document = self.document.read(cx);
-        self.boxes = Self::layout(document);
+        let measure = GpuiMeasure {
+            text_system: window.text_system(),
+            default_font: window.text_style().font(),
+        };
+        // An enabled timeline's values at the playhead win, as in Document::resolve.
+        let eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure)
+            .with_timeline(document.timeline(), document.frame());
+        let mut renderer = SceneRenderer {
+            eval: &eval,
+            base_dir: document
+                .path()
+                .and_then(|path| path.parent())
+                .map(|dir| dir.to_path_buf()),
+            boxes: Vec::new(),
+        };
+        let scene = renderer.render_root();
+        self.boxes = renderer.boxes;
         let selection = self.selection.read(cx);
 
-        let root_box = self.boxes.first().copied();
-        let (width, height) = root_box.map_or((0., 0.), |b| (b.width as f32, b.height as f32));
-        let items: Vec<Div> = self
-            .boxes
-            .iter()
-            .filter_map(|b| item_element(document, b))
-            .collect();
+        let root_size = eval.geometry(document.scene().root()).size;
+        let (width, height) = (root_size.x as f32, root_size.y as f32);
         let outlines: Vec<Div> = self
             .boxes
             .iter()
             .filter(|b| selection.contains(b.id))
             .map(|b| {
+                let r = b.rect;
                 div()
                     .absolute()
-                    .left(px(b.x as f32 - 1.))
-                    .top(px(b.y as f32 - 1.))
-                    .w(px(b.width as f32 + 2.))
-                    .h(px(b.height as f32 + 2.))
+                    .left(px(r.origin.x as f32 - 1.))
+                    .top(px(r.origin.y as f32 - 1.))
+                    .w(px(r.size.x as f32 + 2.))
+                    .h(px(r.size.y as f32 + 2.))
                     .border_2()
                     .border_color(theme::accent())
             })
@@ -357,7 +234,7 @@ impl Render for Canvas {
                 .absolute()
                 .size_full(),
             )
-            .children(items)
+            .children(scene)
             .children(outlines);
 
         let root_name = document

@@ -1,0 +1,871 @@
+//! Live evaluation of the scene: binding expressions, anchors and layouts.
+//!
+//! An [`Evaluator`] answers "what value does this property have right now" for one
+//! document and editing state. Literal values come from the model, bindings are parsed
+//! and evaluated (literals, `qsTr()`, property references, arithmetic, comparisons, the
+//! ternary and a few `Math`, `Qt` and string functions), and geometry follows QtQuick's
+//! rules for anchors, positioners (`Row`, `Column`, `Grid`) and layouts (`RowLayout`,
+//! `ColumnLayout`, `GridLayout`). Anything outside that subset evaluates to
+//! [`Value::Undefined`] and the caller falls back to the type default.
+//!
+//! Results are cached for the evaluator's lifetime, so make a new one after each edit.
+//! Binding loops are cut: a property that depends on itself reads as undefined.
+
+mod colors;
+mod expr;
+mod layout;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+pub use colors::parse_color;
+pub use layout::Font;
+
+use crate::{Expr, ItemId, PropValue, Rgba, SceneDocument, StateId, TimelineId, Vec2};
+use expr::Ast;
+use layout::Placement;
+
+/// A Rectangle's `gradient: Gradient { ... }`, as read from the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gradient {
+    pub horizontal: bool,
+    pub stops: Vec<GradientStop>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GradientStop {
+    pub position: Expr,
+    pub color: Expr,
+}
+
+/// One of an item's anchor lines, such as `parent.top`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorLine {
+    Left,
+    Right,
+    HorizontalCenter,
+    Top,
+    Bottom,
+    VerticalCenter,
+}
+
+impl AnchorLine {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "horizontalCenter" => Self::HorizontalCenter,
+            // The baseline is approximated by the top edge.
+            "top" | "baseline" => Self::Top,
+            "bottom" => Self::Bottom,
+            "verticalCenter" => Self::VerticalCenter,
+            _ => return None,
+        })
+    }
+}
+
+/// The result of evaluating a property or expression.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Undefined,
+    Null,
+    Number(f64),
+    Bool(bool),
+    String(String),
+    Color(Rgba),
+    /// An enum value by name, such as `AlignHCenter`, or several joined by `|`.
+    Enum(String),
+    Item(ItemId),
+    /// A property group of an item, such as `font` in `title.font.pixelSize`.
+    Group(ItemId, String),
+    Anchor(ItemId, AnchorLine),
+    /// A capitalized name such as `Math`, `Qt` or `Text`.
+    Namespace(String),
+    Array(Vec<Value>),
+}
+
+/// Formats like JavaScript: no trailing `.0` on whole numbers.
+fn js_number(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".into()
+    } else if n.is_infinite() {
+        if n > 0. { "Infinity" } else { "-Infinity" }.into()
+    } else if n == n.trunc() && n.abs() < 1e21 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+impl Value {
+    pub fn is_undefined(&self) -> bool {
+        matches!(self, Value::Undefined)
+    }
+
+    /// JavaScript's `Number(value)`.
+    pub fn to_number(&self) -> f64 {
+        match self {
+            Value::Number(n) => *n,
+            Value::Bool(b) => f64::from(u8::from(*b)),
+            Value::Null => 0.,
+            Value::String(s) => {
+                let s = s.trim();
+                if s.is_empty() {
+                    0.
+                } else {
+                    s.parse().unwrap_or(f64::NAN)
+                }
+            }
+            _ => f64::NAN,
+        }
+    }
+
+    /// A finite number, if the value converts to one.
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            Value::Undefined => None,
+            other => Some(other.to_number()).filter(|n| n.is_finite()),
+        }
+    }
+
+    pub fn truthy(&self) -> bool {
+        match self {
+            Value::Undefined | Value::Null => false,
+            Value::Number(n) => *n != 0. && !n.is_nan(),
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// JavaScript's `String(value)`, with colors as QML prints them.
+    pub fn to_text(&self) -> String {
+        match self {
+            Value::Undefined => "undefined".into(),
+            Value::Null => "null".into(),
+            Value::Number(n) => js_number(*n),
+            Value::Bool(b) => b.to_string(),
+            Value::String(s) | Value::Enum(s) => s.clone(),
+            Value::Color(c) => c.to_hex(),
+            Value::Array(items) => items
+                .iter()
+                .map(Value::to_text)
+                .collect::<Vec<_>>()
+                .join(","),
+            Value::Item(_) | Value::Group(..) | Value::Anchor(..) | Value::Namespace(_) => {
+                "[object]".into()
+            }
+        }
+    }
+
+    /// The text of a string-like value; `None` when undefined.
+    pub fn as_text(&self) -> Option<String> {
+        (!self.is_undefined()).then(|| self.to_text())
+    }
+
+    pub fn to_color(&self) -> Option<Rgba> {
+        match self {
+            Value::Color(c) => Some(*c),
+            Value::String(s) => parse_color(s),
+            _ => None,
+        }
+    }
+
+    fn from_prop(value: &PropValue) -> Self {
+        match value {
+            PropValue::Number(n) => Value::Number(*n),
+            PropValue::Int(n) => Value::Number(*n as f64),
+            PropValue::Bool(b) => Value::Bool(*b),
+            PropValue::String(s) | PropValue::Url(s) => Value::String(s.clone()),
+            PropValue::Color(c) => Value::Color(*c),
+            PropValue::Enum(name) => Value::Enum(name.clone()),
+            PropValue::ItemRef(id) => Value::Item(*id),
+            // Points, sizes and rects are rare in bindings; bindings are handled by the
+            // caller.
+            PropValue::Point(_) | PropValue::Size(_) | PropValue::Rect(_) => Value::Undefined,
+            PropValue::Binding(_) => Value::Undefined,
+        }
+    }
+
+    fn loose_eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => true,
+            (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => false,
+            (Value::Color(a), b) | (b, Value::Color(a)) => b.to_color() == Some(*a),
+            (Value::String(a) | Value::Enum(a), Value::String(b) | Value::Enum(b)) => a == b,
+            (Value::Item(a), Value::Item(b)) => a == b,
+            (Value::Number(_) | Value::Bool(_) | Value::String(_), _) => {
+                self.to_number() == other.to_number()
+            }
+            (a, b) => a == b,
+        }
+    }
+}
+
+/// Measures text for implicit sizes. The editor supplies one backed by its text system;
+/// [`ApproximateMeasure`] is a font-free stand-in for tests.
+pub trait TextMeasure {
+    /// The size of `text` in `font`, wrapped at `wrap_width` if given.
+    fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2;
+}
+
+/// Assumes every character is 0.55 em wide and wraps at character boundaries.
+pub struct ApproximateMeasure;
+
+impl TextMeasure for ApproximateMeasure {
+    fn measure(&self, text: &str, font: &Font, wrap_width: Option<f64>) -> Vec2 {
+        let advance = font.pixel_size * 0.55;
+        let mut width: f64 = 0.;
+        let mut lines = 0usize;
+        for line in text.split('\n') {
+            let line_width = line.chars().count() as f64 * advance;
+            match wrap_width {
+                Some(wrap) if wrap > 0. && line_width > wrap => {
+                    lines += (line_width / wrap).ceil() as usize;
+                    width = width.max(wrap);
+                }
+                _ => {
+                    lines += 1;
+                    width = width.max(line_width);
+                }
+            }
+        }
+        Vec2 {
+            x: width.ceil(),
+            y: lines as f64 * font.line_height(),
+        }
+    }
+}
+
+/// Evaluates one document in one editing state. See the module docs.
+pub struct Evaluator<'a> {
+    doc: &'a SceneDocument,
+    state: Option<StateId>,
+    measure: &'a dyn TextMeasure,
+    names: HashMap<&'a str, ItemId>,
+    /// A timeline and frame whose animated values win over everything else.
+    timeline: Option<(TimelineId, f64)>,
+    values: RefCell<HashMap<(ItemId, String), Value>>,
+    /// Width (`true`) or height of each item before anchors and layouts.
+    sizes: RefCell<HashMap<(ItemId, bool), f64>>,
+    /// Position and length along each axis (`true` for horizontal).
+    geometry: RefCell<HashMap<(ItemId, bool), (f64, f64)>>,
+    arranged: RefCell<HashMap<ItemId, Rc<HashMap<ItemId, Placement>>>>,
+    /// What is being computed right now, to cut binding loops.
+    busy: RefCell<HashSet<(ItemId, &'static str, String)>>,
+}
+
+impl<'a> Evaluator<'a> {
+    pub fn new(doc: &'a SceneDocument, state: Option<StateId>) -> Self {
+        Self::with_measure(doc, state, &ApproximateMeasure)
+    }
+
+    pub fn with_measure(
+        doc: &'a SceneDocument,
+        state: Option<StateId>,
+        measure: &'a dyn TextMeasure,
+    ) -> Self {
+        Self {
+            doc,
+            state,
+            measure,
+            names: doc
+                .items()
+                .map(|item| (item.name.as_str(), item.id))
+                .collect(),
+            timeline: None,
+            values: RefCell::default(),
+            sizes: RefCell::default(),
+            geometry: RefCell::default(),
+            arranged: RefCell::default(),
+            busy: RefCell::default(),
+        }
+    }
+
+    /// Shows `timeline`'s animated values at `frame`, as the canvas does while a timeline
+    /// is applied.
+    pub fn with_timeline(mut self, timeline: Option<TimelineId>, frame: f64) -> Self {
+        self.timeline = timeline.map(|t| (t, frame));
+        self
+    }
+
+    fn animated(&self, id: ItemId, prop: &str) -> Option<PropValue> {
+        let (timeline, frame) = self.timeline?;
+        self.doc.animated_value(timeline, frame, id, prop)
+    }
+
+    pub fn document(&self) -> &'a SceneDocument {
+        self.doc
+    }
+
+    /// Runs `f` unless the same computation is already running further up the stack, in
+    /// which case it returns `fallback`.
+    fn guarded<T>(
+        &self,
+        key: (ItemId, &'static str, &str),
+        fallback: impl FnOnce() -> T,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let key = (key.0, key.1, key.2.to_string());
+        if !self.busy.borrow_mut().insert(key.clone()) {
+            return fallback();
+        }
+        let out = f();
+        self.busy.borrow_mut().remove(&key);
+        out
+    }
+
+    /// The model value (state override, then base value) or file binding of `prop`, if
+    /// it is set in this context.
+    fn declared(&self, id: ItemId, prop: &str) -> Option<Value> {
+        let item = self.doc.item(id)?;
+        if let Some(value) = self.animated(id, prop) {
+            return Some(match value {
+                PropValue::Binding(expr) => self.eval(id, &expr.source),
+                value => Value::from_prop(&value),
+            });
+        }
+        // The state's own change, then those of the states it extends, then base.
+        let key = (id, prop.to_string());
+        let model = self
+            .doc
+            .state_chain(self.state)
+            .into_iter()
+            .find_map(|state| self.doc.state(state)?.overrides.get(&key))
+            .or_else(|| item.props.get(prop));
+        match model {
+            Some(PropValue::Binding(expr)) => Some(self.eval(id, &expr.source)),
+            Some(value) => Some(Value::from_prop(value)),
+            None => self
+                .doc
+                .file_binding(id, prop)
+                .map(|expr| self.eval(id, &expr.source)),
+        }
+    }
+
+    /// Whether `prop` has a value in this context rather than its type default.
+    pub fn is_declared(&self, id: ItemId, prop: &str) -> bool {
+        self.animated(id, prop).is_some()
+            || self.doc.is_set(id, prop, None)
+            || self.doc.is_set(id, prop, self.state)
+            || self.doc.inherited_from(id, prop, self.state).is_some()
+            || self.doc.file_binding(id, prop).is_some()
+    }
+
+    /// The value of `prop` ignoring anchors and layouts: declared, else the type default.
+    fn raw(&self, id: ItemId, prop: &str) -> Value {
+        if let Some(value) = self.values.borrow().get(&(id, prop.to_string())) {
+            return value.clone();
+        }
+        let value = self.guarded(
+            (id, "value", prop),
+            || Value::Undefined,
+            || {
+                let declared = self.declared(id, prop).filter(|v| !v.is_undefined());
+                declared.unwrap_or_else(|| {
+                    self.doc
+                        .type_info(id)
+                        .and_then(|info| info.prop(prop))
+                        .map_or(Value::Undefined, |spec| Value::from_prop(&spec.default))
+                })
+            },
+        );
+        self.values
+            .borrow_mut()
+            .insert((id, prop.to_string()), value.clone());
+        value
+    }
+
+    /// The current value of `prop` on `id`. Geometry (`x`, `y`, `width`, `height`) comes
+    /// from [`Evaluator::geometry`], so it includes anchors and layouts.
+    pub fn value(&self, id: ItemId, prop: &str) -> Value {
+        match prop {
+            "x" => Value::Number(self.axis(id, true).0),
+            "y" => Value::Number(self.axis(id, false).0),
+            "width" => Value::Number(self.axis(id, true).1),
+            "height" => Value::Number(self.axis(id, false).1),
+            "implicitWidth" => Value::Number(self.implicit_size(id, None).x),
+            "implicitHeight" => Value::Number(self.implicit_size(id, None).y),
+            _ => self.raw(id, prop),
+        }
+    }
+
+    pub fn number(&self, id: ItemId, prop: &str) -> Option<f64> {
+        self.value(id, prop).as_number()
+    }
+
+    pub fn bool(&self, id: ItemId, prop: &str) -> Option<bool> {
+        let value = self.value(id, prop);
+        (!value.is_undefined()).then(|| value.truthy())
+    }
+
+    pub fn text(&self, id: ItemId, prop: &str) -> Option<String> {
+        self.value(id, prop).as_text()
+    }
+
+    pub fn color(&self, id: ItemId, prop: &str) -> Option<Rgba> {
+        self.value(id, prop).to_color()
+    }
+
+    /// An enum property's value name, such as `AlignHCenter`.
+    pub fn enum_name(&self, id: ItemId, prop: &str) -> Option<String> {
+        match self.value(id, prop) {
+            Value::Enum(name) | Value::String(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether the item and all its ancestors are visible.
+    pub fn visible(&self, id: ItemId) -> bool {
+        self.raw(id, "visible").truthy() || self.raw(id, "visible").is_undefined()
+    }
+
+    /// `id`'s children in paint order: by `z`, then document order.
+    pub fn paint_order(&self, id: ItemId) -> Vec<ItemId> {
+        let Some(item) = self.doc.item(id) else {
+            return Vec::new();
+        };
+        let mut children: Vec<(f64, ItemId)> = item
+            .children
+            .iter()
+            .map(|child| (self.raw(*child, "z").as_number().unwrap_or(0.), *child))
+            .collect();
+        children.sort_by(|a, b| a.0.total_cmp(&b.0));
+        children.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// A Rectangle's gradient as `(horizontal, stops)`, stops sorted by position.
+    pub fn gradient(&self, id: ItemId) -> Option<(bool, Vec<(f64, Rgba)>)> {
+        let gradient = self.doc.file_gradient(id)?;
+        let mut stops: Vec<(f64, Rgba)> = gradient
+            .stops
+            .iter()
+            .filter_map(|stop| {
+                let position = self.eval(id, &stop.position.source).as_number()?;
+                let color = self.eval(id, &stop.color.source).to_color()?;
+                Some((position.clamp(0., 1.), color))
+            })
+            .collect();
+        stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        (!stops.is_empty()).then_some((gradient.horizontal, stops))
+    }
+
+    /// Evaluates binding source text in the scope of item `id`.
+    pub fn eval(&self, id: ItemId, source: &str) -> Value {
+        match expr::parse(source) {
+            Some(ast) => self.eval_ast(id, &ast),
+            None => Value::Undefined,
+        }
+    }
+
+    /// Whether `name` is something `item.name` can read.
+    fn has_prop(&self, id: ItemId, name: &str) -> bool {
+        matches!(
+            name,
+            "x" | "y" | "width" | "height" | "implicitWidth" | "implicitHeight"
+        ) || self
+            .doc
+            .type_info(id)
+            .is_some_and(|info| info.prop(name).is_some())
+            || self.doc.file_binding(id, name).is_some()
+    }
+
+    fn has_group(&self, id: ItemId, name: &str) -> bool {
+        let prefix = format!("{name}.");
+        self.doc
+            .type_info(id)
+            .is_some_and(|info| info.props.iter().any(|p| p.name.starts_with(&prefix)))
+            || self.doc.has_file_bindings(id, &prefix)
+    }
+
+    fn member(&self, object: Value, name: &str) -> Value {
+        match object {
+            Value::Item(target) => {
+                if let Some(line) = AnchorLine::from_name(name) {
+                    return Value::Anchor(target, line);
+                }
+                if self.has_prop(target, name) {
+                    self.value(target, name)
+                } else if self.has_group(target, name) {
+                    Value::Group(target, name.to_string())
+                } else if name == "parent" {
+                    self.doc
+                        .item(target)
+                        .and_then(|item| item.parent)
+                        .map_or(Value::Null, Value::Item)
+                } else {
+                    Value::Undefined
+                }
+            }
+            Value::Group(target, group) => self.value(target, &format!("{group}.{name}")),
+            Value::Namespace(ns) => match (ns.as_str(), name) {
+                ("Math", "PI") => Value::Number(std::f64::consts::PI),
+                ("Math", "E") => Value::Number(std::f64::consts::E),
+                ("Math", _) => Value::Undefined,
+                _ => Value::Enum(name.to_string()),
+            },
+            Value::String(s) if name == "length" => Value::Number(s.chars().count() as f64),
+            Value::Array(items) if name == "length" => Value::Number(items.len() as f64),
+            Value::Color(c) => match name {
+                "r" => Value::Number(c.r.into()),
+                "g" => Value::Number(c.g.into()),
+                "b" => Value::Number(c.b.into()),
+                "a" => Value::Number(c.a.into()),
+                _ => Value::Undefined,
+            },
+            _ => Value::Undefined,
+        }
+    }
+
+    fn ident(&self, id: ItemId, name: &str) -> Value {
+        if name == "parent" {
+            return self
+                .doc
+                .item(id)
+                .and_then(|item| item.parent)
+                .map_or(Value::Null, Value::Item);
+        }
+        if let Some(item) = self.names.get(name) {
+            return Value::Item(*item);
+        }
+        if self.has_prop(id, name) {
+            return self.value(id, name);
+        }
+        if self.has_group(id, name) {
+            return Value::Group(id, name.to_string());
+        }
+        // Properties of the file's root object are in scope everywhere.
+        let root = self.doc.root();
+        if self.has_prop(root, name) {
+            return self.value(root, name);
+        }
+        match name {
+            "NaN" => Value::Number(f64::NAN),
+            "Infinity" => Value::Number(f64::INFINITY),
+            _ if name.starts_with(|c: char| c.is_ascii_uppercase()) => {
+                Value::Namespace(name.to_string())
+            }
+            _ => Value::Undefined,
+        }
+    }
+
+    fn eval_ast(&self, id: ItemId, ast: &Ast) -> Value {
+        match ast {
+            Ast::Number(n) => Value::Number(*n),
+            Ast::String(s) => Value::String(s.clone()),
+            Ast::Bool(b) => Value::Bool(*b),
+            Ast::Null => Value::Null,
+            Ast::Undefined => Value::Undefined,
+            Ast::Ident(name) => self.ident(id, name),
+            Ast::Member(object, name) => self.member(self.eval_ast(id, object), name),
+            Ast::Index(object, index) => {
+                let index = self.eval_ast(id, index).to_number();
+                match self.eval_ast(id, object) {
+                    Value::Array(items) if index >= 0. => items
+                        .get(index as usize)
+                        .cloned()
+                        .unwrap_or(Value::Undefined),
+                    Value::String(s) if index >= 0. => s
+                        .chars()
+                        .nth(index as usize)
+                        .map_or(Value::Undefined, |c| Value::String(c.to_string())),
+                    _ => Value::Undefined,
+                }
+            }
+            Ast::Array(items) => {
+                Value::Array(items.iter().map(|item| self.eval_ast(id, item)).collect())
+            }
+            Ast::Call(callee, args) => self.call(id, callee, args),
+            Ast::Unary(op, operand) => {
+                let value = self.eval_ast(id, operand);
+                match *op {
+                    "!" => Value::Bool(!value.truthy()),
+                    "-" => Value::Number(-value.to_number()),
+                    _ => Value::Number(value.to_number()),
+                }
+            }
+            Ast::Binary(op, left, right) => {
+                let left = self.eval_ast(id, left);
+                match *op {
+                    "&&" if !left.truthy() => return left,
+                    "||" if left.truthy() => return left,
+                    "??" if !matches!(left, Value::Undefined | Value::Null) => return left,
+                    "&&" | "||" | "??" => return self.eval_ast(id, right),
+                    _ => {}
+                }
+                binary(op, left, self.eval_ast(id, right))
+            }
+            Ast::Cond(condition, then, otherwise) => {
+                if self.eval_ast(id, condition).truthy() {
+                    self.eval_ast(id, then)
+                } else {
+                    self.eval_ast(id, otherwise)
+                }
+            }
+        }
+    }
+
+    fn call(&self, id: ItemId, callee: &Ast, args: &[Ast]) -> Value {
+        let args_v = || -> Vec<Value> { args.iter().map(|a| self.eval_ast(id, a)).collect() };
+        match callee {
+            Ast::Ident(name) => {
+                let args = args_v();
+                let arg = |ix: usize| args.get(ix).cloned().unwrap_or(Value::Undefined);
+                match name.as_str() {
+                    "qsTr" | "qsTrId" | "QT_TR_NOOP" | "QT_TRID_NOOP" => {
+                        Value::String(arg(0).to_text())
+                    }
+                    "qsTranslate" | "QT_TRANSLATE_NOOP" => Value::String(arg(1).to_text()),
+                    "String" => Value::String(arg(0).to_text()),
+                    "Number" | "parseFloat" => Value::Number(arg(0).to_number()),
+                    "parseInt" => Value::Number(arg(0).to_number().trunc()),
+                    "Boolean" => Value::Bool(arg(0).truthy()),
+                    "isNaN" => Value::Bool(arg(0).to_number().is_nan()),
+                    _ => Value::Undefined,
+                }
+            }
+            Ast::Member(object, method) => {
+                if let Ast::Ident(ns) = object.as_ref() {
+                    if !self.names.contains_key(ns.as_str()) {
+                        match ns.as_str() {
+                            "Math" => return math(method, &args_v()),
+                            "Qt" => return qt(method, &args_v()),
+                            _ => {}
+                        }
+                    }
+                }
+                let object = self.eval_ast(id, object);
+                method_call(object, method, &args_v())
+            }
+            _ => Value::Undefined,
+        }
+    }
+}
+
+fn binary(op: &str, left: Value, right: Value) -> Value {
+    let stringy = |v: &Value| matches!(v, Value::String(_) | Value::Color(_) | Value::Array(_));
+    match op {
+        "+" if stringy(&left) || stringy(&right) => {
+            Value::String(left.to_text() + &right.to_text())
+        }
+        "+" => Value::Number(left.to_number() + right.to_number()),
+        "-" => Value::Number(left.to_number() - right.to_number()),
+        "*" => Value::Number(left.to_number() * right.to_number()),
+        "/" => Value::Number(left.to_number() / right.to_number()),
+        "%" => Value::Number(left.to_number() % right.to_number()),
+        "==" | "===" => Value::Bool(left.loose_eq(&right)),
+        "!=" | "!==" => Value::Bool(!left.loose_eq(&right)),
+        "<" | ">" | "<=" | ">=" => {
+            let ordering = match (&left, &right) {
+                (Value::String(a), Value::String(b)) => a.partial_cmp(b),
+                _ => left.to_number().partial_cmp(&right.to_number()),
+            };
+            let Some(ordering) = ordering else {
+                return Value::Bool(false);
+            };
+            Value::Bool(match op {
+                "<" => ordering.is_lt(),
+                ">" => ordering.is_gt(),
+                "<=" => ordering.is_le(),
+                _ => ordering.is_ge(),
+            })
+        }
+        "|" => match (left, right) {
+            (Value::Enum(a), Value::Enum(b)) => Value::Enum(format!("{a}|{b}")),
+            (a, b) => Value::Number(((a.to_number() as i64) | (b.to_number() as i64)) as f64),
+        },
+        "&" => Value::Number(((left.to_number() as i64) & (right.to_number() as i64)) as f64),
+        _ => Value::Undefined,
+    }
+}
+
+fn math(name: &str, args: &[Value]) -> Value {
+    let n = |ix: usize| args.get(ix).map_or(f64::NAN, Value::to_number);
+    Value::Number(match name {
+        "abs" => n(0).abs(),
+        "round" => (n(0) + 0.5).floor(),
+        "floor" => n(0).floor(),
+        "ceil" => n(0).ceil(),
+        "sqrt" => n(0).sqrt(),
+        "pow" => n(0).powf(n(1)),
+        "sin" => n(0).sin(),
+        "cos" => n(0).cos(),
+        "min" => args
+            .iter()
+            .map(Value::to_number)
+            .fold(f64::INFINITY, f64::min),
+        "max" => args
+            .iter()
+            .map(Value::to_number)
+            .fold(f64::NEG_INFINITY, f64::max),
+        _ => return Value::Undefined,
+    })
+}
+
+fn rgb_to_hsv(c: Rgba) -> (f32, f32, f32) {
+    let max = c.r.max(c.g).max(c.b);
+    let min = c.r.min(c.g).min(c.b);
+    let delta = max - min;
+    let h = if delta == 0. {
+        0.
+    } else if max == c.r {
+        ((c.g - c.b) / delta).rem_euclid(6.)
+    } else if max == c.g {
+        (c.b - c.r) / delta + 2.
+    } else {
+        (c.r - c.g) / delta + 4.
+    } / 6.;
+    let s = if max == 0. { 0. } else { delta / max };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32, a: f32) -> Rgba {
+    let h = h.rem_euclid(1.) * 6.;
+    let c = v * s;
+    let x = c * (1. - (h % 2. - 1.).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.),
+        1 => (x, c, 0.),
+        2 => (0., c, x),
+        3 => (0., x, c),
+        4 => (x, 0., c),
+        _ => (c, 0., x),
+    };
+    let m = v - c;
+    Rgba {
+        r: r + m,
+        g: g + m,
+        b: b + m,
+        a,
+    }
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32, a: f32) -> Rgba {
+    let v = l + s * l.min(1. - l);
+    let sv = if v == 0. { 0. } else { 2. * (1. - l / v) };
+    hsv_to_rgb(h, sv, v, a)
+}
+
+fn qt(name: &str, args: &[Value]) -> Value {
+    let n =
+        |ix: usize, default: f64| args.get(ix).and_then(Value::as_number).unwrap_or(default) as f32;
+    let color = |ix: usize| args.get(ix).and_then(Value::to_color);
+    match name {
+        "rgba" => Value::Color(Rgba {
+            r: n(0, 0.),
+            g: n(1, 0.),
+            b: n(2, 0.),
+            a: n(3, 1.),
+        }),
+        "hsla" => Value::Color(hsl_to_rgb(n(0, 0.), n(1, 0.), n(2, 0.), n(3, 1.))),
+        "hsva" => Value::Color(hsv_to_rgb(n(0, 0.), n(1, 0.), n(2, 0.), n(3, 1.))),
+        "alpha" => color(0).map_or(Value::Undefined, |c| {
+            Value::Color(Rgba { a: n(1, 1.), ..c })
+        }),
+        // Like QColor::lighter and darker, which scale the HSV value.
+        "lighter" | "darker" => color(0).map_or(Value::Undefined, |c| {
+            let factor = n(1, if name == "lighter" { 1.5 } else { 2. });
+            let (h, mut s, mut v) = rgb_to_hsv(c);
+            if name == "lighter" {
+                v *= factor;
+                if v > 1. {
+                    s = (s - (v - 1.)).max(0.);
+                    v = 1.;
+                }
+            } else if factor > 0. {
+                v /= factor;
+            }
+            Value::Color(hsv_to_rgb(h, s, v, c.a))
+        }),
+        "tint" => match (color(0), color(1)) {
+            (Some(base), Some(tint)) => {
+                let mix = |b: f32, t: f32| b * (1. - tint.a) + t * tint.a;
+                Value::Color(Rgba {
+                    r: mix(base.r, tint.r),
+                    g: mix(base.g, tint.g),
+                    b: mix(base.b, tint.b),
+                    a: base.a,
+                })
+            }
+            _ => Value::Undefined,
+        },
+        "color" => args
+            .first()
+            .and_then(Value::to_color)
+            .map_or(Value::Undefined, Value::Color),
+        _ => Value::Undefined,
+    }
+}
+
+/// `"%1 of %2".arg(a)` replaces the lowest-numbered marker, like QString::arg.
+fn string_arg(text: &str, value: &str) -> String {
+    let markers = || {
+        text.match_indices('%').filter_map(|(ix, _)| {
+            let digits: String = text[ix + 1..]
+                .chars()
+                .take(2)
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u32>().ok().map(|n| (ix, digits.len(), n))
+        })
+    };
+    let Some(lowest) = markers().map(|(_, _, n)| n).min() else {
+        return text.to_string();
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (ix, len, n) in markers() {
+        if n == lowest {
+            out.push_str(&text[last..ix]);
+            out.push_str(value);
+            last = ix + 1 + len;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn method_call(object: Value, method: &str, args: &[Value]) -> Value {
+    let arg = |ix: usize| args.get(ix).cloned().unwrap_or(Value::Undefined);
+    match (&object, method) {
+        (Value::String(s), "arg") => Value::String(string_arg(s, &arg(0).to_text())),
+        (Value::String(s), "toUpperCase") => Value::String(s.to_uppercase()),
+        (Value::String(s), "toLowerCase") => Value::String(s.to_lowercase()),
+        (Value::String(s), "trim") => Value::String(s.trim().to_string()),
+        (Value::Number(n), "toFixed") => {
+            let digits = arg(0).as_number().unwrap_or(0.).clamp(0., 20.) as usize;
+            Value::String(format!("{n:.digits$}"))
+        }
+        (_, "toString") => Value::String(object.to_text()),
+        _ => Value::Undefined,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_arg_replaces_lowest_marker() {
+        assert_eq!(string_arg("%2 of %1", "a"), "%2 of a");
+        assert_eq!(string_arg("%1 and %1", "x"), "x and x");
+        assert_eq!(string_arg("none", "x"), "none");
+    }
+
+    #[test]
+    fn colors_parse() {
+        assert_eq!(parse_color("red"), Some(Rgba::rgb(0xff0000)));
+        assert_eq!(parse_color("SteelBlue"), Some(Rgba::rgb(0x4682b4)));
+        assert_eq!(parse_color("#f00"), Some(Rgba::rgb(0xff0000)));
+        assert_eq!(parse_color("transparent").map(|c| c.a), Some(0.));
+        assert_eq!(parse_color("nope"), None);
+    }
+
+    #[test]
+    fn numbers_format_like_javascript() {
+        assert_eq!(js_number(3.), "3");
+        assert_eq!(js_number(0.5), "0.5");
+        assert_eq!(js_number(-0.), "0");
+    }
+}
