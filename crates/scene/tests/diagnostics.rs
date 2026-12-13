@@ -98,3 +98,15 @@ Rectangle {
     let root = doc.root();
     assert!(issues.iter().any(|d| d.item == Some(root)));
 }
+
+/// Popups and input handlers draw nothing until used, so they are not reported as
+/// objects the 2D view leaves out.
+#[test]
+fn popups_and_handlers_are_not_reported() {
+    let doc = load(
+        "import QtQuick\nimport QtQuick.Controls as C\n\nItem {\n    C.Popup { width: 100 }\n    C.Dialog { title: \"Confirm\" }\n    C.Menu {\n        C.MenuItem { text: \"Cut\" }\n    }\n    C.ToolTip { text: \"Hint\" }\n    TapHandler { onTapped: console.log(\"tap\") }\n}\n",
+    );
+    assert_eq!(check(&doc), vec![]);
+    let doc = load("import QtQuick\n\nItem {\n    Gizmo {}\n}\n");
+    assert_eq!(check(&doc).len(), 1);
+}

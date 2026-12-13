@@ -29,7 +29,8 @@ pub fn check(doc: &SceneDocument) -> Vec<Diagnostic> {
             item.name.clone()
         };
         for type_name in doc.kept_objects(id) {
-            if !NON_VISUAL.contains(&type_name.as_str()) {
+            let unqualified = type_name.rsplit('.').next().unwrap_or(&type_name);
+            if !NON_VISUAL.contains(&unqualified) {
                 out.push(Diagnostic {
                     severity: Severity::Warning,
                     item: Some(id),
@@ -102,6 +103,30 @@ const NON_VISUAL: &[&str] = &[
     "SmoothedAnimation",
     "SpringAnimation",
     "Keys",
+    // Popups are hidden until opened, so the app does not show them at first either.
+    "Popup",
+    "Dialog",
+    "Menu",
+    "Drawer",
+    "ToolTip",
+    "MessageDialog",
+    "FileDialog",
+    "FolderDialog",
+    "ColorDialog",
+    "FontDialog",
+    // Input handlers and other objects with nothing to draw.
+    "TapHandler",
+    "DragHandler",
+    "HoverHandler",
+    "PointHandler",
+    "WheelHandler",
+    "PinchHandler",
+    "ButtonGroup",
+    "Action",
+    "ActionGroup",
+    "Settings",
+    "SoundEffect",
+    "MediaPlayer",
 ];
 
 /// Whether `name` is a signal handler such as `onClicked`, whose body is not a binding.
