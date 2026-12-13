@@ -135,6 +135,7 @@ impl Document {
                 timelines_changed: true,
                 imports_changed: true,
                 logic_changed: true,
+                annotations_changed: true,
             },
             cx,
         );

@@ -13,7 +13,7 @@ use scene::ItemId;
 use super::assets::AssetDrag;
 use super::components::DraggedComponent;
 use super::{panel_header, small_button};
-use crate::actions::{IsolateSelection, JumpToCode, ShowAll};
+use crate::actions::{EditAnnotation, EditFileAnnotation, IsolateSelection, JumpToCode, ShowAll};
 use crate::commands;
 use crate::document::{DocEvent, Document};
 use crate::navigator_commands::{self as nav, Arrange, Flag};
@@ -138,6 +138,7 @@ impl Navigator {
                 let flags = item.editor;
                 let locked_by_parent = !flags.locked && doc.is_locked(id);
                 let exported = nav::alias_of(scene, id).is_some();
+                let annotated = item.annotation.as_ref().map(|a| a.comments.len());
                 let is_root = id == scene.root();
                 // Dragging a selected row drags the whole selection.
                 let drag_ids = if selected {
@@ -239,6 +240,23 @@ impl Navigator {
                                 .whitespace_nowrap()
                                 .child(item.name.clone()),
                         )
+                        .when_some(annotated, |row, count| {
+                            // Annotated items show their comment count.
+                            row.child(
+                                div()
+                                    .id(("nav-annotated", ix))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(theme::inherited())
+                                    .text_color(gpui::black())
+                                    .cursor_pointer()
+                                    .child(format!("✎{count}"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.selection.update(cx, |s, cx| s.select(id, cx));
+                                        window.dispatch_action(Box::new(EditAnnotation), cx);
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -436,6 +454,29 @@ impl Navigator {
                     if let Some(id) = primary {
                         nav::toggle_alias(&this.document, id, cx);
                     }
+                    close(this, cx);
+                })),
+            )
+            .child(div().my_1().h(px(1.)).bg(theme::border()))
+            .child(
+                row(
+                    "nav-annotation",
+                    "Edit Annotation...".into(),
+                    primary.is_some(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.dispatch_action(Box::new(EditAnnotation), cx);
+                    close(this, cx);
+                })),
+            )
+            .child(
+                row(
+                    "nav-file-annotation",
+                    "Edit File Annotation...".into(),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.dispatch_action(Box::new(EditFileAnnotation), cx);
                     close(this, cx);
                 })),
             )

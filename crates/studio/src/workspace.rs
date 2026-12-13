@@ -16,9 +16,10 @@ use gpui::{
 use scene::sample;
 
 use crate::actions::{
-    Cancel, DeleteSelection, IsolateSelection, JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs,
-    ShowAll, TogglePreview, Undo,
+    Cancel, DeleteSelection, EditAnnotation, EditFileAnnotation, IsolateSelection, JumpToCode,
+    NewFile, OpenFile, Redo, Save, SaveAs, ShowAll, TogglePreview, Undo,
 };
+use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
 use crate::commands;
 use crate::dock::{
@@ -44,6 +45,7 @@ pub struct Workspace {
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
     easing_editor: Entity<EasingEditor>,
+    annotation_editor: Entity<AnnotationEditor>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
     connections: Entity<ConnectionsView>,
@@ -66,6 +68,7 @@ impl Workspace {
         let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
         let states = cx.new(|cx| StatesView::new(document.clone(), cx));
         let easing_editor = cx.new(|_| EasingEditor::new(document.clone()));
+        let annotation_editor = cx.new(|_| AnnotationEditor::new(document.clone()));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), easing_editor.clone(), cx));
         let curves = cx.new(|cx| CurvesView::new(document.clone(), easing_editor.clone(), cx));
         let transitions =
@@ -152,6 +155,7 @@ impl Workspace {
             properties,
             timeline,
             easing_editor,
+            annotation_editor,
             states,
             transitions,
             connections,
@@ -237,9 +241,14 @@ impl Workspace {
         self.document.update(cx, |doc, cx| doc.redo(cx));
     }
 
-    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if self.easing_editor.read(cx).is_open() {
             self.easing_editor.update(cx, |editor, cx| editor.close(cx));
+            return;
+        }
+        if self.annotation_editor.read(cx).is_open() {
+            self.annotation_editor
+                .update(cx, |editor, cx| editor.close(window, cx));
             return;
         }
         self.document.update(cx, |doc, cx| doc.cancel_gesture(cx));
@@ -408,7 +417,12 @@ impl Workspace {
             .text_color(gpui::white())
             .child(text)
             .child(format!(
-                "{}{}  ·  {} items  ·  revision {}",
+                "{}{}{}  ·  {} items  ·  revision {}",
+                doc.scene()
+                    .file_annotation()
+                    .status
+                    .map(|s| format!("Review: {}  ·  ", s.label()))
+                    .unwrap_or_default(),
                 doc.display_name(),
                 if doc.is_dirty() { " (modified)" } else { "" },
                 doc.scene().item_count(),
@@ -449,6 +463,19 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::jump_to_code))
+            .on_action(cx.listener(|this, _: &EditAnnotation, window, cx| {
+                let primary = this.document.read(cx).selection().read(cx).primary();
+                if let Some(id) = primary {
+                    this.annotation_editor.update(cx, |editor, cx| {
+                        editor.open(AnnotationTarget::Item(id), window, cx)
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditFileAnnotation, window, cx| {
+                this.annotation_editor.update(cx, |editor, cx| {
+                    editor.open(AnnotationTarget::File, window, cx)
+                });
+            }))
             .on_action(cx.listener(|this, _: &IsolateSelection, _, cx| {
                 crate::navigator_commands::isolate_selection(&this.document, cx)
             }))
@@ -466,6 +493,9 @@ impl Render for Workspace {
             .child(self.status_bar(cx))
             .when(self.easing_editor.read(cx).is_open(), |el| {
                 el.child(self.easing_editor.clone())
+            })
+            .when(self.annotation_editor.read(cx).is_open(), |el| {
+                el.child(self.annotation_editor.clone())
             })
     }
 }

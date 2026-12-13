@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
+use crate::annotation::{Annotation, FileAnnotation};
 use crate::document::{is_valid_name, EditorFlags, Item, SceneDocument, State};
 use crate::value::Expr;
 use crate::{
@@ -138,6 +139,15 @@ pub enum Op {
         id: ItemId,
         flags: EditorFlags,
     },
+    /// Sets or removes an item's annotation.
+    SetAnnotation {
+        id: ItemId,
+        annotation: Option<Annotation>,
+    },
+    /// Replaces the file's annotation and review status.
+    SetFileAnnotation {
+        annotation: FileAnnotation,
+    },
     /// Sets or removes a binding the model keeps as text, such as `anchors.left:
     /// parent.left` or `anchors.margins: 8`. `name` is the dotted property name and
     /// `value` the expression's source.
@@ -246,6 +256,8 @@ pub struct Changes {
     pub imports_changed: bool,
     /// Custom properties or connections were edited.
     pub logic_changed: bool,
+    /// The file's annotation or review status changed.
+    pub annotations_changed: bool,
 }
 
 impl Changes {
@@ -257,6 +269,7 @@ impl Changes {
             && !self.timelines_changed
             && !self.imports_changed
             && !self.logic_changed
+            && !self.annotations_changed
     }
 
     pub fn extend(&mut self, other: Changes) {
@@ -266,6 +279,7 @@ impl Changes {
         self.transitions_changed |= other.transitions_changed;
         self.timelines_changed |= other.timelines_changed;
         self.imports_changed |= other.imports_changed;
+        self.annotations_changed |= other.annotations_changed;
         self.logic_changed |= other.logic_changed;
     }
 
@@ -316,7 +330,10 @@ impl Changes {
                 self.touched.insert(*id);
                 self.logic_changed = true;
             }
-            Op::SetEditorFlags { id, .. } | Op::SetFileBinding { id, .. } => {
+            Op::SetFileAnnotation { .. } => self.annotations_changed = true,
+            Op::SetEditorFlags { id, .. }
+            | Op::SetFileBinding { id, .. }
+            | Op::SetAnnotation { id, .. } => {
                 self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
@@ -326,6 +343,7 @@ impl Changes {
                 self.transitions_changed = true;
                 self.timelines_changed = true;
                 self.logic_changed = true;
+                self.annotations_changed = true;
             }
         }
     }
@@ -784,7 +802,10 @@ impl SceneDocument {
                 Ok(())
             }
             Op::ReplaceDocument { .. } => Ok(()),
-            Op::SetEditorFlags { id, .. } => self.check_item(*id).map(|_| ()),
+            Op::SetEditorFlags { id, .. } | Op::SetAnnotation { id, .. } => {
+                self.check_item(*id).map(|_| ())
+            }
+            Op::SetFileAnnotation { .. } => Ok(()),
             Op::SetFileBinding { id, name, value } => {
                 let item = self.check_item(*id)?;
                 let valid = !name.is_empty()
@@ -1036,6 +1057,16 @@ impl SceneDocument {
             Op::SetEditorFlags { id, flags } => Op::SetEditorFlags {
                 id,
                 flags: std::mem::replace(&mut self.items.get_mut(&id).unwrap().editor, flags),
+            },
+            Op::SetAnnotation { id, annotation } => Op::SetAnnotation {
+                id,
+                annotation: std::mem::replace(
+                    &mut self.items.get_mut(&id).unwrap().annotation,
+                    annotation.filter(|a| !a.is_empty()),
+                ),
+            },
+            Op::SetFileAnnotation { annotation } => Op::SetFileAnnotation {
+                annotation: std::mem::replace(&mut self.file_annotation, annotation),
             },
             Op::SetFileBinding { id, name, value } => {
                 let extras = &mut std::sync::Arc::make_mut(&mut self.qml)

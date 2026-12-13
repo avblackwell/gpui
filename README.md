@@ -119,6 +119,13 @@ The window shows a sample scene from the shared document model:
   selection, the root or the first selected item) and spreads them evenly by edges, centers
   or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
   stay where they are, with a note in the status bar.
+- **Annotations**: Add Annotation in Properties (or Edit Annotation in the Navigator's menu)
+  gives an item a name and review comments, each with a title, author and text (⏎ marks a
+  new line). Edit File Annotation comments on the whole file and sets its review status
+  (In Progress, In Review, Done), shown in the status bar. Annotated items show ✎ and their
+  comment count in the Navigator. Annotations are saved in the file's Designer block in Qt
+  Design Studio's format (`customId`, `annotation`, `globalAnnotation`,
+  `globalAnnotationStatus`).
 - **Toolbar**: new, open and save, undo and redo, add and delete items, Live preview, the
   workspace picker, Views and Lock, and pick the state being edited (base or a
   named state such as `pressed`).
@@ -221,6 +228,7 @@ crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
+  annotation.rs    annotations, comments and the review status
   logic.rs         custom properties, connections, and the actions and conditions of handlers
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
@@ -250,6 +258,7 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
+  annotation_editor.rs  the Annotation Editor dialog for items and the file
   dock/            docking: the layout model (layout.rs), saved workspaces (workspaces.rs) and
                    the dock host with tabs, drag and drop, splitters, floating views and the
                    Workspace Manager (host.rs)
