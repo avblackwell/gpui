@@ -3,7 +3,7 @@
 //! into a [`Frame`]. No GPUI dependency, so it is tested directly.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use web_time::Instant;
 
 /// Whether the live preview runs with frame timing on.
 static RECORDING: AtomicBool = AtomicBool::new(false);
@@ -111,7 +111,7 @@ pub fn stats(samples: &[Sample]) -> Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use web_time::Duration;
 
     #[test]
     fn frames_are_read_from_both_render_loops() {

@@ -15,7 +15,7 @@ use scene::PropValue;
 use crate::simulation::{Simulation, Source as SimSource};
 
 /// How often running simulated data moves on.
-const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+const FRAME: web_time::Duration = web_time::Duration::from_millis(33);
 
 /// The folder placeholder data is kept in, beside the files that use it.
 pub const DUMMY_FOLDER: &str = "dummydata";
@@ -288,10 +288,10 @@ impl PlaceholderStore {
             return;
         }
         self.ticker = Some(cx.spawn(async move |this, cx| {
-            let mut last = std::time::Instant::now();
+            let mut last = web_time::Instant::now();
             loop {
                 cx.background_executor().timer(FRAME).await;
-                let now = std::time::Instant::now();
+                let now = web_time::Instant::now();
                 // At least a frame, so a slow clock (or a test's) still moves on, and at
                 // most a second, so a stall does not fire a burst.
                 let ms = (now.duration_since(last).as_secs_f64() * 1000.)

@@ -1,0 +1,7 @@
+[toolchain]
+# GPUI 0.3 needs Rust 1.100 (it uses std::mem::DropGuard). The wasm target is for the
+# browser build (crates/studio/web).
+channel = "1.100"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

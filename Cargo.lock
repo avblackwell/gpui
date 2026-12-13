@@ -2548,7 +2548,6 @@ dependencies = [
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
- "wasm_thread",
  "web-sys",
  "web-time",
 ]
@@ -2648,7 +2647,6 @@ dependencies = [
  "futures",
  "parking_lot",
  "rand 0.9.5",
- "wasm_thread",
  "web-time",
 ]
 
@@ -5319,6 +5317,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -5755,6 +5754,7 @@ dependencies = [
  "env_logger",
  "fontdb 0.23.0",
  "futures",
+ "getrandom 0.4.4",
  "gpui",
  "gpui_platform",
  "image",
@@ -5766,6 +5766,9 @@ dependencies = [
  "ttf-parser",
  "unicode-segmentation",
  "ureq",
+ "uuid",
+ "wasm-bindgen",
+ "web-time",
  "zip",
 ]
 
@@ -6576,18 +6579,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "wasm_thread"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7516db7f32decdadb1c3b8deb1b7d78b9df7606c5cc2f6241737c2ab3a0258e"
-dependencies = [
- "futures",
- "js-sys",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

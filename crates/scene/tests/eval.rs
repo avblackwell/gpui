@@ -428,8 +428,16 @@ fn a_border_color_alone_draws_a_one_pixel_border_like_qt() {
 fn palette_roles_have_the_basic_colors() {
     let doc = load("import QtQuick\n\nRectangle {\n    id: root\n    color: palette.window\n    Text {\n        id: label\n        color: root.palette.highlight\n    }\n}\n");
     let eval = Evaluator::new(&doc, None);
-    assert_eq!(eval.color(id(&doc, "root"), "color"), Some(Rgba::rgb(0xffffff)));
-    assert_eq!(eval.value(id(&doc, "label"), "color").to_color(), Some(Rgba::rgb(0x0066ff)));
-    assert!(eval.unresolved_names(id(&doc, "root"), "palette.window").is_empty());
+    assert_eq!(
+        eval.color(id(&doc, "root"), "color"),
+        Some(Rgba::rgb(0xffffff))
+    );
+    assert_eq!(
+        eval.value(id(&doc, "label"), "color").to_color(),
+        Some(Rgba::rgb(0x0066ff))
+    );
+    assert!(eval
+        .unresolved_names(id(&doc, "root"), "palette.window")
+        .is_empty());
     assert!(scene::diagnostics::check(&doc).is_empty());
 }

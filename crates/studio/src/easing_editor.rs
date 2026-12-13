@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{
     div, point, prelude::*, px, AnyElement, Bounds, Context, CursorStyle, Entity, FontWeight,
@@ -73,10 +73,7 @@ pub struct EasingEditor {
 
 /// Where saved curves are kept: one `name<TAB>curve` per line.
 fn library_path() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-    Some(base.join("design-studio").join("easing-curves.txt"))
+    Some(crate::platform::config_dir()?.join("easing-curves.txt"))
 }
 
 pub fn load_library() -> Vec<(String, Easing)> {

@@ -1,7 +1,7 @@
 //! The Annotation Editor: a dialog for an item's annotation (its name and comments) or the
 //! file's annotation (comments and a review status). Applying it is one undo step.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, IntoElement, Render, Window,

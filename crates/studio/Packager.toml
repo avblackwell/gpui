@@ -1,0 +1,43 @@
+# Installers for the desktop app, built with cargo-packager:
+#   cargo build --profile dist -p studio
+#   cargo packager -c crates/studio/Packager.toml --formats <format>
+# See packaging/README.md.
+
+name = "design-studio"
+product-name = "Design Studio"
+identifier = "io.github.avblackwell.designstudio"
+version = "0.1.0"
+description = "A Qt Design Studio-style editor for 2D QML user interfaces, built on GPUI"
+long-description = "Design, lay out and animate Qt Quick user interfaces on a 2D canvas, edit their states, timelines and connections, and preview them in Qt's own QML runtime."
+homepage = "https://github.com/avblackwell/gpui"
+publisher = "avblackwell"
+authors = ["avblackwell"]
+category = "DeveloperTool"
+copyright = "MIT OR Apache-2.0"
+binaries-dir = "../../target/dist"
+out-dir = "../../target/packages"
+icons = [
+  "packaging/icons/32x32.png",
+  "packaging/icons/64x64.png",
+  "packaging/icons/128x128.png",
+  "packaging/icons/256x256.png",
+  "packaging/icons/512x512.png",
+]
+
+[[binaries]]
+path = "studio"
+main = true
+
+[macos]
+minimum-system-version = "11.0"
+
+[deb]
+section = "devel"
+# GPUI loads Wayland and Vulkan at run time, so they are not linked and dpkg cannot see them.
+depends = ["libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libvulkan1"]
+
+[nsis]
+installer-mode = "currentUser"
+
+[windows]
+allow-downgrades = true

@@ -228,10 +228,7 @@ impl Debugger {
         text: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let runtime = runtime.ok_or_else(|| {
-            "No QML runtime found. Install Qt 6 and put qml on the PATH, or set QML_RUNTIME."
-                .to_string()
-        })?;
+        let runtime = runtime.ok_or_else(crate::code::preview::no_runtime_message)?;
         self.stop(cx);
         let file = debug_file(document);
         std::fs::write(&file, text)

@@ -1,6 +1,6 @@
 //! Undo and redo, and gestures that span many input events.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::op::{Applied, Changes, Op, OpError};
 use crate::{ItemId, PropName, SceneDocument, StateId};

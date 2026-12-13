@@ -27,7 +27,10 @@ thread_local! {
 /// Runs `function` of the script at `path` with `args`. `None` if the script cannot be
 /// read or run, or has no such function.
 pub fn call(path: &Path, function: &str, args: &[Value]) -> Option<Value> {
-    if !function.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$') {
+    if !function
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    {
         return None;
     }
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -149,7 +152,10 @@ mod tests {
             ),
             Some(Value::Number(3.))
         );
-        assert_eq!(call(&path, "tint", &[]), Some(Value::String("#ff0000".into())));
+        assert_eq!(
+            call(&path, "tint", &[]),
+            Some(Value::String("#ff0000".into()))
+        );
         assert_eq!(call(&path, "missing", &[]), None);
         assert_eq!(call(&path, "spin", &[]), None);
         assert_eq!(call(&dir.join("none.js"), "label", &[]), None);

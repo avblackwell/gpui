@@ -280,10 +280,7 @@ impl Evaluator<'_> {
             // In a Flow, its delegates wrap at the Flow's width.
             Some(Arranger::Flow) => {
                 let parent = parent.expect("a Flow is the parent");
-                let horizontal = !self
-                    .raw(parent, "flow")
-                    .to_text()
-                    .ends_with("TopToBottom");
+                let horizontal = !self.raw(parent, "flow").to_text().ends_with("TopToBottom");
                 let sides = if horizontal {
                     ["left", "right"]
                 } else {
@@ -685,12 +682,7 @@ impl Evaluator<'_> {
         {
             top += GROUP_BOX_TITLE + crate::controls::SPACING;
         }
-        [
-            side("leftPadding"),
-            top,
-            side("rightPadding"),
-            bottom,
-        ]
+        [side("leftPadding"), top, side("rightPadding"), bottom]
     }
 
     /// A window's or page's `menuBar`, `header` or `footer` as a document of its own,
@@ -706,8 +698,7 @@ impl Evaluator<'_> {
                 if !self.is_declared(item.id, spec.name) {
                     continue;
                 }
-                if let Some(value) =
-                    super::to_prop_value(spec.kind, self.value(item.id, spec.name))
+                if let Some(value) = super::to_prop_value(spec.kind, self.value(item.id, spec.name))
                 {
                     globals.insert(format!("{}.{}", item.name, spec.name), value);
                 }

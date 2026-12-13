@@ -1,5 +1,10 @@
 //! Entry point: opens the editor window.
 
+#![cfg_attr(target_family = "wasm", no_main)]
+// The browser build leaves the desktop-only paths (HTTP, Qt processes) unused.
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod actions;
 mod annotation_editor;
 mod assets;
@@ -34,6 +39,7 @@ mod news;
 mod output;
 mod panels;
 mod placeholder;
+mod platform;
 mod preferences;
 mod profiler;
 mod recent;
@@ -63,11 +69,34 @@ use gpui::{
 
 use workspace::Workspace;
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     env_logger::init();
     // `studio path/to/file.qml` opens that file.
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    gpui_platform::application().run(|cx: &mut App| {
+    run(gpui_platform::application(), path);
+}
+
+/// The browser build's entry point: the page's script calls it once the module loads.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start() {
+    gpui_platform::web_init();
+    run(gpui_platform::single_threaded_web(), None);
+}
+
+fn run(app: gpui::Application, path: Option<std::path::PathBuf>) {
+    app.run(move |cx: &mut App| {
+        // The browser has no system fonts GPUI can read, so the UI fonts ship with the build.
+        #[cfg(target_family = "wasm")]
+        cx.text_system()
+            .add_fonts(vec![
+                std::borrow::Cow::Borrowed(include_bytes!("../web/fonts/IBMPlexSans-Regular.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../web/fonts/IBMPlexSans-SemiBold.ttf")),
+                // The arrows, shapes and check marks the UI draws, which Plex lacks.
+                std::borrow::Cow::Borrowed(include_bytes!("../web/fonts/DejaVuSans-Symbols.ttf")),
+            ])
+            .expect("load the bundled UI font");
         actions::bind_keys(cx);
         #[cfg(target_os = "macos")]
         cx.set_menus(menu_bar::system_menus());

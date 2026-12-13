@@ -6,6 +6,7 @@ license.workspace = true
 description = "The scene document model: items, typed properties, states, reversible ops and undo. No GPUI dependency."
 
 [dependencies]
+web-time = "1"
 uuid = { version = "1", features = ["v4", "v5"] }
 
 [dev-dependencies]

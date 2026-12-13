@@ -113,6 +113,15 @@ pub struct Http {
     pub api_key: String,
 }
 
+#[cfg(target_family = "wasm")]
+impl Transport for Http {
+    fn send(&self, _body: &Value) -> Result<Value, String> {
+        let _ = &self.api_key;
+        Err(crate::platform::WEB_UNAVAILABLE_AI.into())
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl Transport for Http {
     fn send(&self, body: &Value) -> Result<Value, String> {
         let agent = http_agent(Duration::from_secs(600));
@@ -144,6 +153,7 @@ impl Transport for Http {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 /// An HTTP agent that trusts the system's certificates, so it works behind company
 /// proxies too, and returns error statuses as responses.
 pub fn http_agent(timeout: Duration) -> ureq::Agent {

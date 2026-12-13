@@ -277,9 +277,9 @@ pub fn frame_at(delays: &[f64], t: f64) -> usize {
 
 /// When animations on the canvas started, so every animated image keeps time together.
 pub fn animation_clock_ms() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
     START
-        .get_or_init(std::time::Instant::now)
+        .get_or_init(web_time::Instant::now)
         .elapsed()
         .as_secs_f64()
         * 1000.
