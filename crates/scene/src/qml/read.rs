@@ -101,6 +101,65 @@ pub(crate) fn with_qualified_types(types: Arc<TypeRegistry>, header: &str) -> Ar
     Arc::new(out)
 }
 
+/// The file's inline components (`component Badge: Rectangle { ... }` in the root) as
+/// types of the file, with the text of each, by name. One that uses another reads once
+/// that one is known.
+fn member_name<'a>(member: &Member<'a>) -> &'a str {
+    match &member.kind {
+        MemberKind::Property { name, .. } | MemberKind::Group { name, .. } => name,
+        _ => "",
+    }
+}
+
+fn with_inline_components(
+    types: Arc<TypeRegistry>,
+    file: &syntax::File<'_>,
+) -> (Arc<TypeRegistry>, Vec<(String, String)>) {
+    let mut pending: Vec<(String, String)> = file
+        .root
+        .nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Member(Member {
+                kind: MemberKind::Other,
+                text,
+                column,
+                ..
+            }) => {
+                let rest = text.trim_start().strip_prefix("component")?;
+                let (name, body) = rest.split_once(':')?;
+                let name = name.trim();
+                crate::components::is_component_name(name)
+                    .then(|| (name.to_string(), dedent(body.trim(), *column)))
+            }
+            _ => None,
+        })
+        .collect();
+    if pending.is_empty() {
+        return (types, Vec::new());
+    }
+    let mut out = (*types).clone();
+    let mut read = Vec::new();
+    loop {
+        let before = pending.len();
+        let shared = Arc::new(out.clone());
+        pending.retain(|(name, body)| {
+            let text = format!("{}{body}\n", file.header);
+            match super::read::read(&text, shared.clone()) {
+                Ok(loaded) => {
+                    out.register(crate::components::component_type(name, &loaded.document));
+                    read.push((name.clone(), body.clone()));
+                    false
+                }
+                Err(_) => true,
+            }
+        });
+        if pending.is_empty() || pending.len() == before {
+            return (Arc::new(out), read);
+        }
+    }
+}
+
 /// Reads like [`read`], but generated names also avoid every name `reserved` accepts.
 pub(super) fn read_reserving(
     text: &str,
@@ -113,6 +172,7 @@ pub(super) fn read_reserving(
         message: err.message,
     })?;
     let types = with_qualified_types(types, file.header);
+    let (types, inline_components) = with_inline_components(types, &file);
     if types.get(file.root.type_name).is_none() {
         return Err(LoadError::UnsupportedRoot(file.root.type_name.to_string()));
     }
@@ -135,6 +195,7 @@ pub(super) fn read_reserving(
         header: Some(file.header.to_string()),
         footer: Some(file.footer.to_string()),
         items: HashMap::new(),
+        inline_components,
         ..Default::default()
     };
     let mut warnings = Vec::new();
@@ -861,10 +922,15 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                     column: member.column,
                 }));
             }
+            // A Loader's `sourceComponent: Type { ... }` is kept like a view's delegate: a
+            // document of its own that the canvas draws, written back as it was.
             MemberKind::Property {
-                name: "delegate",
+                name: "delegate" | "sourceComponent",
                 value: Value::Object(_),
-            } if draft.delegate.is_none() => {
+            } if draft.delegate.is_none()
+                && (member_name(member) == "delegate"
+                    || draft.type_name.rsplit('.').next() == Some("Loader")) =>
+            {
                 let source = member
                     .text
                     .split_once(':')

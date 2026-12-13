@@ -125,6 +125,8 @@ pub(crate) struct QmlSource {
     /// write for it. While the editor would still write the same, the state is written back
     /// as it was read, blank lines and order included.
     pub states: HashMap<crate::StateId, (String, usize, String)>,
+    /// The file's inline components, `component Name: Type { ... }`, as name and body.
+    pub inline_components: Vec<(String, String)>,
     /// Each connection as read with its source text and column, written back as that text
     /// while it is unchanged.
     pub connections: HashMap<ConnectionId, (Connection, String, usize)>,
@@ -333,6 +335,34 @@ impl SceneDocument {
         self.qml.items.get(&id)?.inline_model.as_deref()
     }
 
+    /// Inline component `name` (`component Badge: Rectangle { ... }`) as a document of its
+    /// own, with this file's imports, types and values from outside the file.
+    pub fn inline_component(&self, name: &str) -> Option<SceneDocument> {
+        let (_, body) = self.qml.inline_components.iter().find(|(n, _)| n == name)?;
+        let header = self.qml.header.as_deref().unwrap_or(write::DEFAULT_HEADER);
+        let text = format!("{header}{body}\n");
+        let mut doc = Self::from_qml_with_types(&text, self.types_arc())
+            .ok()?
+            .document;
+        doc.set_globals(self.globals().clone());
+        doc.share_inline_components(self);
+        Some(doc)
+    }
+
+    /// Lets a document made from part of `from` use `from`'s inline components.
+    fn share_inline_components(&mut self, from: &SceneDocument) {
+        if from.qml.inline_components.is_empty() {
+            return;
+        }
+        let mut qml = (*self.qml).clone();
+        for (name, body) in &from.qml.inline_components {
+            if !qml.inline_components.iter().any(|(n, _)| n == name) {
+                qml.inline_components.push((name.clone(), body.clone()));
+            }
+        }
+        self.qml = Arc::new(qml);
+    }
+
     /// A view's delegate as a document of its own, with this file's imports and types and
     /// its values from outside the file. `None` without a delegate or if it does not read.
     pub fn delegate_document(&self, id: ItemId) -> Option<SceneDocument> {
@@ -353,6 +383,7 @@ impl SceneDocument {
             .ok()?
             .document;
         doc.set_globals(self.globals().clone());
+        doc.share_inline_components(self);
         Some(doc)
     }
 
