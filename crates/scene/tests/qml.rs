@@ -556,14 +556,9 @@ fn one_line_objects_save_on_one_line() {
     })
     .unwrap();
     let saved = doc.to_qml();
+    assert!(saved.contains("    Rectangle { color: \"pink\" }\n"), "{saved}");
     assert!(
-        saved.contains("    Rectangle { color: \"pink\" }\n"),
-        "{saved}"
-    );
-    assert!(
-        saved.contains(
-            "    Page {\n        Label {\n            text: \"Changed\"\n        }\n    }\n"
-        ),
+        saved.contains("    Page {\n        Label {\n            text: \"Changed\"\n        }\n    }\n"),
         "{saved}"
     );
 }

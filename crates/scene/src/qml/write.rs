@@ -248,12 +248,7 @@ impl<'d> Writer<'d> {
     fn item(&mut self, id: ItemId, depth: usize) {
         let start = self.out.len();
         self.item_expanded(id, depth);
-        let compact = self
-            .doc
-            .qml
-            .compact
-            .get(&id)
-            .or_else(|| self.compact.get(&id));
+        let compact = self.doc.qml.compact.get(&id).or_else(|| self.compact.get(&id));
         if let Some((raw, canonical)) = compact {
             if self.out[start..] == *canonical {
                 let raw = raw.clone();
