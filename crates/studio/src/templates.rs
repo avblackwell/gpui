@@ -277,6 +277,11 @@ pub enum FileTemplate {
     QtQuickFile,
     UiForm,
     CustomButton,
+    CustomCheckBox,
+    CustomSwitch,
+    CustomSlider,
+    CustomSpinBox,
+    CustomDial,
     ListModel,
     JavaScript,
     PlaceholderData,
@@ -284,10 +289,15 @@ pub enum FileTemplate {
 }
 
 impl FileTemplate {
-    pub const ALL: [FileTemplate; 7] = [
+    pub const ALL: [FileTemplate; 12] = [
         FileTemplate::QtQuickFile,
         FileTemplate::UiForm,
         FileTemplate::CustomButton,
+        FileTemplate::CustomCheckBox,
+        FileTemplate::CustomSwitch,
+        FileTemplate::CustomSlider,
+        FileTemplate::CustomSpinBox,
+        FileTemplate::CustomDial,
         FileTemplate::ListModel,
         FileTemplate::JavaScript,
         FileTemplate::PlaceholderData,
@@ -299,6 +309,11 @@ impl FileTemplate {
             FileTemplate::QtQuickFile => "Qt Quick File",
             FileTemplate::UiForm => "Qt Quick UI Form",
             FileTemplate::CustomButton => "Custom Button",
+            FileTemplate::CustomCheckBox => "Custom Check Box",
+            FileTemplate::CustomSwitch => "Custom Switch",
+            FileTemplate::CustomSlider => "Custom Slider",
+            FileTemplate::CustomSpinBox => "Custom Spin Box",
+            FileTemplate::CustomDial => "Custom Dial",
             FileTemplate::ListModel => "List Model",
             FileTemplate::JavaScript => "JavaScript File",
             FileTemplate::PlaceholderData => "Placeholder Data",
@@ -313,6 +328,17 @@ impl FileTemplate {
             FileTemplate::CustomButton => {
                 "A button made of a rectangle, a label and a pressed state."
             }
+            FileTemplate::CustomCheckBox => {
+                "A check box with a checked property, a label and an unchecked state."
+            }
+            FileTemplate::CustomSwitch => "A switch with a checked property and an off state.",
+            FileTemplate::CustomSlider => {
+                "A slider with a value from 0 to 1, a draggable handle and a pressed state."
+            }
+            FileTemplate::CustomSpinBox => {
+                "A spin box with value, from and to, and − and + buttons."
+            }
+            FileTemplate::CustomDial => "A dial with a value from 0 to 1 that turns as you drag.",
             FileTemplate::ListModel => "A ListModel with a few elements.",
             FileTemplate::JavaScript => "A JavaScript library for logic and data.",
             FileTemplate::PlaceholderData => {
@@ -337,6 +363,11 @@ impl FileTemplate {
             FileTemplate::QtQuickFile => "MyComponent",
             FileTemplate::UiForm => "Screen02",
             FileTemplate::CustomButton => "CustomButton",
+            FileTemplate::CustomCheckBox => "CustomCheckBox",
+            FileTemplate::CustomSwitch => "CustomSwitch",
+            FileTemplate::CustomSlider => "CustomSlider",
+            FileTemplate::CustomSpinBox => "CustomSpinBox",
+            FileTemplate::CustomDial => "CustomDial",
             FileTemplate::ListModel => "MyListModel",
             FileTemplate::JavaScript => "logic",
             FileTemplate::PlaceholderData => "dataModel",
@@ -357,6 +388,11 @@ impl FileTemplate {
             }
             FileTemplate::UiForm => "import QtQuick\nimport QtQuick.Controls\n\nRectangle {\n    id: root\n    width: 1080\n    height: 1920\n    color: \"#eaeaea\"\n}\n".into(),
             FileTemplate::CustomButton => "import QtQuick\n\nRectangle {\n    id: control\n    width: 160\n    height: 48\n    color: \"#00000000\"\n    radius: 4\n    border.width: 1\n    border.color: \"#047eff\"\n\n    Text {\n        id: label\n        x: 0\n        y: 0\n        width: 160\n        height: 48\n        color: \"#047eff\"\n        text: qsTr(\"Button\")\n        font.pixelSize: 16\n        horizontalAlignment: Text.AlignHCenter\n        verticalAlignment: Text.AlignVCenter\n    }\n\n    MouseArea {\n        id: mouseArea\n        x: 0\n        y: 0\n        width: 160\n        height: 48\n    }\n\n    states: [\n        State {\n            name: \"pressed\"\n            when: mouseArea.pressed\n            PropertyChanges {\n                target: control\n                color: \"#047eff\"\n            }\n            PropertyChanges {\n                target: label\n                color: \"#ffffff\"\n            }\n        }\n    ]\n}\n".into(),
+            FileTemplate::CustomCheckBox => include_str!("control_templates/CustomCheckBox.qml").into(),
+            FileTemplate::CustomSwitch => include_str!("control_templates/CustomSwitch.qml").into(),
+            FileTemplate::CustomSlider => include_str!("control_templates/CustomSlider.qml").into(),
+            FileTemplate::CustomSpinBox => include_str!("control_templates/CustomSpinBox.qml").into(),
+            FileTemplate::CustomDial => include_str!("control_templates/CustomDial.qml").into(),
             FileTemplate::DataSingleton => "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property real value: 42\n    property string label: \"Sample\"\n    property bool active: true\n}\n".into(),
             FileTemplate::ListModel | FileTemplate::PlaceholderData => "import QtQuick\n\nListModel {\n    ListElement {\n        name: \"Red\"\n        colorCode: \"red\"\n    }\n    ListElement {\n        name: \"Green\"\n        colorCode: \"green\"\n    }\n    ListElement {\n        name: \"Blue\"\n        colorCode: \"blue\"\n    }\n}\n".into(),
             FileTemplate::JavaScript => format!(

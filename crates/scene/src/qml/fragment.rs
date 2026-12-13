@@ -21,6 +21,9 @@ pub struct Fragment {
     pub subtrees: Vec<Subtree>,
     /// Modules the text imports that the document does not.
     pub imports: Vec<String>,
+    /// Bindings the model keeps as text, such as anchors, by item: apply them with
+    /// [`crate::Op::SetFileBinding`] once the subtrees are in.
+    pub bindings: Vec<(ItemId, String, String)>,
 }
 
 impl SceneDocument {
@@ -70,7 +73,7 @@ impl SceneDocument {
         } else {
             vec![root]
         };
-        let subtrees = tops
+        let subtrees: Vec<Subtree> = tops
             .iter()
             .map(|top| {
                 let ids = parsed.subtree_ids(*top);
@@ -96,11 +99,25 @@ impl SceneDocument {
                 }
             })
             .collect();
+        let bindings = subtrees
+            .iter()
+            .flat_map(|subtree| subtree.items.iter().map(|item| item.id))
+            .flat_map(|id| {
+                parsed
+                    .file_bindings(id)
+                    .into_iter()
+                    .map(move |(name, value)| (id, name, value))
+            })
+            .collect();
         let imports = super::header_imports(parsed.qml.header.as_deref().unwrap_or(""))
             .filter(|module| !self.has_import(module))
             .map(str::to_string)
             .collect();
-        Ok(Fragment { subtrees, imports })
+        Ok(Fragment {
+            subtrees,
+            imports,
+            bindings,
+        })
     }
 }
 

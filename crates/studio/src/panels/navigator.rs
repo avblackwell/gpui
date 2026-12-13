@@ -686,6 +686,46 @@ impl Navigator {
                 )),
             )
             .child(
+                row(
+                    "nav-extract-component",
+                    "Extract Component".into(),
+                    is_instance,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    crate::component_commands::extract_component(&this.document, cx);
+                    close(this, cx);
+                })),
+            )
+            .child(
+                row(
+                    "nav-merge-template",
+                    "Merge File with Template…".into(),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    close(this, cx);
+                    let prompt = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Merge".into()),
+                    });
+                    let document = this.document.clone();
+                    cx.spawn(async move |_, cx| {
+                        if let Ok(Ok(Some(paths))) = prompt.await {
+                            if let Some(path) = paths.first() {
+                                cx.update(|cx| {
+                                    crate::component_commands::merge_with_template(
+                                        &document, path, cx,
+                                    )
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                })),
+            )
+            .child(
                 row("nav-go-into", "Go into Component  F2".into(), is_instance).on_click(
                     cx.listener(move |this, _, _, cx| {
                         crate::component_commands::go_into_component(&this.document, cx).detach();
