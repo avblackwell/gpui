@@ -36,7 +36,7 @@ certificates as repository secrets and wire them into the Package step.
 ```sh
 cargo install cargo-packager --version 0.11.8 --locked
 cargo build --profile dist -p studio
-cargo packager -c crates/studio/Packager.toml --binaries-dir target/dist --formats <formats>
+cargo packager -c crates/studio/Packager.toml --formats <formats>
 ```
 
 `<formats>` is `app,dmg` on macOS, `nsis,wix` on Windows, `deb,appimage` on Linux.

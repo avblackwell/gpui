@@ -86,10 +86,12 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          # cargo-packager reads the binary from binaries-dir; point it at this target's.
+          # With a config file cargo-packager reads the binary from its binaries-dir
+          # (target/dist) and ignores --binaries-dir, so put this target's build there.
+          mkdir -p target/dist
+          cp target/${{ matrix.target }}/dist/studio${{ runner.os == 'Windows' && '.exe' || '' }} target/dist/
           cargo packager -c crates/studio/Packager.toml \
-            --target ${{ matrix.target }} --formats ${{ matrix.formats }} \
-            --binaries-dir target/${{ matrix.target }}/dist
+            --target ${{ matrix.target }} --formats ${{ matrix.formats }}
           ls -la target/packages
 
       - uses: actions/upload-artifact@v4
