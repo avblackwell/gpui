@@ -19,6 +19,15 @@ The window shows a sample scene from the shared document model:
   Imagine style and saves the choice as `Style=` in the project's
   `qtquickcontrols2.conf`; Live Preview runs in the same style. Stack Layout and Swipe
   View show only their current page.
+- **Containers and layouts**: Frame, Pane, Group Box (title above its frame), Page,
+  Scroll View and Control keep their children inside their padding (12 by default, or
+  `padding` and the side paddings), so `anchors.fill: parent` fills the content area; with
+  no size they wrap their one child's implicit size, or what their children reach. A
+  Studio Components Group is as big as its children reach. Grid Layout places children by
+  `Layout.row` and `Layout.column`, spans `Layout.rowSpan` and `Layout.columnSpan` (a
+  spanning child that fills makes the rows or columns it spans grow), and flows
+  `GridLayout.TopToBottom`; layouts keep `Layout.margins` and the side margins around
+  each child.
 - **Studio Components shapes** (Components > Studio Components, from
   `QtQuick.Studio.Components`): Rectangle with per-corner radii and bevels, Border (each side
   can be left out), Ellipse, Triangle (with margins), Arc (a stroke, or an outlined band with

@@ -559,7 +559,7 @@ impl SceneRenderer<'_> {
                     None => base,
                 }
             }
-            "Text" => self.text(id, base),
+            "Text" | "Label" => self.text(id, base),
             "Image" => self.image(id, base, size),
             name if crate::controls_paint::is_control(name) => {
                 match crate::controls_paint::control(eval, id, size, self.scale) {

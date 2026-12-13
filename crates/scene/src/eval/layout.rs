@@ -1,6 +1,6 @@
 //! Geometry: implicit sizes, anchors, positioners and layouts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{AnchorLine, Evaluator, Value};
@@ -70,6 +70,9 @@ impl Arranger {
     }
 }
 
+/// The height a Group Box's title takes above its frame.
+pub const GROUP_BOX_TITLE: f64 = 18.;
+
 /// A layout child's size hints along one axis.
 #[derive(Clone, Copy, Debug)]
 struct Hint {
@@ -83,6 +86,91 @@ impl Hint {
     fn clamp(&self, len: f64) -> f64 {
         len.min(self.maximum).max(self.minimum)
     }
+}
+
+/// Where a grid child asks to go: an explicit `Layout.row` and `Layout.column`, if set,
+/// and how many rows and columns it spans.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct CellRequest {
+    pub row: Option<usize>,
+    pub column: Option<usize>,
+    pub row_span: usize,
+    pub column_span: usize,
+}
+
+/// Places grid children in cells, as GridLayout does: children with an explicit row and
+/// column go there; the rest flow into the next free cells, along rows of `columns`
+/// (or, flowing top to bottom, down columns of `rows`). Returns `(row, column, row span,
+/// column span)` for each child.
+pub(crate) fn grid_cells(
+    requests: &[CellRequest],
+    columns: usize,
+    rows: usize,
+    top_to_bottom: bool,
+) -> Vec<(usize, usize, usize, usize)> {
+    let mut taken: HashSet<(usize, usize)> = HashSet::new();
+    let (mut r, mut c) = (0usize, 0usize);
+    let limit = if top_to_bottom {
+        rows.max(1)
+    } else {
+        columns.max(1)
+    };
+    let mut out = Vec::with_capacity(requests.len());
+    for req in requests {
+        let (rs, cs) = (req.row_span.max(1), req.column_span.max(1));
+        let fits = |r: usize, c: usize, taken: &HashSet<(usize, usize)>| {
+            (0..rs).all(|i| (0..cs).all(|j| !taken.contains(&(r + i, c + j))))
+        };
+        let (row, column) = match (req.row, req.column) {
+            (Some(row), Some(column)) => (row, column),
+            (row, column) => {
+                if let Some(row) = row {
+                    r = row;
+                }
+                if let Some(column) = column {
+                    c = column;
+                }
+                // The next free cell along the flow.
+                loop {
+                    let along = if top_to_bottom { r } else { c };
+                    let span = if top_to_bottom { rs } else { cs };
+                    if along + span > limit && along > 0 {
+                        if top_to_bottom {
+                            r = 0;
+                            c += 1;
+                        } else {
+                            c = 0;
+                            r += 1;
+                        }
+                        continue;
+                    }
+                    if fits(r, c, &taken) {
+                        break;
+                    }
+                    if top_to_bottom {
+                        r += 1;
+                    } else {
+                        c += 1;
+                    }
+                }
+                (r, c)
+            }
+        };
+        for i in 0..rs {
+            for j in 0..cs {
+                taken.insert((row + i, column + j));
+            }
+        }
+        out.push((row, column, rs, cs));
+        if top_to_bottom {
+            r = row + rs;
+            c = column;
+        } else {
+            r = row;
+            c = column + cs;
+        }
+    }
+    out
 }
 
 /// Lays out `hints` along one axis in `available` space (or at their preferred sizes when
@@ -210,6 +298,36 @@ impl Evaluator<'_> {
                 crate::controls::implicit_size(name, text).unwrap_or_default()
             }
             _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
+            "Frame" | "Pane" | "GroupBox" | "Page" | "ScrollView" | "Control" | "GroupItem" => {
+                let [l, t, r, b] = self.content_inset(id);
+                // A container with one child fits that child's implicit size, as Qt's
+                // Pane does; otherwise it wraps what its children reach.
+                let visual: Vec<ItemId> = item
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|c| self.doc.type_info(*c).is_none_or(|info| info.visual))
+                    .collect();
+                let bounds = match visual.as_slice() {
+                    [only] if item.type_name != "GroupItem" => {
+                        let declared = |prop: &str| {
+                            self.is_declared(*only, prop)
+                                .then(|| self.num(*only, prop))
+                                .flatten()
+                        };
+                        let implicit = self.implicit_size(*only, None);
+                        Vec2 {
+                            x: declared("width").unwrap_or(implicit.x),
+                            y: declared("height").unwrap_or(implicit.y),
+                        }
+                    }
+                    _ => self.children_rect(id),
+                };
+                Vec2 {
+                    x: bounds.x + l + r,
+                    y: bounds.y + t + b,
+                }
+            }
             // A component instance is as big as its component's root.
             _ if self
                 .doc
@@ -321,15 +439,76 @@ impl Evaluator<'_> {
         rect
     }
 
+    /// How far the children placed by `x`, `y`, `width` and `height` reach, from the
+    /// item's content origin: QtQuick's `childrenRect` size. Anchored children follow
+    /// the item's size rather than set it, so they are left out.
+    fn children_rect(&self, id: ItemId) -> Vec2 {
+        let Some(item) = self.doc.item(id) else {
+            return Vec2::default();
+        };
+        let mut out = Vec2::default();
+        for child in &item.children {
+            if !self.doc.type_info(*child).is_none_or(|info| info.visual)
+                || self.doc.has_file_bindings(*child, "anchors.")
+                || !self.visible(*child)
+            {
+                continue;
+            }
+            let x = self.num(*child, "x").unwrap_or(0.);
+            let y = self.num(*child, "y").unwrap_or(0.);
+            let size = self.size(*child);
+            out.x = out.x.max(x + size.x);
+            out.y = out.y.max(y + size.y);
+        }
+        out
+    }
+
+    /// The padding a container control (Frame, Pane, Group Box, Page, Scroll View,
+    /// Control) keeps between its edges and its content, as `[left, top, right, bottom]`:
+    /// its `padding` and side paddings, else the Basic style's. A Group Box's title sits
+    /// in its top padding. Other items have none.
+    pub fn content_inset(&self, id: ItemId) -> [f64; 4] {
+        let Some(item) = self.doc.item(id) else {
+            return [0.; 4];
+        };
+        let default = match item.type_name.as_str() {
+            "Frame" | "Pane" | "GroupBox" => 12.,
+            "Page" | "ScrollView" | "Control" => 0.,
+            _ => return [0.; 4],
+        };
+        let padding = self.num(id, "padding").unwrap_or(default);
+        let side = |name: &str| {
+            self.is_declared(id, name)
+                .then(|| self.num(id, name))
+                .flatten()
+                .unwrap_or(padding)
+        };
+        let mut top = side("topPadding");
+        if item.type_name == "GroupBox"
+            && !self.is_declared(id, "topPadding")
+            && !self.raw(id, "title").to_text().is_empty()
+        {
+            top += GROUP_BOX_TITLE + crate::controls::SPACING;
+        }
+        [
+            side("leftPadding"),
+            top,
+            side("rightPadding"),
+            side("bottomPadding"),
+        ]
+    }
+
     /// How far an item's children are moved from where they are placed: a Flickable
-    /// scrolled to `contentX` and `contentY` shows its content moved up and left.
+    /// scrolled to `contentX` and `contentY` shows its content moved up and left, and a
+    /// container control's content sits inside its padding.
     pub fn content_offset(&self, id: ItemId) -> Vec2 {
         let flickable = self
             .doc
             .item(id)
             .is_some_and(|item| item.type_name == "Flickable");
         if !flickable {
-            return Vec2 { x: 0., y: 0. };
+            let [left, top, ..] = self.content_inset(id);
+            return Vec2 { x: left, y: top };
         }
         Vec2 {
             x: -self.num(id, "contentX").unwrap_or(0.),
@@ -375,7 +554,10 @@ impl Evaluator<'_> {
             AnchorLine::Left | AnchorLine::Right | AnchorLine::HorizontalCenter
         );
         let (start, len) = if target == parent {
-            (0., self.axis(parent, horizontal).1)
+            // Inside a container control, `parent` is its content area.
+            let [l, t, r, b] = self.content_inset(parent);
+            let inset = if horizontal { l + r } else { t + b };
+            (0., (self.axis(parent, horizontal).1 - inset).max(0.))
         } else if self.doc.item(target)?.parent == Some(parent) {
             self.axis(target, horizontal)
         } else {
@@ -513,11 +695,44 @@ impl Evaluator<'_> {
         let minimum = attached("minimum").unwrap_or(0.);
         let maximum = attached("maximum").unwrap_or(f64::INFINITY).max(minimum);
         let preferred = attached("preferred").filter(|p| *p >= 0.).unwrap_or(size);
+        // Margins add to what the child asks for; the child sits inside them.
+        let (lead, trail) = self.margins(child, horizontal);
+        let extra = lead + trail;
         Hint {
-            preferred: preferred.min(maximum).max(minimum),
-            minimum,
-            maximum,
+            preferred: preferred.min(maximum).max(minimum) + extra,
+            minimum: minimum + extra,
+            maximum: maximum + extra,
             fill: self.raw(child, &format!("Layout.fill{axis}")).truthy(),
+        }
+    }
+
+    /// A layout child's `Layout.margins` (or side margins) before and after it on one
+    /// axis.
+    fn margins(&self, child: ItemId, horizontal: bool) -> (f64, f64) {
+        let all = self.num(child, "Layout.margins").unwrap_or(0.);
+        let side = |name: &str| {
+            let prop = format!("Layout.{name}Margin");
+            self.is_declared(child, &prop)
+                .then(|| self.num(child, &prop))
+                .flatten()
+                .unwrap_or(all)
+        };
+        if horizontal {
+            (side("left"), side("right"))
+        } else {
+            (side("top"), side("bottom"))
+        }
+    }
+
+    /// A placement that includes the child's margins, moved and shrunk to the child.
+    fn inset_by_margins(&self, child: ItemId, p: Placement) -> Placement {
+        let (l, r) = self.margins(child, true);
+        let (t, b) = self.margins(child, false);
+        Placement {
+            x: p.x.map(|x| x + l),
+            y: p.y.map(|y| y + t),
+            width: p.width.map(|w| (w - l - r).max(0.)),
+            height: p.height.map(|h| (h - t - b).max(0.)),
         }
     }
 
@@ -710,7 +925,30 @@ impl Evaluator<'_> {
                 let default_gap = if layout { 5. } else { 0. };
                 let column_gap = spacing("columnSpacing", default_gap);
                 let row_gap = spacing("rowSpacing", default_gap);
-                let row_count = children.len().div_ceil(columns);
+                let top_to_bottom = self.raw(id, "flow").to_text().ends_with("TopToBottom");
+                let rows = declared("rows").unwrap_or(match declared("columns") {
+                    Some(columns) => count.div_ceil(columns),
+                    None => count,
+                });
+                let attached = |child: ItemId, name: &str| {
+                    (layout && self.is_declared(child, name))
+                        .then(|| self.num(child, name))
+                        .flatten()
+                };
+                let requests: Vec<CellRequest> = children
+                    .iter()
+                    .map(|child| CellRequest {
+                        row: attached(*child, "Layout.row").map(|n| n.max(0.) as usize),
+                        column: attached(*child, "Layout.column").map(|n| n.max(0.) as usize),
+                        row_span: attached(*child, "Layout.rowSpan")
+                            .map_or(1, |n| n.max(1.) as usize),
+                        column_span: attached(*child, "Layout.columnSpan")
+                            .map_or(1, |n| n.max(1.) as usize),
+                    })
+                    .collect();
+                let cells = grid_cells(&requests, columns, rows, top_to_bottom);
+                let column_count = cells.iter().map(|c| c.1 + c.3).max().unwrap_or(0);
+                let row_count = cells.iter().map(|c| c.0 + c.2).max().unwrap_or(0);
                 let merge = |hints: Vec<Hint>| {
                     hints
                         .into_iter()
@@ -746,47 +984,70 @@ impl Evaluator<'_> {
                         }
                     }
                 };
-                let column_hints: Vec<Hint> = (0..columns)
+                // Each column (row) takes the hints of the children in it alone.
+                // A child that spans and fills makes the columns (rows) it spans grow.
+                let spanned_fill = |horizontal: bool, index: usize| {
+                    children.iter().zip(&cells).any(|(child, &(r, c, rs, cs))| {
+                        let (start, n) = if horizontal { (c, cs) } else { (r, rs) };
+                        n > 1
+                            && (start..start + n).contains(&index)
+                            && hint(*child, horizontal).fill
+                    })
+                };
+                let column_hints: Vec<Hint> = (0..column_count)
                     .map(|c| {
-                        merge(
+                        let mut h = merge(
                             children
                                 .iter()
-                                .skip(c)
-                                .step_by(columns)
-                                .map(|child| hint(*child, true))
+                                .zip(&cells)
+                                .filter(|(_, cell)| cell.1 == c && cell.3 == 1)
+                                .map(|(child, _)| hint(*child, true))
                                 .collect(),
-                        )
+                        );
+                        h.fill |= spanned_fill(true, c);
+                        h
                     })
                     .collect();
                 let row_hints: Vec<Hint> = (0..row_count)
                     .map(|r| {
-                        merge(
+                        let mut h = merge(
                             children
                                 .iter()
-                                .skip(r * columns)
-                                .take(columns)
-                                .map(|child| hint(*child, false))
+                                .zip(&cells)
+                                .filter(|(_, cell)| cell.0 == r && cell.2 == 1)
+                                .map(|(child, _)| hint(*child, false))
                                 .collect(),
-                        )
+                        );
+                        h.fill |= spanned_fill(false, r);
+                        h
                     })
                     .collect();
                 let (column_cells, width) =
                     distribute(&column_hints, available.map(|a| a.x), column_gap);
                 let (row_cells, height) = distribute(&row_hints, available.map(|a| a.y), row_gap);
-                for (ix, child) in children.iter().enumerate() {
-                    let (cx, cw) = column_cells[ix % columns];
-                    let (cy, ch) = row_cells[ix / columns];
+                // The start and length of a run of cells.
+                let span = |cells: &[(f64, f64)], from: usize, n: usize| {
+                    let (start, _) = cells[from];
+                    let (last, len) = cells[from + n - 1];
+                    (start, last + len - start)
+                };
+                for (child, &(r, c, rs, cs)) in children.iter().zip(&cells) {
+                    let (cx, cw) = span(&column_cells, c, cs);
+                    let (cy, ch) = span(&row_cells, r, rs);
                     let placement = if layout {
                         let h = self.hint(*child, true);
                         let v = self.hint(*child, false);
                         let w = if h.fill { h.clamp(cw) } else { h.preferred };
                         let hgt = if v.fill { v.clamp(ch) } else { v.preferred };
-                        Placement {
-                            x: Some(cx + self.align(*child, true, cw, w)),
-                            y: Some(cy + self.align(*child, false, ch, hgt)),
-                            width: Some(w),
-                            height: Some(hgt),
-                        }
+                        self.inset_by_margins(
+                            *child,
+                            Placement {
+                                x: Some(cx + self.align(*child, true, cw, w)),
+                                y: Some(cy + self.align(*child, false, ch, hgt)),
+                                width: Some(w),
+                                height: Some(hgt),
+                            },
+                        )
                     } else {
                         Placement {
                             x: Some(cx + padding("left")),
@@ -834,21 +1095,24 @@ impl Evaluator<'_> {
                         hint.preferred
                     };
                     let cross_pos = self.align(*child, !horizontal, cell, cross_len);
-                    let placement = if horizontal {
-                        Placement {
-                            x: Some(pos),
-                            y: Some(cross_pos),
-                            width: Some(len),
-                            height: Some(cross_len),
-                        }
-                    } else {
-                        Placement {
-                            x: Some(cross_pos),
-                            y: Some(pos),
-                            width: Some(cross_len),
-                            height: Some(len),
-                        }
-                    };
+                    let placement = self.inset_by_margins(
+                        *child,
+                        if horizontal {
+                            Placement {
+                                x: Some(pos),
+                                y: Some(cross_pos),
+                                width: Some(len),
+                                height: Some(cross_len),
+                            }
+                        } else {
+                            Placement {
+                                x: Some(cross_pos),
+                                y: Some(pos),
+                                width: Some(cross_len),
+                                height: Some(len),
+                            }
+                        },
+                    );
                     placements.insert(*child, placement);
                 }
                 if horizontal {
