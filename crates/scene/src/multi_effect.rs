@@ -115,6 +115,31 @@ pub fn add_ops(
     target: ItemId,
     preset: &str,
 ) -> Result<(ItemId, Vec<Op>), String> {
+    let (_, values) = presets()
+        .into_iter()
+        .find(|(name, _)| *name == preset)
+        .ok_or_else(|| format!("No effect named {preset}."))?;
+    effect_ops(doc, target, MULTI_EFFECT, values)
+}
+
+/// Whether items of type `info` are 2D effects: MultiEffect itself, or a project
+/// component made from one, such as an effect saved by the Effect Composer.
+pub fn is_effect_type(info: &crate::TypeInfo) -> bool {
+    info.name == MULTI_EFFECT
+        || (crate::components::is_component(info)
+            && info.prop("blurEnabled").is_some()
+            && info.prop("maskSource").is_some()
+            && info.prop("source").is_some())
+}
+
+/// The edits that add an effect of type `type_name` over `target`, with `values` set on
+/// it, and hide `target` so only the effect shows.
+pub fn effect_ops(
+    doc: &SceneDocument,
+    target: ItemId,
+    type_name: &str,
+    values: Vec<(&str, PropValue)>,
+) -> Result<(ItemId, Vec<Op>), String> {
     let item = doc.item(target).ok_or("The item is gone.")?;
     let parent = item
         .parent
@@ -126,18 +151,14 @@ pub fn add_ops(
         ));
     }
     let index = doc.index_in_parent(target).ok_or("The item is gone.")? + 1;
-    let (_, values) = presets()
-        .into_iter()
-        .find(|(name, _)| *name == preset)
-        .ok_or_else(|| format!("No effect named {preset}."))?;
     let mut ops = Vec::new();
-    if !doc.has_import(EFFECTS_MODULE) {
+    if type_name == MULTI_EFFECT && !doc.has_import(EFFECTS_MODULE) {
         ops.push(Op::AddImport {
             module: EFFECTS_MODULE.to_string(),
         });
     }
     let base = format!("{}Effect", item.name);
-    let mut effect = Item::new(MULTI_EFFECT, doc.unique_name(&base))
+    let mut effect = Item::new(type_name, doc.unique_name(&base))
         .with_prop("source", PropValue::ItemRef(target));
     for (prop, value) in values {
         effect = effect.with_prop(prop, value);

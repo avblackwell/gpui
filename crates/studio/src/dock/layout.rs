@@ -30,10 +30,11 @@ pub enum ViewId {
     Performance,
     Debugger,
     Assistant,
+    EffectComposer,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 21] = [
+    pub const ALL: [ViewId; 22] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -55,6 +56,7 @@ impl ViewId {
         ViewId::Performance,
         ViewId::Debugger,
         ViewId::Assistant,
+        ViewId::EffectComposer,
     ];
 
     pub fn title(self) -> &'static str {
@@ -80,6 +82,7 @@ impl ViewId {
             ViewId::Performance => "Performance",
             ViewId::Debugger => "Debugger",
             ViewId::Assistant => "AI Assistant",
+            ViewId::EffectComposer => "Effect Composer",
         }
     }
 
@@ -460,6 +463,7 @@ pub fn preset(name: &str) -> Option<Layout> {
                 Timeline,
                 Curves,
                 Connections,
+                EffectComposer,
                 DesignTokens,
                 Translations,
                 Issues,
