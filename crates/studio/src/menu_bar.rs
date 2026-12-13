@@ -107,6 +107,20 @@ pub fn menus() -> Vec<MenuSpec> {
             ],
         },
         MenuSpec {
+            name: "Debug",
+            entries: vec![
+                cmd("Start Debugging / Continue", Some("f5"), StartDebugging),
+                cmd("Pause", None, PauseDebugging),
+                cmd("Stop Debugging", Some("shift-f5"), StopDebugging),
+                Separator,
+                cmd("Step Over", Some("f10"), StepOver),
+                cmd("Step Into", Some("f11"), StepInto),
+                cmd("Step Out", Some("shift-f11"), StepOut),
+                Separator,
+                cmd("Record Performance", None, ToggleRecording),
+            ],
+        },
+        MenuSpec {
             name: "Help",
             entries: vec![
                 cmd("Context Help", Some("f1"), ContextHelp),
@@ -307,7 +321,7 @@ mod tests {
     fn menus_list_commands_and_shortcuts() {
         let menus = menus();
         let names: Vec<_> = menus.iter().map(|m| m.name).collect();
-        assert_eq!(names, ["File", "Edit", "View", "Help"]);
+        assert_eq!(names, ["File", "Edit", "View", "Debug", "Help"]);
         let labels: Vec<&str> = menus
             .iter()
             .flat_map(|m| &m.entries)
@@ -325,6 +339,6 @@ mod tests {
             assert_eq!(shortcut_text("f4"), "F4");
             assert_eq!(shortcut_text("delete"), "Del");
         }
-        assert_eq!(system_menus().len(), 4);
+        assert_eq!(system_menus().len(), 5);
     }
 }

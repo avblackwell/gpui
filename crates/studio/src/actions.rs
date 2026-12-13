@@ -68,6 +68,20 @@ actions!(
         ImportDesign,
         /// Start or stop recording frame times from the live preview.
         ToggleRecording,
+        /// Run the open file with the QML debugger, or continue when paused.
+        StartDebugging,
+        /// Run on from a breakpoint.
+        ContinueDebugging,
+        /// Stop the program being debugged wherever it is.
+        PauseDebugging,
+        /// End the debugging run.
+        StopDebugging,
+        /// Run the current line, stepping over calls.
+        StepOver,
+        /// Step into the call on the current line.
+        StepInto,
+        /// Run to the end of the current function.
+        StepOut,
         /// Write CMake build files and C++ and Python entry points for the project.
         GenerateBuildFiles,
     ]
@@ -104,6 +118,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("alt-m"), ToggleMenuBar, None),
         KeyBinding::new(secondary!(","), OpenPreferences, None),
         KeyBinding::new("f1", ContextHelp, None),
+        KeyBinding::new("f5", StartDebugging, None),
+        KeyBinding::new("shift-f5", StopDebugging, None),
+        KeyBinding::new("f10", StepOver, None),
+        KeyBinding::new("f11", StepInto, None),
+        KeyBinding::new("shift-f11", StepOut, None),
         KeyBinding::new("f2", GoIntoComponent, Some("Navigator")),
         KeyBinding::new("f2", GoIntoComponent, Some("Canvas")),
         KeyBinding::new("alt-p", TogglePreview, None),

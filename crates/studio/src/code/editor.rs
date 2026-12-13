@@ -187,6 +187,8 @@ pub enum CodeEditorEvent {
     Edited,
     /// The user moved the cursor by clicking or with the keys.
     CursorMoved,
+    /// The user clicked the gutter beside `line` (from 0), to set or clear a breakpoint.
+    ToggleBreakpoint(usize),
 }
 
 impl EventEmitter<CodeEditorEvent> for CodeEditor {}
@@ -215,6 +217,10 @@ pub struct CodeEditor {
     /// Matches to mark, such as find results.
     pub highlights: Vec<Range<usize>>,
     pub diagnostic: Option<Diagnostic>,
+    /// Lines (from 0) with a breakpoint, marked in the gutter.
+    pub breakpoints: std::collections::BTreeSet<usize>,
+    /// The line the debugger is stopped at.
+    pub exec_line: Option<usize>,
     completer: Option<Completer>,
     menu: Option<CompletionMenu>,
 }
@@ -239,6 +245,8 @@ impl CodeEditor {
             cursor_point: None,
             highlights: Vec::new(),
             diagnostic: None,
+            breakpoints: Default::default(),
+            exec_line: None,
             completer: None,
             menu: None,
         }
@@ -597,6 +605,18 @@ impl CodeEditor {
     ) {
         window.focus(&self.focus_handle, cx);
         self.menu = None;
+        // A click in the gutter sets or clears a breakpoint.
+        if let Some(bounds) = self.bounds {
+            if event.position.x < bounds.left() + self.text_left - TEXT_PAD {
+                let line = ((event.position.y - bounds.top() + self.scroll.y) / LINE_HEIGHT)
+                    .floor()
+                    .max(0.) as usize;
+                if line < self.buffer.line_count() {
+                    cx.emit(CodeEditorEvent::ToggleBreakpoint(line));
+                }
+                return;
+            }
+        }
         let offset = self.offset_for_point(event.position);
         self.is_selecting = true;
         match event.click_count {
@@ -1180,6 +1200,21 @@ impl Element for CodeElement {
             if let Some(line) = prepaint.current_line {
                 window.paint_quad(fill(line, gpui::hsla(0., 0., 1., 0.04)));
             }
+            let (breakpoints, exec_line) = {
+                let editor = self.editor.read(cx);
+                (editor.breakpoints.clone(), editor.exec_line)
+            };
+            for line in &prepaint.lines {
+                if exec_line == Some(line.line) {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.left(), line.y),
+                            size(bounds.size.width, LINE_HEIGHT),
+                        ),
+                        gpui::hsla(0.14, 0.9, 0.5, 0.18),
+                    ));
+                }
+            }
             let text_mask = Bounds::from_corners(
                 point(prepaint.gutter.right(), bounds.top()),
                 bounds.bottom_right(),
@@ -1224,7 +1259,21 @@ impl Element for CodeElement {
                         cx,
                     )
                     .ok();
-                let _ = line.line;
+                let marker = |w: Pixels| {
+                    Bounds::new(
+                        point(
+                            prepaint.gutter.left() + (GUTTER_PAD - w) / 2.,
+                            line.y + (LINE_HEIGHT - w) / 2.,
+                        ),
+                        size(w, w),
+                    )
+                };
+                if breakpoints.contains(&line.line) {
+                    window.paint_quad(fill(marker(px(9.)), gpui::red()).corner_radii(px(4.5)));
+                }
+                if exec_line == Some(line.line) {
+                    window.paint_quad(fill(marker(px(5.)), gpui::yellow()));
+                }
             }
             if let Some(mark) = prepaint.error_line {
                 window.paint_quad(fill(mark, gpui::red()));

@@ -85,6 +85,7 @@ pub struct Workspace {
     canvas: Entity<Canvas>,
     issues: Entity<IssuesView>,
     output: Entity<crate::output::OutputLog>,
+    debugger: Entity<crate::debugger::Debugger>,
     /// An information dialog: About, or the keyboard shortcuts.
     info: Option<Info>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
@@ -118,6 +119,7 @@ const VIEW_SHORTCUTS: &[(&str, &str, &str)] = &[
     ("2D", "Go into component", "f2"),
     ("Navigator", "Go into component", "f2"),
     ("Code", "Rename", "f2"),
+    ("Code", "Toggle breakpoint", "f9"),
     ("Code", "Reformat", "ctrl-shift-i"),
     ("Code", "Toggle comment", "ctrl-/"),
     ("Code", "Show completions", "ctrl-space"),
@@ -260,6 +262,29 @@ impl Workspace {
         )
         .detach();
         let output_view = cx.new(|cx| OutputView::new(output.clone(), cx));
+        let debugger = cx.new(crate::debugger::Debugger::new);
+        debugger.update(cx, |d, cx| {
+            d.set_output(output.read(cx).sink());
+        });
+        code.update(cx, |code, cx| code.set_debugger(debugger.clone(), cx));
+        // Stopping at a breakpoint shows its line in Code.
+        cx.subscribe_in(
+            &debugger,
+            window,
+            |this, _, event: &crate::debugger::DebuggerEvent, window, cx| {
+                let crate::debugger::DebuggerEvent::Paused(line) = event;
+                this.reveal_issue(None, Some(*line), window, cx);
+            },
+        )
+        .detach();
+        let debugger_view = cx.new(|cx| {
+            crate::panels::debugger::DebuggerView::new(
+                debugger.clone(),
+                document.clone(),
+                window,
+                cx,
+            )
+        });
         let performance_view =
             cx.new(|cx| crate::panels::performance::PerformanceView::new(output.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
@@ -282,6 +307,7 @@ impl Workspace {
             (ViewId::Issues, issues.clone().into()),
             (ViewId::Output, output_view.into()),
             (ViewId::Performance, performance_view.into()),
+            (ViewId::Debugger, debugger_view.into()),
         ]
         .into_iter()
         .collect();
@@ -322,6 +348,7 @@ impl Workspace {
             canvas: canvas.clone(),
             issues,
             output,
+            debugger,
             info: None,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -363,6 +390,16 @@ impl Workspace {
             self.document
                 .update(cx, |doc, cx| doc.report_error(text, cx));
         }
+    }
+
+    #[cfg(test)]
+    pub fn code(&self) -> &Entity<CodeView> {
+        &self.code
+    }
+
+    #[cfg(test)]
+    pub fn debugger(&self) -> &Entity<crate::debugger::Debugger> {
+        &self.debugger
     }
 
     #[cfg(test)]
@@ -570,6 +607,48 @@ impl Workspace {
         // The Performance view shows whether it records.
         self.output.update(cx, |_, cx| cx.notify());
         cx.notify();
+    }
+
+    /// Runs the open file with the debugger, or continues when it is paused (F5).
+    fn start_debugging(
+        &mut self,
+        _: &crate::actions::StartDebugging,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.debugger.read(cx).state(),
+            crate::debugger::RunState::Paused { .. }
+        ) {
+            self.debugger.update(cx, |d, cx| d.resume(None, cx));
+            return;
+        }
+        if self.debugger.read(cx).is_active() {
+            return;
+        }
+        self.code.update(cx, |code, cx| code.commit_drafts(cx));
+        let (path, text) = {
+            let doc = self.document.read(cx);
+            (doc.path().map(|p| p.to_path_buf()), doc.scene().to_qml())
+        };
+        let result = self.debugger.update(cx, |d, cx| {
+            d.start(
+                crate::code::preview::system_runtime(),
+                path.as_deref(),
+                &text,
+                cx,
+            )
+        });
+        match result {
+            Ok(()) => {
+                self.dock
+                    .update(cx, |dock, cx| dock.activate(ViewId::Debugger, cx));
+                self.layout_changed(cx);
+            }
+            Err(err) => self
+                .document
+                .update(cx, |doc, cx| doc.report_error(err, cx)),
+        }
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
@@ -1046,6 +1125,31 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::toggle_preview))
             .on_action(cx.listener(Self::toggle_recording))
+            .on_action(cx.listener(Self::start_debugging))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ContinueDebugging, _, cx| {
+                    this.debugger.update(cx, |d, cx| d.resume(None, cx))
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::PauseDebugging, _, cx| {
+                    this.debugger.update(cx, |d, _| d.pause())
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::StopDebugging, _, cx| {
+                    this.debugger.update(cx, |d, cx| d.stop(cx))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::StepOver, _, cx| {
+                this.debugger.update(cx, |d, cx| d.resume(Some("next"), cx))
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::StepInto, _, cx| {
+                this.debugger.update(cx, |d, cx| d.resume(Some("in"), cx))
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::StepOut, _, cx| {
+                this.debugger.update(cx, |d, cx| d.resume(Some("out"), cx))
+            }))
             .relative()
             .flex()
             .flex_col()
