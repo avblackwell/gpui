@@ -17,6 +17,7 @@
 
 mod read;
 mod syntax;
+mod timeline;
 mod write;
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,8 +26,8 @@ use std::sync::Arc;
 
 use crate::eval::Gradient;
 use crate::{
-    Expr, ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Transition, TransitionId,
-    TypeRegistry,
+    Expr, ItemId, OpError, PropName, PropValue, SceneDocument, StateId, Timeline, TimelineId,
+    Transition, TransitionId, TypeRegistry,
 };
 
 /// The extension scene files are saved with, without the leading dot. Qt Design Studio's
@@ -103,6 +104,9 @@ pub(crate) struct QmlSource {
     pub transitions: HashMap<TransitionId, (Transition, String, usize)>,
     /// The file wrote `transitions: Transition { ... }` rather than a list.
     pub single_transition: bool,
+    /// Each timeline as read with its source text and column. A timeline still equal to
+    /// what was read is written back as that text.
+    pub timelines: HashMap<TimelineId, (Timeline, String, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -153,6 +157,8 @@ pub(crate) enum Entry {
     DefaultState,
     /// The place of the root's `transitions`.
     Transitions,
+    /// The place of one of the root's `Timeline` objects.
+    Timeline(TimelineId),
 }
 
 impl SceneDocument {

@@ -185,7 +185,9 @@ impl Render for Canvas {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
         };
-        let eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure);
+        // An enabled timeline's values at the playhead win, as in Document::resolve.
+        let eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure)
+            .with_timeline(document.timeline(), document.frame());
         let mut renderer = SceneRenderer {
             eval: &eval,
             base_dir: document

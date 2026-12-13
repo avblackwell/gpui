@@ -14,6 +14,10 @@ pub struct ItemId(Uuid);
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StateId(Uuid);
 
+/// Stable identity of a timeline.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimelineId(Uuid);
+
 /// Stable identity of a transition.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TransitionId(Uuid);
@@ -59,6 +63,7 @@ macro_rules! impl_id {
 impl_id!(ItemId, "Item");
 impl_id!(StateId, "State");
 impl_id!(TransitionId, "Transition");
+impl_id!(TimelineId, "Timeline");
 
 impl ItemId {
     /// The id of the item whose QML id is `name`: the same name always gives the same id.
@@ -87,6 +92,18 @@ impl TransitionId {
         let key = match name {
             Some(name) => format!("transition:{name}"),
             None => format!("transition#{index}"),
+        };
+        Self(Uuid::new_v5(&QML_NAMESPACE, key.as_bytes()))
+    }
+}
+
+impl TimelineId {
+    /// The id of a timeline read from a file: its QML id if it has one, else its place
+    /// among the root's timelines.
+    pub fn from_qml(name: Option<&str>, index: usize) -> Self {
+        let key = match name {
+            Some(name) => format!("timeline:{name}"),
+            None => format!("timeline#{index}"),
         };
         Self(Uuid::new_v5(&QML_NAMESPACE, key.as_bytes()))
     }

@@ -22,7 +22,7 @@ use std::rc::Rc;
 pub use colors::parse_color;
 pub use layout::Font;
 
-use crate::{Expr, ItemId, PropValue, Rgba, SceneDocument, StateId, Vec2};
+use crate::{Expr, ItemId, PropValue, Rgba, SceneDocument, StateId, TimelineId, Vec2};
 use expr::Ast;
 use layout::Placement;
 
@@ -244,6 +244,8 @@ pub struct Evaluator<'a> {
     state: Option<StateId>,
     measure: &'a dyn TextMeasure,
     names: HashMap<&'a str, ItemId>,
+    /// A timeline and frame whose animated values win over everything else.
+    timeline: Option<(TimelineId, f64)>,
     values: RefCell<HashMap<(ItemId, String), Value>>,
     /// Width (`true`) or height of each item before anchors and layouts.
     sizes: RefCell<HashMap<(ItemId, bool), f64>>,
@@ -272,12 +274,25 @@ impl<'a> Evaluator<'a> {
                 .items()
                 .map(|item| (item.name.as_str(), item.id))
                 .collect(),
+            timeline: None,
             values: RefCell::default(),
             sizes: RefCell::default(),
             geometry: RefCell::default(),
             arranged: RefCell::default(),
             busy: RefCell::default(),
         }
+    }
+
+    /// Shows `timeline`'s animated values at `frame`, as the canvas does while a timeline
+    /// is applied.
+    pub fn with_timeline(mut self, timeline: Option<TimelineId>, frame: f64) -> Self {
+        self.timeline = timeline.map(|t| (t, frame));
+        self
+    }
+
+    fn animated(&self, id: ItemId, prop: &str) -> Option<PropValue> {
+        let (timeline, frame) = self.timeline?;
+        self.doc.animated_value(timeline, frame, id, prop)
     }
 
     pub fn document(&self) -> &'a SceneDocument {
@@ -305,6 +320,12 @@ impl<'a> Evaluator<'a> {
     /// it is set in this context.
     fn declared(&self, id: ItemId, prop: &str) -> Option<Value> {
         let item = self.doc.item(id)?;
+        if let Some(value) = self.animated(id, prop) {
+            return Some(match value {
+                PropValue::Binding(expr) => self.eval(id, &expr.source),
+                value => Value::from_prop(&value),
+            });
+        }
         // The state's own change, then those of the states it extends, then base.
         let key = (id, prop.to_string());
         let model = self
@@ -325,7 +346,8 @@ impl<'a> Evaluator<'a> {
 
     /// Whether `prop` has a value in this context rather than its type default.
     pub fn is_declared(&self, id: ItemId, prop: &str) -> bool {
-        self.doc.is_set(id, prop, None)
+        self.animated(id, prop).is_some()
+            || self.doc.is_set(id, prop, None)
             || self.doc.is_set(id, prop, self.state)
             || self.doc.inherited_from(id, prop, self.state).is_some()
             || self.doc.file_binding(id, prop).is_some()

@@ -10,6 +10,7 @@ mod selection;
 mod state_commands;
 mod text_field;
 mod theme;
+mod timeline_commands;
 mod workspace;
 
 use gpui::{
