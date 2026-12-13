@@ -10,6 +10,15 @@ The window shows a sample scene from the shared document model:
   drop point; onto a navigator row to add it inside that item (or after it, if the item is not
   a container); or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
+- **Qt Quick Controls on the canvas**: buttons (Button, Delay, Round, Tool, Tab), Check Box,
+  Radio Button, Switch, the delegates, Label, Text Field and Area, Slider, Range Slider,
+  Dial, Progress Bar, Busy and Page Indicators, Spin Box, Combo Box (its `model`), Tumbler,
+  Tab Bar (its buttons share its width, the current one marked), Tool Bar, Tool Separator,
+  Frame, Group Box, Pane and Page draw as Qt shows them, at Qt's implicit sizes. The 2D
+  view's style menu (Basic ▾) draws them in the Basic, Fusion, Material, Universal or
+  Imagine style and saves the choice as `Style=` in the project's
+  `qtquickcontrols2.conf`; Live Preview runs in the same style. Stack Layout and Swipe
+  View show only their current page.
 - **Studio Components shapes** (Components > Studio Components, from
   `QtQuick.Studio.Components`): Rectangle with per-corner radii and bevels, Border (each side
   can be left out), Ellipse, Triangle (with margins), Arc (a stroke, or an outlined band with

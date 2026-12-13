@@ -61,6 +61,8 @@ pub struct LivePreview {
     output: Option<crate::output::Sink>,
     /// Whether the running preview reports frame timing, for the performance monitor.
     timed: bool,
+    /// The controls style the running preview was started with.
+    style: Option<crate::controls_paint::Style>,
 }
 
 impl LivePreview {
@@ -96,7 +98,12 @@ impl LivePreview {
                 .to_string()
         })?;
         let timed = crate::profiler::recording();
-        if self.is_running() && self.shown.as_deref() == Some(text) && self.timed == timed {
+        let style = crate::controls_paint::current();
+        if self.is_running()
+            && self.shown.as_deref() == Some(text)
+            && self.timed == timed
+            && self.style == Some(style)
+        {
             return Ok(());
         }
         self.stop();
@@ -111,6 +118,13 @@ impl LivePreview {
             }
         };
         let mut command = Command::new(&runtime);
+        // The style the canvas draws controls in, unless the environment sets one.
+        if std::env::var_os("QT_QUICK_CONTROLS_STYLE").is_none() {
+            command.env(
+                "QT_QUICK_CONTROLS_STYLE",
+                crate::controls_paint::current().name(),
+            );
+        }
         if timed {
             let (key, value) = crate::profiler::TIMING_ENV;
             command.env(key, value);
@@ -139,6 +153,7 @@ impl LivePreview {
         self.file = Some(file);
         self.shown = Some(text.to_string());
         self.timed = timed;
+        self.style = Some(style);
         Ok(())
     }
 

@@ -13,6 +13,7 @@ pub mod animation;
 mod annotation;
 pub mod catalog;
 pub mod components;
+pub mod controls;
 pub mod diagnostics;
 mod document;
 mod easing;

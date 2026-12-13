@@ -41,6 +41,10 @@ enum Arranger {
     RowLayout,
     ColumnLayout,
     GridLayout,
+    /// A TabBar: its buttons side by side, sharing its width equally.
+    TabBar,
+    /// A StackLayout or SwipeView: every child fills it, and only the current one shows.
+    Stack,
 }
 
 impl Arranger {
@@ -52,6 +56,8 @@ impl Arranger {
             "RowLayout" => Self::RowLayout,
             "ColumnLayout" => Self::ColumnLayout,
             "GridLayout" => Self::GridLayout,
+            "TabBar" => Self::TabBar,
+            "StackLayout" | "SwipeView" => Self::Stack,
             _ => return None,
         })
     }
@@ -59,7 +65,7 @@ impl Arranger {
     fn is_layout(self) -> bool {
         matches!(
             self,
-            Self::RowLayout | Self::ColumnLayout | Self::GridLayout
+            Self::RowLayout | Self::ColumnLayout | Self::GridLayout | Self::Stack | Self::TabBar
         )
     }
 }
@@ -159,7 +165,7 @@ impl Evaluator<'_> {
         };
         let declared_or_default = |prop: &str| self.num(id, prop).unwrap_or(0.);
         match item.type_name.as_str() {
-            "Text" => {
+            "Text" | "Label" => {
                 let font = self.font(id);
                 let text = self.raw(id, "text").as_text().unwrap_or_default();
                 let wrap = width.filter(|_| self.wraps(id));
@@ -184,6 +190,25 @@ impl Evaluator<'_> {
                 }
             }
             "TextField" => Vec2 { x: 200., y: 40. },
+            name if crate::controls::implicit_size(name, 0.).is_some() => {
+                let text = if crate::controls::has_text(name) {
+                    let text = self.raw(id, "text").as_text().unwrap_or_default();
+                    let font = Font {
+                        family: None,
+                        pixel_size: 14.,
+                        bold: false,
+                        italic: false,
+                    };
+                    if text.is_empty() {
+                        0.
+                    } else {
+                        self.measure.measure(&text, &font, None).x
+                    }
+                } else {
+                    0.
+                };
+                crate::controls::implicit_size(name, text).unwrap_or_default()
+            }
             _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
             // A component instance is as big as its component's root.
             _ if self
@@ -561,6 +586,60 @@ impl Evaluator<'_> {
         };
 
         let content = match arranger {
+            Arranger::TabBar => {
+                let gap = spacing("spacing", 1.);
+                let n = children.len();
+                let natural =
+                    children
+                        .iter()
+                        .map(|c| self.size(*c))
+                        .fold(Vec2::default(), |a, s| Vec2 {
+                            x: a.x.max(s.x),
+                            y: a.y.max(s.y),
+                        });
+                let gaps = gap * n.saturating_sub(1) as f64;
+                let each = match available {
+                    Some(a) if n > 0 => ((a.x - gaps) / n as f64).max(0.),
+                    _ => natural.x,
+                };
+                let height = available.map_or(natural.y, |a| a.y);
+                for (ix, child) in children.iter().enumerate() {
+                    placements.insert(
+                        *child,
+                        Placement {
+                            x: Some(ix as f64 * (each + gap)),
+                            y: Some(0.),
+                            width: Some(each),
+                            height: Some(height),
+                        },
+                    );
+                }
+                Vec2 {
+                    x: each * n as f64 + gaps,
+                    y: natural.y,
+                }
+            }
+            Arranger::Stack => {
+                let mut natural = Vec2::default();
+                for child in &children {
+                    let size = self.size(*child);
+                    natural.x = natural.x.max(size.x);
+                    natural.y = natural.y.max(size.y);
+                }
+                let fill = available.unwrap_or(natural);
+                for child in &children {
+                    placements.insert(
+                        *child,
+                        Placement {
+                            x: Some(0.),
+                            y: Some(0.),
+                            width: Some(fill.x),
+                            height: Some(fill.y),
+                        },
+                    );
+                }
+                natural
+            }
             Arranger::Row | Arranger::Column => {
                 let horizontal = arranger == Arranger::Row;
                 let gap = spacing("spacing", 0.);
