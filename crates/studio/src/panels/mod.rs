@@ -9,6 +9,7 @@ pub mod files;
 pub mod issues;
 pub mod navigator;
 pub mod output;
+pub mod performance;
 pub mod properties;
 pub mod states;
 pub mod timeline;

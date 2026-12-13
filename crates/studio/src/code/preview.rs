@@ -59,6 +59,8 @@ pub struct LivePreview {
     shown: Option<String>,
     /// Where the preview's output goes; discarded when unset.
     output: Option<crate::output::Sink>,
+    /// Whether the running preview reports frame timing, for the performance monitor.
+    timed: bool,
 }
 
 impl LivePreview {
@@ -93,7 +95,8 @@ impl LivePreview {
             "No QML runtime found. Install Qt 6 and put qml on the PATH, or set QML_RUNTIME."
                 .to_string()
         })?;
-        if self.is_running() && self.shown.as_deref() == Some(text) {
+        let timed = crate::profiler::recording();
+        if self.is_running() && self.shown.as_deref() == Some(text) && self.timed == timed {
             return Ok(());
         }
         self.stop();
@@ -107,7 +110,12 @@ impl LivePreview {
                 Stdio::null()
             }
         };
-        let mut child = Command::new(&runtime)
+        let mut command = Command::new(&runtime);
+        if timed {
+            let (key, value) = crate::profiler::TIMING_ENV;
+            command.env(key, value);
+        }
+        let mut child = command
             .arg(&file)
             .stdin(Stdio::null())
             .stdout(piped())
@@ -130,6 +138,7 @@ impl LivePreview {
         self.child = Some(child);
         self.file = Some(file);
         self.shown = Some(text.to_string());
+        self.timed = timed;
         Ok(())
     }
 

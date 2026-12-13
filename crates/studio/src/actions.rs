@@ -66,6 +66,8 @@ actions!(
         GoBackFromComponent,
         /// Import a Qt Bridge export from a design tool.
         ImportDesign,
+        /// Start or stop recording frame times from the live preview.
+        ToggleRecording,
         /// Write CMake build files and C++ and Python entry points for the project.
         GenerateBuildFiles,
     ]

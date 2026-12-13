@@ -260,6 +260,8 @@ impl Workspace {
         )
         .detach();
         let output_view = cx.new(|cx| OutputView::new(output.clone(), cx));
+        let performance_view =
+            cx.new(|cx| crate::panels::performance::PerformanceView::new(output.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -279,6 +281,7 @@ impl Workspace {
             (ViewId::Translations, translations_view.into()),
             (ViewId::Issues, issues.clone().into()),
             (ViewId::Output, output_view.into()),
+            (ViewId::Performance, performance_view.into()),
         ]
         .into_iter()
         .collect();
@@ -540,6 +543,33 @@ impl Workspace {
         self.dock
             .update(cx, |dock, cx| dock.activate(ViewId::Issues, cx));
         self.layout_changed(cx);
+    }
+
+    /// Starts or stops recording frame times: the preview restarts with timing on (or
+    /// off), starting if it was not running.
+    fn toggle_recording(
+        &mut self,
+        _: &crate::actions::ToggleRecording,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !crate::profiler::recording();
+        crate::profiler::set_recording(on);
+        if on {
+            self.output.update(cx, |log, cx| log.clear_frames(cx));
+            self.code.update(cx, |code, cx| code.commit_drafts(cx));
+            let result = self.code.update(cx, |code, cx| code.restart_preview(cx));
+            if let Err(err) = result {
+                crate::profiler::set_recording(false);
+                self.document
+                    .update(cx, |doc, cx| doc.report_error(err, cx));
+            }
+        } else if self.code.read(cx).preview_on() {
+            let _ = self.code.update(cx, |code, cx| code.restart_preview(cx));
+        }
+        // The Performance view shows whether it records.
+        self.output.update(cx, |_, cx| cx.notify());
+        cx.notify();
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
@@ -1015,6 +1045,7 @@ impl Render for Workspace {
                 crate::navigator_commands::show_all(&this.document, cx)
             }))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::toggle_recording))
             .relative()
             .flex()
             .flex_col()

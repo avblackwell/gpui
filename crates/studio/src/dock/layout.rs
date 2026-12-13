@@ -27,10 +27,11 @@ pub enum ViewId {
     Translations,
     Issues,
     Output,
+    Performance,
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 18] = [
+    pub const ALL: [ViewId; 19] = [
         ViewId::Navigator,
         ViewId::Components,
         ViewId::Assets,
@@ -49,6 +50,7 @@ impl ViewId {
         ViewId::Translations,
         ViewId::Issues,
         ViewId::Output,
+        ViewId::Performance,
     ];
 
     pub fn title(self) -> &'static str {
@@ -71,6 +73,7 @@ impl ViewId {
             ViewId::Translations => "Translations",
             ViewId::Issues => "Issues",
             ViewId::Output => "Output",
+            ViewId::Performance => "Performance",
         }
     }
 
@@ -455,6 +458,7 @@ pub fn preset(name: &str) -> Option<Layout> {
                 Translations,
                 Issues,
                 Output,
+                Performance,
             ])],
             240.,
         ),
@@ -475,6 +479,7 @@ pub fn preset(name: &str) -> Option<Layout> {
             vec![g(&[
                 Issues,
                 Output,
+                Performance,
                 Connections,
                 States,
                 Transitions,
