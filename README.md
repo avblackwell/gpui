@@ -15,7 +15,17 @@ The window shows a sample scene from the shared document model:
   the view. The list follows changes on disk. Project fonts are loaded so the canvas shows
   them; to use them when running the QML on its own, load them with a `FontLoader`.
 - **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
-  select, drag to move, Escape cancels a drag.
+  select, drag to move, Escape cancels a drag. The selected item shows markers: drag one to
+  resize (Alt resizes from the center, Shift keeps the aspect ratio), or drag just outside
+  a corner to rotate (Shift snaps to 5°, Alt to 45°; GPUI can't rotate the drawing, so a
+  rotated item shows its rotated frame). With **Snap** on, moves and resizes snap to the
+  parent's edges, center and 10 px padding and to the siblings' edges, centers and 10 px
+  spacing, and show the lines they snap to; hold Ctrl/Cmd to drag without snapping.
+  **Bounds** outlines every item. **Size** previews the root at another width and height
+  without changing the file. The swatches set the working area's color. Zoom with − and +,
+  the percentage list, **Fit** and **Fit selection**, Ctrl/Cmd with the wheel (at the
+  pointer) or Ctrl/Cmd = − 0 (fit) 1 (100%) 2 (fit selection); the wheel or the middle
+  button pans.
 - **States** (bottom of center): a card for the base state and each named state. Click a
   card to edit in that state; edits are stored as that state's changes. Each card renames
   the state, sets its `when` condition, picks the state it extends (it inherits that
@@ -155,6 +165,7 @@ crates/studio/src/
   selection.rs     the shared Selection entity
   commands.rs      add, delete and reorder items; add the item an asset makes
   assets.rs        scanning the project's assets, image sizes, font names, importing files
+  snap.rs          snapping lines, resizing from markers and rotation angles for the canvas
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, save and save as, and the "save changes?" prompt

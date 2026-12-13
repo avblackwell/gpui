@@ -20,8 +20,8 @@ pub fn capture_bounds(cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
         },
         |_, _, _, _| {},
     )
-        .absolute()
-        .size_full()
+    .absolute()
+    .size_full()
 }
 
 /// Lines through `points`, given relative to the parent's top-left corner, painted on an

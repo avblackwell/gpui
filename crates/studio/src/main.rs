@@ -10,6 +10,7 @@ mod graph;
 mod panels;
 mod render;
 mod selection;
+mod snap;
 mod state_commands;
 mod text_field;
 mod theme;

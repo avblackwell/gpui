@@ -122,13 +122,16 @@ pub struct SceneRenderer<'a> {
     /// The folder of the open file, for relative image sources.
     pub base_dir: Option<PathBuf>,
     pub boxes: Vec<ItemBox>,
-}
-
-fn f(n: f64) -> Pixels {
-    px(n as f32)
+    /// The canvas zoom: scene units are drawn this many pixels wide. Boxes stay in scene
+    /// units.
+    pub scale: f64,
 }
 
 impl SceneRenderer<'_> {
+    fn f(&self, n: f64) -> Pixels {
+        px((n * self.scale) as f32)
+    }
+
     /// The root item's element, or `None` if the root is hidden.
     pub fn render_root(&mut self) -> Option<AnyElement> {
         let root = self.eval.document().root();
@@ -173,10 +176,10 @@ impl SceneRenderer<'_> {
         let opacity = eval.number(id, "opacity").unwrap_or(1.).clamp(0., 1.) as f32;
         let base = div()
             .absolute()
-            .left(f(geometry.origin.x))
-            .top(f(geometry.origin.y))
-            .w(f(geometry.size.x))
-            .h(f(geometry.size.y))
+            .left(self.f(geometry.origin.x))
+            .top(self.f(geometry.origin.y))
+            .w(self.f(geometry.size.x))
+            .h(self.f(geometry.size.y))
             .when(opacity < 1., |el| el.opacity(opacity))
             .when(child_clip != clip, |el| el.overflow_hidden());
         let el = self.decorate(id, base, geometry.size);
@@ -213,8 +216,8 @@ impl SceneRenderer<'_> {
                     }
                     None => base.bg(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0xffffff)))),
                 };
-                base.rounded(f(radius)).when(border > 0., |el| {
-                    el.border(f(border)).border_color(hsla(
+                base.rounded(self.f(radius)).when(border > 0., |el| {
+                    el.border(self.f(border)).border_color(hsla(
                         eval.color(id, "border.color")
                             .unwrap_or(Rgba::rgb(0x000000)),
                     ))
@@ -227,7 +230,7 @@ impl SceneRenderer<'_> {
                 .items_center()
                 .justify_center()
                 .bg(rgb(0xe0e0e0))
-                .text_size(px(14.))
+                .text_size(self.f(14.))
                 .text_color(rgb(0x26282a))
                 .when(!eval.bool(id, "enabled").unwrap_or(true), |el| {
                     el.text_color(rgb(0xa0a0a0))
@@ -242,11 +245,11 @@ impl SceneRenderer<'_> {
                 };
                 base.flex()
                     .items_center()
-                    .px(px(10.))
+                    .px(self.f(10.))
                     .bg(gpui::white())
                     .border_1()
                     .border_color(rgb(0xbdbebf))
-                    .text_size(px(14.))
+                    .text_size(self.f(14.))
                     .text_color(color)
                     .whitespace_nowrap()
                     .child(label)
@@ -290,8 +293,8 @@ impl SceneRenderer<'_> {
                 "AlignBottom" => el.justify_end(),
                 _ => el.justify_start(),
             })
-            .text_size(f(font.pixel_size))
-            .line_height(f(font.line_height()))
+            .text_size(self.f(font.pixel_size))
+            .line_height(self.f(font.line_height()))
             .when_some(font.family.clone(), |el, family| el.font_family(family))
             .when(font.bold, |el| el.font_weight(FontWeight::BOLD))
             .when(font.italic, |el| el.italic())
@@ -332,6 +335,7 @@ impl SceneRenderer<'_> {
             .file_name()
             .map_or("Image".into(), |n| n.to_string_lossy().into_owned())
             .into();
+        let label_size = self.f(10.);
         let placeholder = move || {
             div()
                 .size_full()
@@ -342,7 +346,7 @@ impl SceneRenderer<'_> {
                 .bg(rgb(0xd8d8d8))
                 .border_1()
                 .border_color(rgb(0xb0b0b0))
-                .text_size(px(10.))
+                .text_size(label_size)
                 .text_color(rgb(0x606060))
                 .whitespace_nowrap()
                 // Too small to read the file name: just the grey box.
