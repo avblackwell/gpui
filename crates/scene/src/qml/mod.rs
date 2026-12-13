@@ -125,6 +125,11 @@ pub(crate) struct QmlSource {
     /// write for it. While the editor would still write the same, the state is written back
     /// as it was read, blank lines and order included.
     pub states: HashMap<crate::StateId, (String, usize, String)>,
+    /// Whether the root's one state was written `states: State { ... }`, without a list.
+    pub single_state: bool,
+    /// Objects written on one line (`Label { text: "Hi" }`): their text, and what the
+    /// editor would write for them. While it would still write the same, the line is kept.
+    pub compact: HashMap<ItemId, (String, String)>,
     /// The file's inline components, `component Name: Type { ... }`, as name and body.
     pub inline_components: Vec<(String, String)>,
     /// Each connection as read with its source text and column, written back as that text

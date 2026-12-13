@@ -339,6 +339,8 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
   their original text, so an edit changes only the lines it touches. Files are written with
   4-space indents and one member per line; a file already in that style saves unchanged.
+  An object written on one line (`TabButton { text: "One" }`) and a lone
+  `states: State { ... }` are written back as they were until you edit them.
 - The window title and status bar show the file name, with `*` / "(modified)" when there are
   unsaved changes. Undoing back to the saved content makes it clean again; selecting items or
   switching the edited state never does.
