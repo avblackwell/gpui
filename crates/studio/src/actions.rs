@@ -22,6 +22,10 @@ actions!(
         Save,
         /// Save the scene to a new file.
         SaveAs,
+        /// Show the selected item's code in the Code view.
+        JumpToCode,
+        /// Start or stop running the scene in Qt's QML runtime.
+        TogglePreview,
     ]
 );
 
@@ -47,11 +51,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("o"), OpenFile, None),
         KeyBinding::new(secondary!("s"), Save, None),
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
+        KeyBinding::new("f4", JumpToCode, None),
+        KeyBinding::new("alt-p", TogglePreview, None),
         KeyBinding::new("escape", Cancel, Some("Workspace")),
         KeyBinding::new("delete", DeleteSelection, Some("Workspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("Workspace")),
     ]);
     crate::text_field::bind_keys(cx);
+    crate::code::editor::bind_keys(cx);
+    crate::code::view::bind_keys(cx);
     crate::panels::timeline::bind_keys(cx);
     crate::panels::curves::bind_keys(cx);
     crate::panels::canvas::bind_keys(cx);

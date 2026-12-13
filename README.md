@@ -73,6 +73,24 @@ The window shows a sample scene from the shared document model:
   as anchors, are listed read-only. **Properties** adds, renames, retypes and sets the
   selected item's custom properties (`property real speed: 1.5`). Bound values update live
   on the canvas.
+- **Code** (the Design / Code / Split switch above the canvas): the scene as QML, kept in step
+  with the design both ways. Design edits rewrite the text; typing in the code applies to the
+  design once it parses, as one undoable "Edit code" step, and keeps your formatting and
+  comments. A syntax error is marked in the text (red bar, wavy underline) and named above
+  it, and the design stays as it was until the code is fixed; if the design changes in the
+  meantime, "Use design" drops the code edits. The editor has line numbers, QML
+  highlighting, auto-indent, Tab / Shift-Tab, ctrl/cmd-/ comments, ctrl-Space completion
+  (types, the properties and signal handlers of the object you are in, ids and their
+  properties after a dot, `Qt.` functions, snippets), Find (ctrl/cmd-F, F3), Replace
+  (ctrl/cmd-H), Rename (F2: renames a name everywhere outside strings and comments) and
+  Reformat (ctrl/cmd-shift-I). Moving the cursor into an object selects its item; **F4**
+  (Jump to Code) shows the selected item's code. For `.ui.qml` files, the UI file rules
+  are checked as you type (no functions, JavaScript blocks, signal handlers or `.js`
+  imports, and states only on the root) and listed below the code; click one to go there.
+- **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
+  restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
+  the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written
+  to a hidden `.<name>.preview.qml` beside the file so relative images and imports resolve.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -188,6 +206,8 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
+  code/            the Code view: text buffer, QML highlighting, the editor element, completion,
+                   UI file rules, live preview, and syncing with the design (view.rs)
   panels/          navigator, assets, canvas, properties, states, transitions, timeline, curves,
                    connections
 ```

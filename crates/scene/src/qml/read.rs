@@ -71,6 +71,8 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     assign_names(&mut root, &mut taken, &mut counters);
     let mut ids = HashMap::new();
     collect_ids(&root, &mut ids);
+    let mut offsets = HashMap::new();
+    collect_offsets(&root, text, &mut offsets);
     let id_of = |name: &str| ids.get(name).copied();
 
     // Build through ops, which validate names, types and value kinds. Parents come before
@@ -313,7 +315,19 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     Ok(Loaded {
         document: doc,
         warnings,
+        offsets,
     })
+}
+
+/// Where each item's type name starts in `text`.
+fn collect_offsets(draft: &Draft<'_>, text: &str, out: &mut HashMap<ItemId, usize>) {
+    out.insert(
+        draft.id,
+        draft.type_name.as_ptr() as usize - text.as_ptr() as usize,
+    );
+    for child in &draft.children {
+        collect_offsets(child, text, out);
+    }
 }
 
 /// `raw` with up to `column` characters of indentation taken off its continuation lines,
