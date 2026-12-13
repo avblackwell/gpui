@@ -11,6 +11,7 @@
 
 mod annotation;
 pub mod catalog;
+mod effect;
 mod document;
 mod easing;
 pub mod eval;
@@ -26,6 +27,7 @@ mod types;
 mod value;
 
 pub use annotation::{Annotation, Comment, FileAnnotation, ReviewStatus};
+pub use effect::{DesignEffect, Shadow, DESIGN_EFFECTS_MODULE};
 pub use document::{EditorFlags, Item, SceneDocument, State};
 pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,

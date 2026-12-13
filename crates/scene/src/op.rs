@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
 use crate::annotation::{Annotation, FileAnnotation};
+use crate::effect::DesignEffect;
 use crate::document::{is_valid_name, EditorFlags, Item, SceneDocument, State};
 use crate::value::Expr;
 use crate::{
@@ -138,6 +139,11 @@ pub enum Op {
     SetEditorFlags {
         id: ItemId,
         flags: EditorFlags,
+    },
+    /// Sets or removes an item's design effects.
+    SetDesignEffect {
+        id: ItemId,
+        effect: Option<DesignEffect>,
     },
     /// Sets or removes an item's annotation.
     SetAnnotation {
@@ -333,7 +339,8 @@ impl Changes {
             Op::SetFileAnnotation { .. } => self.annotations_changed = true,
             Op::SetEditorFlags { id, .. }
             | Op::SetFileBinding { id, .. }
-            | Op::SetAnnotation { id, .. } => {
+            | Op::SetAnnotation { id, .. }
+            | Op::SetDesignEffect { id, .. } => {
                 self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
@@ -805,6 +812,27 @@ impl SceneDocument {
             Op::SetEditorFlags { id, .. } | Op::SetAnnotation { id, .. } => {
                 self.check_item(*id).map(|_| ())
             }
+            Op::SetDesignEffect { id, effect } => {
+                self.check_item(*id)?;
+                let bad = effect.as_ref().is_some_and(|e| {
+                    let numbers = [e.layer_blur, e.background_blur]
+                        .into_iter()
+                        .chain(e.shadows.iter().flat_map(|s| {
+                            [s.blur, s.offset_x, s.offset_y, s.spread]
+                        }));
+                    numbers.into_iter().any(|n| !n.is_finite())
+                        || e.layer_blur < 0.
+                        || e.background_blur < 0.
+                        || e.shadows.iter().any(|s| s.blur < 0.)
+                        || e.background_layer
+                            .as_ref()
+                            .is_some_and(|l| !is_valid_name(l))
+                });
+                if bad {
+                    return Err(OpError::InvalidName("design effect".into()));
+                }
+                Ok(())
+            }
             Op::SetFileAnnotation { .. } => Ok(()),
             Op::SetFileBinding { id, name, value } => {
                 let item = self.check_item(*id)?;
@@ -1057,6 +1085,10 @@ impl SceneDocument {
             Op::SetEditorFlags { id, flags } => Op::SetEditorFlags {
                 id,
                 flags: std::mem::replace(&mut self.items.get_mut(&id).unwrap().editor, flags),
+            },
+            Op::SetDesignEffect { id, effect } => Op::SetDesignEffect {
+                id,
+                effect: std::mem::replace(&mut self.items.get_mut(&id).unwrap().effect, effect),
             },
             Op::SetAnnotation { id, annotation } => Op::SetAnnotation {
                 id,

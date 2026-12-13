@@ -9,7 +9,10 @@ use gpui::{
     anchored, deferred, div, prelude::*, px, Context, CursorStyle, Entity, FontWeight, IntoElement,
     MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString, Subscription, Window,
 };
-use scene::{ItemId, Op, PropKind, PropSpec, PropValue, SceneDocument};
+use scene::{
+    DesignEffect, ItemId, Op, PropKind, PropSpec, PropValue, Rgba, SceneDocument, Shadow,
+    DESIGN_EFFECTS_MODULE,
+};
 
 use super::{small_button, track_drag};
 use crate::document::{DocEvent, Document};
@@ -36,6 +39,11 @@ struct Fields {
     margins: HashMap<String, Entity<TextField>>,
     /// The gap for Distribute Spacing; empty spreads the items evenly.
     spacing: Entity<TextField>,
+    /// Design effect values by key (`layerBlur`, `s0.blur`, ...), rebuilt when the number
+    /// of shadows changes.
+    effect: HashMap<String, Entity<TextField>>,
+    effect_shape: Option<usize>,
+    _effect_subscriptions: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -56,6 +64,8 @@ enum Menu {
     SideTarget(Side),
     /// The target that Fill and Center use and new anchors start with.
     DefaultTarget,
+    /// The item behind a background blur.
+    BackgroundLayer,
 }
 
 pub struct Properties {
@@ -208,6 +218,20 @@ impl Properties {
                 .map(|(name, field)| (field.clone(), self.margin_text(ids[0], name, cx))),
         );
         values.push((fields.name.clone(), name));
+        if let Some(effect) = self
+            .document
+            .read(cx)
+            .scene()
+            .item(ids[0])
+            .and_then(|item| item.effect.clone())
+        {
+            values.extend(
+                fields
+                    .effect
+                    .iter()
+                    .filter_map(|(key, field)| Some((field.clone(), effect_value(&effect, key)?))),
+            );
+        }
         for (field, value) in values {
             field.update(cx, |field, cx| {
                 if !field.is_dirty() {
@@ -296,6 +320,9 @@ impl Properties {
             props,
             margins,
             spacing,
+            effect: HashMap::new(),
+            effect_shape: None,
+            _effect_subscriptions: Vec::new(),
             _subscriptions: subscriptions,
         });
     }
@@ -1050,6 +1077,360 @@ impl Properties {
         section("Align and distribute", rows).into_any_element()
     }
 
+    /// Applies a change to `id`'s design effects as one undo step.
+    fn edit_effect(
+        &mut self,
+        id: ItemId,
+        label: &str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut DesignEffect),
+    ) {
+        self.document.update(cx, |doc, cx| {
+            let Some(mut effect) = doc.scene().item(id).and_then(|i| i.effect.clone()) else {
+                return;
+            };
+            change(&mut effect);
+            let _ = doc.transact(label.to_string(), None, cx, |tx| {
+                tx.apply(Op::SetDesignEffect {
+                    id,
+                    effect: Some(effect),
+                })
+            });
+        });
+    }
+
+    /// Adds design effects (one drop shadow) to `id`, importing their module if needed.
+    fn add_effects(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.document.update(cx, |doc, cx| {
+            let import = !doc.scene().has_import(DESIGN_EFFECTS_MODULE);
+            let _ = doc.transact("Add design effects", None, cx, |tx| {
+                if import {
+                    tx.apply(Op::AddImport {
+                        module: DESIGN_EFFECTS_MODULE.into(),
+                    })?;
+                }
+                tx.apply(Op::SetDesignEffect {
+                    id,
+                    effect: Some(DesignEffect::with_drop_shadow()),
+                })
+            });
+        });
+    }
+
+    /// Rebuilds the effect fields when the shown item's shadows were added or removed.
+    fn ensure_effect_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fields) = &self.fields else { return };
+        let id = fields.id();
+        let effect = self
+            .document
+            .read(cx)
+            .scene()
+            .item(id)
+            .and_then(|item| item.effect.clone());
+        let shape = effect.as_ref().map(|e| e.shadows.len());
+        if fields.effect_shape == shape && (shape.is_none() || !fields.effect.is_empty()) {
+            return;
+        }
+        let mut map = HashMap::new();
+        let mut subscriptions = Vec::new();
+        if let Some(effect) = &effect {
+            for key in effect_keys(effect) {
+                let value = effect_value(effect, &key).unwrap_or_default();
+                let field = cx.new(|cx| TextField::new(value, window, cx));
+                let commit_key = key.clone();
+                subscriptions.push(cx.subscribe(
+                    &field,
+                    move |this, field, event: &TextFieldEvent, cx| {
+                        let TextFieldEvent::Commit(text) = event;
+                        this.commit_effect(id, &commit_key, &field, text, cx);
+                    },
+                ));
+                map.insert(key, field);
+            }
+        }
+        if let Some(fields) = &mut self.fields {
+            fields.effect = map;
+            fields.effect_shape = shape;
+            fields._effect_subscriptions = subscriptions;
+        }
+    }
+
+    fn commit_effect(
+        &mut self,
+        id: ItemId,
+        key: &str,
+        field: &Entity<TextField>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut effect) = self
+            .document
+            .read(cx)
+            .scene()
+            .item(id)
+            .and_then(|item| item.effect.clone())
+        else {
+            return;
+        };
+        if set_effect_value(&mut effect, key, text).is_some() {
+            if self
+                .document
+                .read(cx)
+                .scene()
+                .item(id)
+                .and_then(|i| i.effect.as_ref())
+                != Some(&effect)
+            {
+                self.document.update(cx, |doc, cx| {
+                    let _ = doc.transact("Change design effect", None, cx, |tx| {
+                        tx.apply(Op::SetDesignEffect {
+                            id,
+                            effect: Some(effect.clone()),
+                        })
+                    });
+                });
+            }
+        } else {
+            self.document.update(cx, |doc, cx| {
+                doc.report_error(format!("\"{}\" is not a valid value here", text.trim()), cx)
+            });
+        }
+        let shown = self
+            .document
+            .read(cx)
+            .scene()
+            .item(id)
+            .and_then(|item| item.effect.as_ref())
+            .and_then(|e| effect_value(e, key))
+            .unwrap_or_default();
+        field.update(cx, |field, cx| field.set_text(shown, cx));
+    }
+
+    /// The Effects section: Qt Design Studio's design effects on a single item.
+    fn effects_section(&self, id: ItemId, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let effect = self
+            .document
+            .read(cx)
+            .scene()
+            .item(id)
+            .and_then(|item| item.effect.clone());
+        let Some(effect) = effect else {
+            let add = small_button("effects-add", "Add Effects", true)
+                .on_click(cx.listener(move |this, _, _, cx| this.add_effects(id, cx)));
+            let row = div()
+                .flex()
+                .items_center()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+                .child(add);
+            return section("Effects", vec![row.into_any_element()]).into_any_element();
+        };
+        let field = |key: &str| {
+            self.fields
+                .as_ref()
+                .and_then(|f| f.effect.get(key).cloned())
+        };
+        let row = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(theme::ROW_HEIGHT)
+                .text_xs()
+        };
+        let caption = |text: String| {
+            div()
+                .w(px(90.))
+                .flex_none()
+                .text_color(theme::text_muted())
+                .child(text)
+        };
+        let input = |key: &str| div().w(px(60.)).h(px(18.)).children(field(key));
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+
+        rows.push(
+            row()
+                .child(caption("Layer blur".into()))
+                .child(input("layerBlur"))
+                .child(
+                    toggle(
+                        "effects-layer-visible",
+                        if effect.layer_blur_visible {
+                            "Shown"
+                        } else {
+                            "Hidden"
+                        },
+                        effect.layer_blur_visible,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_effect(id, "Toggle layer blur", cx, |e| {
+                            e.layer_blur_visible = !e.layer_blur_visible
+                        })
+                    })),
+                )
+                .into_any_element(),
+        );
+        rows.push(
+            row()
+                .child(caption("Bg blur".into()))
+                .child(input("backgroundBlur"))
+                .child(
+                    toggle(
+                        "effects-background-visible",
+                        if effect.background_blur_visible {
+                            "Shown"
+                        } else {
+                            "Hidden"
+                        },
+                        effect.background_blur_visible,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_effect(id, "Toggle background blur", cx, |e| {
+                            e.background_blur_visible = !e.background_blur_visible
+                        })
+                    })),
+                )
+                .child(
+                    picker(
+                        "effects-background-layer",
+                        effect
+                            .background_layer
+                            .clone()
+                            .unwrap_or_else(|| "no layer".into()),
+                    )
+                    .on_click(cx.listener(
+                        |this, event: &gpui::ClickEvent, _, cx| {
+                            this.menu = Some((event.position(), Menu::BackgroundLayer));
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+        for (i, shadow) in effect.shadows.iter().enumerate() {
+            let inner = shadow.inner;
+            let visible = shadow.visible;
+            let behind = shadow.show_behind;
+            rows.push(
+                row()
+                    .mt_1()
+                    .child(
+                        toggle(
+                            ("effects-kind", i),
+                            if inner { "Inner shadow" } else { "Drop shadow" },
+                            true,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_effect(id, "Change shadow type", cx, |e| {
+                                let s = &mut e.shadows[i];
+                                s.inner = !s.inner;
+                                s.show_behind = !s.inner;
+                            })
+                        })),
+                    )
+                    .child(
+                        toggle(
+                            ("effects-visible", i),
+                            if visible { "Shown" } else { "Hidden" },
+                            visible,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_effect(id, "Toggle shadow", cx, |e| {
+                                e.shadows[i].visible = !e.shadows[i].visible
+                            })
+                        })),
+                    )
+                    .when(!inner, |row| {
+                        row.child(
+                            toggle(("effects-behind", i), "Show behind", behind).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.edit_effect(id, "Toggle show behind", cx, |e| {
+                                        e.shadows[i].show_behind = !e.shadows[i].show_behind
+                                    })
+                                }),
+                            ),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        small_button(("effects-remove-shadow", i), "✕", true).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.edit_effect(id, "Remove shadow", cx, |e| {
+                                    e.shadows.remove(i);
+                                })
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                row()
+                    .child(caption("Blur, spread".into()))
+                    .child(input(&format!("s{i}.blur")))
+                    .child(input(&format!("s{i}.spread")))
+                    .into_any_element(),
+            );
+            rows.push(
+                row()
+                    .child(caption("Offset x, y".into()))
+                    .child(input(&format!("s{i}.offsetX")))
+                    .child(input(&format!("s{i}.offsetY")))
+                    .into_any_element(),
+            );
+            rows.push(
+                row()
+                    .child(caption("Color".into()))
+                    .child(swatch(shadow.color))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .h(px(18.))
+                            .children(field(&format!("s{i}.color"))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows.push(
+            row()
+                .mt_1()
+                .child(
+                    small_button("effects-add-drop", "+ Drop", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.edit_effect(id, "Add drop shadow", cx, |e| {
+                                e.shadows.push(Shadow::new(false))
+                            })
+                        },
+                    )),
+                )
+                .child(
+                    small_button("effects-add-inner", "+ Inner", true).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.edit_effect(id, "Add inner shadow", cx, |e| {
+                                e.shadows.push(Shadow::new(true))
+                            })
+                        }),
+                    ),
+                )
+                .child(div().flex_1())
+                .child(
+                    small_button("effects-remove", "Remove all", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.document.update(cx, |doc, cx| {
+                                let _ = doc.transact("Remove design effects", None, cx, |tx| {
+                                    tx.apply(Op::SetDesignEffect { id, effect: None })
+                                });
+                            });
+                        },
+                    )),
+                )
+                .into_any_element(),
+        );
+        rows.push(note("The canvas shows shadows; blurs show in Live Preview.").into_any_element());
+        section("Effects", rows).into_any_element()
+    }
+
     fn menu(&self, at: Menu, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(id) = self.fields.as_ref().map(Fields::id) else {
             return div().id("properties-menu");
@@ -1074,11 +1455,21 @@ impl Properties {
                 cx.notify();
             }));
         for (ix, target) in targets.into_iter().enumerate() {
+            let checked_none = at == Menu::BackgroundLayer
+                && target == "parent"
+                && scene
+                    .item(id)
+                    .and_then(|item| item.effect.as_ref())
+                    .is_some_and(|e| e.background_layer.is_none());
             let current = match at {
                 Menu::SideTarget(side) => anchors.side(side).map(|a| a.target.clone()),
                 Menu::DefaultTarget => Some(self.default_target.clone()),
+                Menu::BackgroundLayer => scene
+                    .item(id)
+                    .and_then(|item| item.effect.as_ref())
+                    .and_then(|e| e.background_layer.clone()),
             };
-            let checked = current.as_deref() == Some(target.as_str());
+            let checked = checked_none || current.as_deref() == Some(target.as_str());
             // A new target starts at its default line; the same kind of target keeps the
             // line chosen before.
             let anchor_line = match at {
@@ -1086,7 +1477,7 @@ impl Properties {
                     .side(side)
                     .filter(|a| (a.target == "parent") == (target == "parent"))
                     .map_or(side.default_line(&target), |a| a.line),
-                Menu::DefaultTarget => Side::Left,
+                Menu::DefaultTarget | Menu::BackgroundLayer => Side::Left,
             };
             menu = menu.child(
                 div()
@@ -1095,11 +1486,25 @@ impl Properties {
                     .py(px(3.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::selection()))
-                    .child(format!("{}{target}", if checked { "✓ " } else { "   " }))
+                    .child(format!(
+                        "{}{}",
+                        if checked { "✓ " } else { "   " },
+                        if at == Menu::BackgroundLayer && target == "parent" {
+                            "none"
+                        } else {
+                            target.as_str()
+                        }
+                    ))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         match at {
                             Menu::DefaultTarget => this.default_target = target.clone(),
+                            Menu::BackgroundLayer => {
+                                let layer = (target != "parent").then(|| target.clone());
+                                this.edit_effect(id, "Set background layer", cx, |e| {
+                                    e.background_layer = layer
+                                });
+                            }
                             Menu::SideTarget(side) => {
                                 let anchor = Anchor::new(target.clone(), anchor_line);
                                 layout::apply(
@@ -1116,6 +1521,78 @@ impl Properties {
         }
         menu
     }
+}
+
+/// The keys of the text fields an effect has.
+fn effect_keys(effect: &DesignEffect) -> Vec<String> {
+    let mut keys = vec!["layerBlur".to_string(), "backgroundBlur".to_string()];
+    for i in 0..effect.shadows.len() {
+        for name in ["blur", "spread", "offsetX", "offsetY", "color"] {
+            keys.push(format!("s{i}.{name}"));
+        }
+    }
+    keys
+}
+
+fn number_text(n: f64) -> String {
+    PropValue::Number(n).display()
+}
+
+/// The text shown for an effect value.
+fn effect_value(effect: &DesignEffect, key: &str) -> Option<String> {
+    match key {
+        "layerBlur" => return Some(number_text(effect.layer_blur)),
+        "backgroundBlur" => return Some(number_text(effect.background_blur)),
+        _ => {}
+    }
+    let (index, name) = key.strip_prefix('s')?.split_once('.')?;
+    let shadow = effect.shadows.get(index.parse::<usize>().ok()?)?;
+    Some(match name {
+        "blur" => number_text(shadow.blur),
+        "spread" => number_text(shadow.spread),
+        "offsetX" => number_text(shadow.offset_x),
+        "offsetY" => number_text(shadow.offset_y),
+        "color" => shadow.color.to_hex(),
+        _ => return None,
+    })
+}
+
+/// Sets an effect value from typed text. `None` if the text is not valid there.
+fn set_effect_value(effect: &mut DesignEffect, key: &str, text: &str) -> Option<()> {
+    let text = text.trim();
+    let number = || text.parse::<f64>().ok().filter(|n| n.is_finite());
+    match key {
+        "layerBlur" => effect.layer_blur = number().filter(|n| *n >= 0.)?,
+        "backgroundBlur" => effect.background_blur = number().filter(|n| *n >= 0.)?,
+        _ => {
+            let (index, name) = key.strip_prefix('s')?.split_once('.')?;
+            let shadow = effect.shadows.get_mut(index.parse::<usize>().ok()?)?;
+            match name {
+                "blur" => shadow.blur = number().filter(|n| *n >= 0.)?,
+                "spread" => shadow.spread = number()?,
+                "offsetX" => shadow.offset_x = number()?,
+                "offsetY" => shadow.offset_y = number()?,
+                "color" => shadow.color = PropKind::Color.parse(text)?.as_color()?,
+                _ => return None,
+            }
+        }
+    }
+    Some(())
+}
+
+fn swatch(color: Rgba) -> gpui::Div {
+    div()
+        .size(px(14.))
+        .flex_none()
+        .rounded_sm()
+        .border_1()
+        .border_color(theme::border())
+        .bg(gpui::Hsla::from(gpui::Rgba {
+            r: color.r,
+            g: color.g,
+            b: color.b,
+            a: color.a,
+        }))
 }
 
 /// The Fill or Center target when one is set, else the default target.
@@ -1349,6 +1826,8 @@ impl Render for Properties {
             sections.push(section(group, rows).into_any_element());
         }
         if single {
+            self.ensure_effect_fields(window, cx);
+            sections.push(self.effects_section(ids[0], cx));
             sections.push(self.anchors_section(ids[0], cx));
         }
         let menu = self.menu.map(|(at, kind)| {
@@ -1377,5 +1856,24 @@ impl Render for Properties {
                     Self::on_scrub_end,
                 ))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effect_values_parse_and_show() {
+        let mut effect = DesignEffect::with_drop_shadow();
+        assert_eq!(effect_keys(&effect).len(), 7);
+        assert_eq!(effect_value(&effect, "s0.offsetY").as_deref(), Some("4"));
+        assert!(set_effect_value(&mut effect, "s0.blur", "12.5").is_some());
+        assert!(set_effect_value(&mut effect, "s0.color", "#80ff0000").is_some());
+        assert!(set_effect_value(&mut effect, "layerBlur", "-1").is_none());
+        assert!(set_effect_value(&mut effect, "s1.blur", "3").is_none());
+        assert!(set_effect_value(&mut effect, "s0.spread", "wide").is_none());
+        assert_eq!(effect.shadows[0].blur, 12.5);
+        assert_eq!(effect_value(&effect, "s0.color").as_deref(), Some("#80ff0000"));
     }
 }

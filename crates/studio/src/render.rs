@@ -187,11 +187,32 @@ impl SceneRenderer<'_> {
             .h(self.f(geometry.size.y))
             .when(opacity < 1., |el| el.opacity(opacity))
             .when(child_clip != clip, |el| el.overflow_hidden());
-        let el = if self.bare.contains(&id) {
+        let mut el = if self.bare.contains(&id) {
             base
         } else {
             self.decorate(id, base, geometry.size)
         };
+        // Design effects: drop and inner shadows. Blurs show in Live Preview only.
+        if let Some(effect) = eval
+            .document()
+            .item(id)
+            .and_then(|item| item.effect.as_ref())
+        {
+            el.style().box_shadow = Some(
+                effect
+                    .shadows
+                    .iter()
+                    .filter(|shadow| shadow.visible)
+                    .map(|shadow| gpui::BoxShadow {
+                        color: hsla(shadow.color),
+                        offset: gpui::point(self.f(shadow.offset_x), self.f(shadow.offset_y)),
+                        blur_radius: self.f(shadow.blur),
+                        spread_radius: self.f(shadow.spread),
+                        inset: shadow.inner,
+                    })
+                    .collect(),
+            );
+        }
         let children: Vec<AnyElement> = eval
             .paint_order(id)
             .into_iter()
