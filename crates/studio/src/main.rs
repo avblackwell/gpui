@@ -47,6 +47,7 @@ mod templates;
 mod text_field;
 mod theme;
 mod timeline_commands;
+mod token_import;
 mod translations;
 mod welcome;
 mod workspace;
