@@ -242,6 +242,19 @@ pub fn open(document: Entity<Document>, window: &mut Window, cx: &mut App) -> Ta
 /// Reads and opens `path`, or edits it if it is already open. A file that cannot be read
 /// or is not a valid scene leaves the open files as they are and shows why.
 pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Task<()> {
+    // A project opens on its main screen.
+    let path = if path.extension().is_some_and(|e| e == "qmlproject") {
+        match crate::templates::project_main_file(&path) {
+            Some(main) => main,
+            None => {
+                let message = format!("{} names no main file", path.display());
+                document.update(cx, |doc, cx| doc.report_error(message, cx));
+                return Task::ready(());
+            }
+        }
+    } else {
+        path
+    };
     if let Some(index) = document.read(cx).find_open(&path) {
         document.update(cx, |doc, cx| doc.switch_to(index, cx));
         return Task::ready(());

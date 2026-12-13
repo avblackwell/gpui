@@ -119,6 +119,15 @@ The window shows a sample scene from the shared document model:
   selection, the root or the first selected item) and spreads them evenly by edges, centers
   or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
   stay where they are, with a note in the status bar.
+- **Welcome and projects**: started without a file, the editor shows the **Welcome** page
+  (Ctrl+1; Ctrl+2 or the Welcome button goes back) with recent projects and examples.
+  **New Project** (Ctrl+Shift+N) creates a project from a preset (Empty, Scroll, Stack, Swipe
+  or Launcher) in Qt Design Studio's layout: `Name.qmlproject`, `content/App.qml`,
+  `content/Screen01.ui.qml`, `imports/Name/Constants.qml` with `qmldir`, and folders for
+  images and fonts. It opens on Screen01. **New File** (Ctrl+Alt+N) adds a Qt Quick file, UI
+  form, custom button, list model or JavaScript file to the project's `content` folder.
+  Opening a `.qmlproject` opens its main screen. A file that is larger than the view opens
+  zoomed to fit.
 - **Several open files**: New and Open add a file next to the ones already open, and
   Ctrl+W closes the current one (asking to save it first). Each file keeps its own undo
   history, editing state and selection while you work on another. **Open Documents** lists
@@ -279,6 +288,9 @@ crates/studio/src/
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, close, save and save as, and the "save changes?" prompts
+  templates.rs     project presets and file templates, and writing them to disk
+  new_dialog.rs    the New Project and New File dialogs
+  welcome.rs       the Welcome page; recent.rs keeps its recent projects
   actions.rs       editor actions and key bindings
   text_field.rs    single-line text field with its own typing undo
   render.rs        draws the evaluated scene as GPUI elements; text measuring

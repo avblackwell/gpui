@@ -78,6 +78,8 @@ pub struct Document {
     /// the fields above.
     open: Vec<Option<Parked>>,
     current: usize,
+    /// Counts the times another file was put in place, for views that reset per file.
+    file_serial: u64,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -121,6 +123,7 @@ impl Document {
             isolated: None,
             open: vec![None],
             current: 0,
+            file_serial: 0,
         }
         .with_first_timeline()
     }
@@ -171,6 +174,11 @@ impl Document {
                 },
             })
             .collect()
+    }
+
+    /// Changes whenever another file is put in place: opened, switched to or closed.
+    pub fn file_serial(&self) -> u64 {
+        self.file_serial
     }
 
     /// The index of the open file being edited.
@@ -296,6 +304,7 @@ impl Document {
         };
         self.recording = false;
         self.last_error = None;
+        self.file_serial += 1;
         self.selection.update(cx, |s, cx| s.set(selection, cx));
         self.emit_changed(
             Changes {

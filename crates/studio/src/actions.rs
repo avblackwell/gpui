@@ -18,6 +18,14 @@ actions!(
         NewFile,
         /// Open a scene file.
         OpenFile,
+        /// Create a project from a preset.
+        NewProject,
+        /// Create a file from a template in the project.
+        NewFileFromTemplate,
+        /// Show the Welcome page.
+        ShowWelcome,
+        /// Leave the Welcome page for the editor.
+        ShowDesign,
         /// Close the file being edited, offering to save it first.
         CloseFile,
         /// Save the scene, asking for a file name the first time.
@@ -61,6 +69,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("o"), OpenFile, None),
         KeyBinding::new(secondary!("s"), Save, None),
         KeyBinding::new(secondary!("w"), CloseFile, None),
+        KeyBinding::new(secondary!("shift-n"), NewProject, None),
+        KeyBinding::new(secondary!("alt-n"), NewFileFromTemplate, None),
+        KeyBinding::new(secondary!("1"), ShowWelcome, None),
+        KeyBinding::new(secondary!("2"), ShowDesign, None),
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("f4", JumpToCode, None),
         KeyBinding::new("alt-p", TogglePreview, None),
