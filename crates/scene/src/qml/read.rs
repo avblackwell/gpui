@@ -1052,9 +1052,13 @@ fn draft<'a>(
             // `background: Rectangle { ... }` and `contentItem: ...`, are kept as text and
             // drawn on the canvas where they go.
             MemberKind::Property {
-                name: name @ ("header" | "footer" | "menuBar" | "background" | "contentItem"),
+                name:
+                    name @ ("header" | "footer" | "menuBar" | "background" | "contentItem"
+                    | "initialItem"),
                 value: Value::Object(_),
             } if matches!(*name, "background" | "contentItem")
+                || (*name == "initialItem"
+                    && draft.type_name.rsplit('.').next() == Some("StackView"))
                 || matches!(
                     draft.type_name.rsplit('.').next(),
                     Some("ApplicationWindow" | "Page")

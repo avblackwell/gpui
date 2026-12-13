@@ -362,6 +362,7 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   control's own `background: Rectangle { ... }` and `contentItem: Text { ... }`, which are
   drawn in place of the style's look (the background across the control, the content item
   inside its paddings) and size templates that read `implicitBackgroundWidth` and the like.
+  A StackView's `initialItem: Page { ... }` is drawn across the StackView.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.
@@ -376,7 +377,7 @@ runs:
 
 - **Items**: Rectangle (color, gradient, border, radius), Text (font family, size, bold, italic,
   color, horizontal and vertical alignment, wrapping, eliding), Image (`source` relative to the
-  file, fill modes), Item, and simple stand-ins for Button and TextField.
+  file, found with an image suffix when it has none, as Qt does; fill modes), Item, and simple stand-ins for Button and TextField.
 - **Opacity, visibility and clipping** apply to whole subtrees, and children paint in `z` order.
 - **Bindings** are evaluated for a small JavaScript subset: literals, `qsTr()` and friends,
   `"%1".arg()`, ids and property references (`parent.width`, `root.busy`, custom `property`
