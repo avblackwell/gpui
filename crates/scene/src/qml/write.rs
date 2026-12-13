@@ -1010,75 +1010,24 @@ impl<'d> Writer<'d> {
 
     fn states(&mut self, depth: usize, group: Option<ItemId>) {
         let doc = self.doc;
-        let order: HashMap<ItemId, usize> = doc
-            .flatten()
-            .into_iter()
-            .enumerate()
-            .map(|(index, (id, _))| (id, index))
-            .collect();
+        let order = Self::tree_order(doc);
         self.indent(depth);
         self.out.push_str("states: [\n");
         let states: Vec<&crate::State> = doc.states_in(group).collect();
         for (index, state) in states.iter().enumerate() {
             let d = depth + 1;
-            self.indent(d);
-            self.out.push_str("State {\n");
-            self.indent(d + 1);
-            self.out.push_str("name: ");
-            self.out.push_str(&super::quote(&state.name));
-            self.out.push('\n');
-            if let Some(extend) = state.extend.and_then(|id| doc.state(id)) {
-                self.indent(d + 1);
-                self.out.push_str("extend: ");
-                self.out.push_str(&quote(&extend.name));
-                self.out.push('\n');
-            }
-            if let Some(when) = &state.when {
-                self.text_block(d + 1, &format!("when: {}", when.source), 0);
-            }
-
-            // One PropertyChanges per item, in tree order, properties in the type's order.
-            let mut targets: Vec<ItemId> = Vec::new();
-            for (id, _) in state.overrides.keys() {
-                if targets.last() != Some(id) && doc.contains(*id) {
-                    targets.push(*id);
+            let start = self.out.len();
+            self.state(state, d, &order);
+            if group.is_none() {
+                if let Some((raw, column, canonical)) = doc.qml.states.get(&state.id) {
+                    if self.out[start..] == *canonical {
+                        self.out.truncate(start);
+                        self.text_block(d, raw, *column);
+                        // text_block ends with a newline; the separator goes before it.
+                        self.out.pop();
+                    }
                 }
             }
-            targets.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
-            targets.dedup();
-            for id in targets {
-                let item = doc.item(id).expect("checked above");
-                let info = doc.types().get(&item.type_name);
-                let mut props: Vec<(&str, &PropValue)> = state
-                    .overrides
-                    .range((id, String::new())..)
-                    .take_while(|((item_id, _), _)| *item_id == id)
-                    .map(|((_, prop), value)| (prop.as_str(), value))
-                    .collect();
-                props.sort_by_key(|(name, _)| {
-                    info.and_then(|info| info.props.iter().position(|spec| spec.name == *name))
-                        .unwrap_or(usize::MAX)
-                });
-                self.indent(d + 1);
-                self.out.push_str("PropertyChanges {\n");
-                self.indent(d + 2);
-                self.out.push_str("target: ");
-                self.out.push_str(&item.name);
-                self.out.push('\n');
-                for (prop, value) in props {
-                    let text = format!("{prop}: {}", self.value_text(item, value));
-                    self.text_block(d + 2, &text, 0);
-                }
-                self.indent(d + 1);
-                self.out.push_str("}\n");
-            }
-            let writer = TimelineWriter {
-                doc,
-                names: &self.names,
-            };
-            writer.state_changes(state.id, d + 1, &mut self.out);
-            self.indent(d);
-            self.out.push('}');
             if index + 1 < states.len() {
                 self.out.push(',');
             }
@@ -1087,6 +1036,95 @@ impl<'d> Writer<'d> {
         self.indent(depth);
         self.out.push_str("]\n");
     }
+
+    fn tree_order(doc: &SceneDocument) -> HashMap<ItemId, usize> {
+        doc.flatten()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, _))| (id, index))
+            .collect()
+    }
+
+    /// One `State { ... }` at `d`, from its indentation to its closing brace.
+    fn state(&mut self, state: &crate::State, d: usize, order: &HashMap<ItemId, usize>) {
+        let doc = self.doc;
+        self.indent(d);
+        self.out.push_str("State {\n");
+        self.indent(d + 1);
+        self.out.push_str("name: ");
+        self.out.push_str(&super::quote(&state.name));
+        self.out.push('\n');
+        if let Some(extend) = state.extend.and_then(|id| doc.state(id)) {
+            self.indent(d + 1);
+            self.out.push_str("extend: ");
+            self.out.push_str(&quote(&extend.name));
+            self.out.push('\n');
+        }
+        if let Some(when) = &state.when {
+            self.text_block(d + 1, &format!("when: {}", when.source), 0);
+        }
+
+        // One PropertyChanges per item, in tree order, properties in the type's order.
+        let mut targets: Vec<ItemId> = Vec::new();
+        for (id, _) in state.overrides.keys() {
+            if targets.last() != Some(id) && doc.contains(*id) {
+                targets.push(*id);
+            }
+        }
+        targets.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+        targets.dedup();
+        for id in targets {
+            let item = doc.item(id).expect("checked above");
+            let info = doc.types().get(&item.type_name);
+            let mut props: Vec<(&str, &PropValue)> = state
+                .overrides
+                .range((id, String::new())..)
+                .take_while(|((item_id, _), _)| *item_id == id)
+                .map(|((_, prop), value)| (prop.as_str(), value))
+                .collect();
+            props.sort_by_key(|(name, _)| {
+                info.and_then(|info| info.props.iter().position(|spec| spec.name == *name))
+                    .unwrap_or(usize::MAX)
+            });
+            self.indent(d + 1);
+            self.out.push_str("PropertyChanges {\n");
+            self.indent(d + 2);
+            self.out.push_str("target: ");
+            self.out.push_str(&item.name);
+            self.out.push('\n');
+            for (prop, value) in props {
+                let text = format!("{prop}: {}", self.value_text(item, value));
+                self.text_block(d + 2, &text, 0);
+            }
+            self.indent(d + 1);
+            self.out.push_str("}\n");
+        }
+        let writer = TimelineWriter {
+            doc,
+            names: &self.names,
+        };
+        writer.state_changes(state.id, d + 1, &mut self.out);
+        self.indent(d);
+        self.out.push('}');
+    }
+}
+
+/// The text the editor writes for the root's state `id`, at `depth`: what a state read
+/// from the file is compared with to tell whether it can be written back as it was.
+pub(super) fn state_text(doc: &SceneDocument, id: crate::StateId, depth: usize) -> Option<String> {
+    let state = doc.state(id)?;
+    let mut writer = Writer {
+        doc,
+        out: String::new(),
+        referenced: HashSet::new(),
+        names: doc
+            .items()
+            .map(|item| (item.id, item.name.clone()))
+            .collect(),
+    };
+    let order = Writer::tree_order(doc);
+    writer.state(state, depth, &order);
+    Some(writer.out)
 }
 
 fn scene_state_id(name: &str) -> crate::StateId {

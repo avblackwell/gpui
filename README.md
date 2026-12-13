@@ -327,7 +327,7 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 - Transitions are read from `PropertyAnimation`, `NumberAnimation` and `ColorAnimation`,
   nested in any `ParallelAnimation` and `SequentialAnimation` with `PauseAnimation`s, and
   written in Qt Design Studio's form. A transition you have not changed is written back
-  exactly as it was read. The same goes for timelines; saving a new timeline adds
+  exactly as it was read, and so is a state. The same goes for timelines; saving a new timeline adds
   `import QtQuick.Timeline 1.0` if the file lacks it.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
   their original text, so an edit changes only the lines it touches. Files are written with
