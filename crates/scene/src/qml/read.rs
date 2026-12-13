@@ -635,10 +635,17 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
             MemberKind::Property {
                 name: "gradient",
                 value: Value::Object(object),
-            } => {
-                draft.gradient = read_gradient(object);
-                draft.entries.push(text_entry(member));
-            }
+            } => match read_gradient(object) {
+                Some(gradient) if draft.gradient.is_none() => {
+                    draft.gradient = Some(gradient.clone());
+                    draft.entries.push(DraftEntry::Done(Entry::Gradient {
+                        read: gradient,
+                        text: format!("{}{}", member.text, member.trailing),
+                        column: member.column,
+                    }));
+                }
+                _ => draft.entries.push(text_entry(member)),
+            },
             MemberKind::Other => match CustomProperty::parse(member.text) {
                 Some(mut property) => {
                     if let Some(value) = &mut property.value {

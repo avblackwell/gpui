@@ -144,6 +144,7 @@ enum Out<'a> {
     Connection(ConnectionId),
     Extra(&'a str, Option<&'a Entry>),
     Effect(Option<&'a Entry>),
+    Gradient(Option<&'a Entry>),
 }
 
 struct Writer<'d> {
@@ -219,6 +220,7 @@ impl<'d> Writer<'d> {
                 Out::Connection(id) => self.connection(item, id, inner),
                 Out::Extra(name, entry) => self.extra(id, name, entry, inner),
                 Out::Effect(entry) => self.effect(item, entry, inner),
+                Out::Gradient(entry) => self.gradient(id, entry, inner),
             }
         }
         self.indent(depth);
@@ -281,6 +283,24 @@ impl<'d> Writer<'d> {
                 self.indent(depth);
                 self.out
                     .push_str(&super::effects::write_effect(effect, depth));
+                self.out.push('\n');
+            }
+        }
+    }
+
+    fn gradient(&mut self, id: ItemId, entry: Option<&Entry>, depth: usize) {
+        let Some(gradient) = self.doc.file_gradient(id) else {
+            return;
+        };
+        match entry {
+            Some(Entry::Gradient { read, text, column }) if read == gradient => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                let text = write_gradient(gradient, depth);
+                self.indent(depth);
+                self.out.push_str(&text);
                 self.out.push('\n');
             }
         }
@@ -355,6 +375,8 @@ impl<'d> Writer<'d> {
         let mut connections_written = HashSet::new();
         let mut extras_written: HashSet<&str> = HashSet::new();
         let mut has_effect = false;
+        let mut has_gradient = false;
+        let has_file_gradient = layout.is_some_and(|l| l.gradient.is_some());
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -418,6 +440,12 @@ impl<'d> Writer<'d> {
                     if item.effect.is_some() {
                         plan.push(Out::Effect(Some(entry)));
                     }
+                }
+                Entry::Gradient { .. } => {
+                    if has_file_gradient && !has_gradient {
+                        plan.push(Out::Gradient(Some(entry)));
+                    }
+                    has_gradient = true;
                 }
                 Entry::Extra { name, .. } => {
                     if layout.is_some_and(|l| l.extras.contains_key(name))
@@ -497,6 +525,14 @@ impl<'d> Writer<'d> {
                 at..at,
                 new_extras.into_iter().map(|name| Out::Extra(name, None)),
             );
+        }
+        // A gradient added since loading goes after the properties.
+        if has_file_gradient && !has_gradient {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
+                .map_or(0, |i| i + 1);
+            plan.insert(at, Out::Gradient(None));
         }
         // An effect added since loading goes after the properties, before the children.
         if item.effect.is_some() && !has_effect {
@@ -832,4 +868,27 @@ impl<'d> Writer<'d> {
 
 fn scene_state_id(name: &str) -> crate::StateId {
     crate::StateId::from_qml_name(name)
+}
+
+/// `Gradient { ... }` with one `GradientStop` per line, ending at the closing brace.
+fn write_gradient(gradient: &crate::eval::Gradient, depth: usize) -> String {
+    let pad = |depth: usize| INDENT.repeat(depth);
+    let mut out = String::from("gradient: Gradient {\n");
+    if gradient.horizontal {
+        out.push_str(&format!(
+            "{}orientation: Gradient.Horizontal\n",
+            pad(depth + 1)
+        ));
+    }
+    for stop in &gradient.stops {
+        out.push_str(&format!(
+            "{}GradientStop {{ position: {}; color: {} }}\n",
+            pad(depth + 1),
+            stop.position.source,
+            stop.color.source
+        ));
+    }
+    out.push_str(&pad(depth));
+    out.push('}');
+    out
 }

@@ -145,6 +145,12 @@ pub enum Op {
         id: ItemId,
         effect: Option<DesignEffect>,
     },
+    /// Sets or removes a Rectangle's `gradient: Gradient { ... }`. Stops are kept in the
+    /// order given, each with its position and color as expression source.
+    SetGradient {
+        id: ItemId,
+        gradient: Option<crate::eval::Gradient>,
+    },
     /// Sets or removes an item's annotation.
     SetAnnotation {
         id: ItemId,
@@ -340,7 +346,8 @@ impl Changes {
             Op::SetEditorFlags { id, .. }
             | Op::SetFileBinding { id, .. }
             | Op::SetAnnotation { id, .. }
-            | Op::SetDesignEffect { id, .. } => {
+            | Op::SetDesignEffect { id, .. }
+            | Op::SetGradient { id, .. } => {
                 self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
@@ -834,6 +841,28 @@ impl SceneDocument {
                 Ok(())
             }
             Op::SetFileAnnotation { .. } => Ok(()),
+            Op::SetGradient { id, gradient } => {
+                let item = self.check_item(*id)?;
+                if item.type_name != "Rectangle" {
+                    return Err(OpError::UnknownProp {
+                        type_name: item.type_name.clone(),
+                        prop: "gradient".into(),
+                    });
+                }
+                let bad = gradient.as_ref().is_some_and(|g| {
+                    g.stops.is_empty()
+                        || g.stops.iter().any(|stop| {
+                            stop.position.source.trim().is_empty()
+                                || stop.color.source.trim().is_empty()
+                                || crate::eval::parse_expr(&stop.position.source).is_none()
+                                || crate::eval::parse_expr(&stop.color.source).is_none()
+                        })
+                });
+                if bad {
+                    return Err(OpError::InvalidName("gradient".into()));
+                }
+                Ok(())
+            }
             Op::SetFileBinding { id, name, value } => {
                 let item = self.check_item(*id)?;
                 let valid = !name.is_empty()
@@ -1100,6 +1129,16 @@ impl SceneDocument {
             Op::SetFileAnnotation { annotation } => Op::SetFileAnnotation {
                 annotation: std::mem::replace(&mut self.file_annotation, annotation),
             },
+            Op::SetGradient { id, gradient } => {
+                let layout = std::sync::Arc::make_mut(&mut self.qml)
+                    .items
+                    .entry(id)
+                    .or_default();
+                Op::SetGradient {
+                    id,
+                    gradient: std::mem::replace(&mut layout.gradient, gradient),
+                }
+            }
             Op::SetFileBinding { id, name, value } => {
                 let extras = &mut std::sync::Arc::make_mut(&mut self.qml)
                     .items

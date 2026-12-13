@@ -95,10 +95,28 @@ enum Drag {
     Alpha,
 }
 
+/// What the picker edits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// A color property of the items.
+    Props(Vec<ItemId>, String),
+    /// The color of one stop of a Rectangle's gradient, by its index in the file.
+    Stop(ItemId, usize),
+}
+
+impl Target {
+    fn label(&self) -> String {
+        match self {
+            Target::Props(_, prop) => format!("Set {prop}"),
+            Target::Stop(..) => "Set gradient stop color".to_string(),
+        }
+    }
+}
+
 pub struct ColorPicker {
     document: Entity<Document>,
-    /// The items and color property being edited.
-    target: Option<(Vec<ItemId>, String)>,
+    /// What is being edited.
+    target: Option<Target>,
     color: Hsva,
     hex: Option<Entity<TextField>>,
     drag: Option<Drag>,
@@ -141,6 +159,37 @@ impl ColorPicker {
             .and_then(|id| self.document.read(cx).resolve(*id, prop))
             .and_then(|v| v.as_color())
             .unwrap_or(Rgba::rgb(0xffffff));
+        self.open_target(Target::Props(ids, prop.to_string()), current, window, cx);
+    }
+
+    /// Opens the picker on stop `index` of the gradient of `id`.
+    pub fn open_stop(
+        &mut self,
+        id: ItemId,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.document.read(cx).scene();
+        let current = doc
+            .file_gradient(id)
+            .and_then(|g| g.stops.get(index))
+            .and_then(|stop| {
+                scene::Evaluator::new(doc, None)
+                    .eval(id, &stop.color.source)
+                    .to_color()
+            })
+            .unwrap_or(Rgba::rgb(0xffffff));
+        self.open_target(Target::Stop(id, index), current, window, cx);
+    }
+
+    fn open_target(
+        &mut self,
+        target: Target,
+        current: Rgba,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.color = Hsva::from_rgba(current);
         let hex = cx.new(|cx| TextField::new(current.to_hex(), window, cx));
         self._hex_subscription = Some(cx.subscribe(&hex, |this, _, event: &TextFieldEvent, cx| {
@@ -153,7 +202,7 @@ impl ColorPicker {
             }
         }));
         self.hex = Some(hex);
-        self.target = Some((ids, prop.to_string()));
+        self.target = Some(target);
         cx.notify();
     }
 
@@ -166,27 +215,63 @@ impl ColorPicker {
         cx.notify();
     }
 
-    fn ops(&self, color: Rgba, cx: &Context<Self>) -> Vec<(ItemId, String, Option<PropValue>)> {
-        let Some((ids, prop)) = &self.target else {
-            return Vec::new();
-        };
-        let _ = cx;
-        ids.iter()
-            .map(|id| (*id, prop.clone(), Some(PropValue::Color(color))))
-            .collect()
+    /// The ops that set `color` on the target.
+    fn ops(&self, color: Rgba, cx: &Context<Self>) -> Vec<Op> {
+        let doc = self.document.read(cx);
+        match &self.target {
+            None => Vec::new(),
+            Some(Target::Props(ids, prop)) => ids
+                .iter()
+                .map(|id| Op::SetProp {
+                    id: *id,
+                    state: doc.active_state(),
+                    prop: prop.clone(),
+                    value: Some(PropValue::Color(color)),
+                })
+                .collect(),
+            Some(Target::Stop(id, index)) => {
+                let Some(mut gradient) = doc.scene().file_gradient(*id).cloned() else {
+                    return Vec::new();
+                };
+                let Some(stop) = gradient.stops.get_mut(*index) else {
+                    return Vec::new();
+                };
+                stop.color = scene::Expr::new(format!("\"{}\"", color.to_hex()));
+                vec![Op::SetGradient {
+                    id: *id,
+                    gradient: Some(gradient),
+                }]
+            }
+        }
     }
 
-    /// Sets the color on the targets as one undo step.
+    /// Sets the color on the target as one undo step.
     fn apply(&mut self, color: Rgba, cx: &mut Context<Self>) {
         self.color = Hsva::from_rgba(color);
-        let edits = self.ops(color, cx);
         let label = self
             .target
             .as_ref()
-            .map_or("Set color".to_string(), |(_, p)| format!("Set {p}"));
-        let _ = self
-            .document
-            .update(cx, |doc, cx| doc.set_props(label, edits, cx));
+            .map_or("Set color".to_string(), Target::label);
+        match self.target.clone() {
+            None => {}
+            Some(Target::Props(ids, prop)) => {
+                let edits = ids
+                    .into_iter()
+                    .map(|id| (id, prop.clone(), Some(PropValue::Color(color))))
+                    .collect();
+                let _ = self
+                    .document
+                    .update(cx, |doc, cx| doc.set_props(label, edits, cx));
+            }
+            Some(Target::Stop(..)) => {
+                let ops = self.ops(color, cx);
+                let _ = self.document.update(cx, |doc, cx| {
+                    doc.transact(label, None, cx, |tx| {
+                        ops.into_iter().try_for_each(|op| tx.apply(op))
+                    })
+                });
+            }
+        }
         self.remember(color);
         self.show_hex(cx);
         cx.notify();
@@ -209,7 +294,7 @@ impl ColorPicker {
         let label = self
             .target
             .as_ref()
-            .map_or("Set color".to_string(), |(_, p)| format!("Set {p}"));
+            .map_or("Set color".to_string(), Target::label);
         self.document
             .update(cx, |doc, cx| doc.begin_gesture(label, cx));
         self.drag = Some(drag);
@@ -240,17 +325,7 @@ impl ColorPicker {
             Drag::Alpha => self.color.a = fraction(self.alpha.get(), true),
         }
         let color = self.color.to_rgba();
-        let state = self.document.read(cx).active_state();
-        let ops: Vec<Op> = self
-            .ops(color, cx)
-            .into_iter()
-            .map(|(id, prop, value)| Op::SetProp {
-                id,
-                state,
-                prop,
-                value,
-            })
-            .collect();
+        let ops = self.ops(color, cx);
         let _ = self.document.update(cx, |doc, cx| doc.preview(ops, cx));
         self.show_hex(cx);
         cx.notify();

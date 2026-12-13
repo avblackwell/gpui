@@ -183,6 +183,12 @@ pub(crate) enum Entry {
         text: String,
         column: usize,
     },
+    /// A Rectangle's `gradient: Gradient { ... }`, as read and with its text.
+    Gradient {
+        read: crate::eval::Gradient,
+        text: String,
+        column: usize,
+    },
     /// A binding kept as text, with its expression and its whole text as read. While the
     /// expression is unchanged the text is written back as it was.
     Extra {

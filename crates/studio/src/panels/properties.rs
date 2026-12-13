@@ -18,6 +18,7 @@ use super::{small_button, track_drag};
 use crate::assets::{self, Asset, AssetKind};
 use crate::color_picker::ColorPicker;
 use crate::document::{DocEvent, Document};
+use crate::gradient_editor::{GradientEditor, ShowPicker};
 use crate::layout_commands::{self as layout, Align, AlignTo, Anchor, Anchors, Distribute, Side};
 use crate::selection::Selection;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -91,6 +92,7 @@ pub struct Properties {
     align_to: AlignTo,
     color_picker: Entity<ColorPicker>,
     color_picker_at: Point<Pixels>,
+    gradient_editor: Entity<GradientEditor>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,6 +170,13 @@ impl Properties {
         });
         let color_picker = cx.new(|_| ColorPicker::new(document.clone()));
         let picker_observe = cx.observe(&color_picker, |_, _, cx| cx.notify());
+        let gradient_editor =
+            cx.new(|cx| GradientEditor::new(document.clone(), color_picker.clone(), cx));
+        let show_picker = cx.subscribe(&gradient_editor, |this, _, event: &ShowPicker, cx| {
+            this.menu = None;
+            this.color_picker_at = event.0;
+            cx.notify();
+        });
         Self {
             document: document.clone(),
             selection,
@@ -178,7 +187,8 @@ impl Properties {
             align_to: AlignTo::Selection,
             color_picker,
             color_picker_at: Point::default(),
-            _subscriptions: vec![subscription, observe, picker_observe],
+            gradient_editor,
+            _subscriptions: vec![subscription, observe, picker_observe, show_picker],
         }
     }
 
@@ -2234,6 +2244,17 @@ impl Render for Properties {
                 .map(|spec| self.property_row(&ids, spec, cx).into_any_element())
                 .collect();
             sections.push(section(group, rows).into_any_element());
+        }
+        if single && info.name == "Rectangle" {
+            let id = ids[0];
+            self.gradient_editor.update(cx, |editor, _| editor.show(id));
+            sections.push(
+                section(
+                    "Gradient",
+                    vec![self.gradient_editor.clone().into_any_element()],
+                )
+                .into_any_element(),
+            );
         }
         if single {
             self.ensure_effect_fields(window, cx);
