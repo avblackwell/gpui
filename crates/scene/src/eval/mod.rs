@@ -13,6 +13,11 @@
 
 mod colors;
 mod expr;
+
+/// Whether `source` parses as a binding expression.
+pub(crate) fn parse_expr(source: &str) -> Option<()> {
+    expr::parse(source).map(|_| ())
+}
 mod layout;
 
 use std::cell::RefCell;

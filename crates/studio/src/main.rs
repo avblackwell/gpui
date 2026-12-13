@@ -10,6 +10,7 @@ mod dock;
 mod document;
 mod easing_editor;
 mod files;
+mod gradient_editor;
 mod graph;
 mod layout_commands;
 mod logic_commands;

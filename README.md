@@ -126,6 +126,12 @@ The window shows a sample scene from the shared document model:
   or the system fonts). The ⋯ beside each property sets or edits a binding, resets the
   property, inserts a keyframe, or exports it as a property alias on the root item. A bound
   property shows ƒ, and typing an expression into it changes the binding.
+- **Gradients** (Properties, Rectangle): Add Gradient fades the color to a darker shade,
+  and Presets offers ready-made ones. Switch between vertical and horizontal, click the bar to
+  add a stop with the color the gradient has there, drag a stop to move it, type its position
+  and click its color to open the color picker. A gradient you have not changed is written
+  back as it was; one you change is written as a `Gradient` with one `GradientStop` per line.
+  The canvas draws any number of stops.
 - **Effects** (Properties): Add Effects gives an item Qt Design Studio's design effects (beta,
   `QtQuick.Studio.DesignEffects`, imported when needed): a layer blur, a background blur
   with the item behind it, and stacked drop and inner shadows with blur, spread, offset,
@@ -273,7 +279,8 @@ crates/studio/src/
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
   annotation_editor.rs  the Annotation Editor dialog for items and the file
-  color_picker.rs  the color picker popup for color properties
+  color_picker.rs  the color picker popup for color properties and gradient stops
+  gradient_editor.rs  the Gradient section of Properties: stops bar, presets, orientation
   dock/            docking: the layout model (layout.rs), saved workspaces (workspaces.rs) and
                    the dock host with tabs, drag and drop, splitters, floating views and the
                    Workspace Manager (host.rs)

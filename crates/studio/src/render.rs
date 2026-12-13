@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, rgb, AnyElement, Div, FontStyle,
-    FontWeight, Hsla, ObjectFit, Pixels, SharedString, TextAlign, TextRun, WindowTextSystem,
+    div, img, prelude::*, px, rgb, AnyElement, Div, FontStyle, FontWeight, Hsla, ObjectFit, Pixels,
+    SharedString, TextAlign, TextRun, WindowTextSystem,
 };
 use scene::eval::{Font, TextMeasure};
 use scene::{Evaluator, ItemId, Rect, Rgba, Vec2};
@@ -236,13 +236,28 @@ impl SceneRenderer<'_> {
                     .clamp(0., size.x.min(size.y) / 2.);
                 let border = eval.number(id, "border.width").unwrap_or(0.).max(0.);
                 let base = match eval.gradient(id) {
+                    // GPUI gradients have two stops, so each pair of stops is a piece.
                     Some((horizontal, stops)) => {
-                        let (first, last) = (stops[0], stops[stops.len() - 1]);
-                        base.bg(linear_gradient(
-                            if horizontal { 90. } else { 180. },
-                            linear_color_stop(hsla(first.1), first.0 as f32),
-                            linear_color_stop(hsla(last.1), last.0 as f32),
-                        ))
+                        let mut pieces = crate::gradient_editor::strip(&stops, horizontal);
+                        let r = self.f(radius);
+                        let count = pieces.len();
+                        if let Some(first) = pieces.first_mut() {
+                            let piece = std::mem::replace(first, div());
+                            *first = if horizontal {
+                                piece.rounded_tl(r).rounded_bl(r)
+                            } else {
+                                piece.rounded_tl(r).rounded_tr(r)
+                            };
+                        }
+                        if let Some(last) = pieces.last_mut() {
+                            let piece = std::mem::replace(last, div());
+                            *last = match (horizontal, count == 1) {
+                                (_, true) => piece.rounded(r),
+                                (true, false) => piece.rounded_tr(r).rounded_br(r),
+                                (false, false) => piece.rounded_bl(r).rounded_br(r),
+                            };
+                        }
+                        base.children(pieces)
                     }
                     None => base.bg(hsla(eval.color(id, "color").unwrap_or(Rgba::rgb(0xffffff)))),
                 };
