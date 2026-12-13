@@ -721,3 +721,129 @@ mod tests {
         assert!(s.contains(&"xChanged".to_string()) && s.contains(&"fontChanged".to_string()));
     }
 }
+
+/// A problem in hand-written JavaScript: where, from 0, and what.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsProblem {
+    pub line: usize,
+    pub column: usize,
+    pub message: String,
+}
+
+/// Checks that brackets, strings and comments in `code` are closed and matched, which
+/// catches most typing slips before they reach the file. Template literals' `${...}` are
+/// checked as code.
+pub fn check_js(code: &str) -> Option<JsProblem> {
+    let at = |offset: usize| {
+        let before = &code[..offset];
+        let line = before.matches('\n').count();
+        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count());
+        (line, column)
+    };
+    let problem = |offset: usize, message: String| {
+        let (line, column) = at(offset);
+        Some(JsProblem {
+            line,
+            column,
+            message,
+        })
+    };
+    // Open brackets, with `` ` `` standing for a template literal being read.
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let chars: Vec<(usize, char)> = code.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (offset, c) = chars[i];
+        let next = chars.get(i + 1).map(|(_, c)| *c);
+        if stack.last().is_some_and(|(open, _)| *open == '`') {
+            match c {
+                '\\' => i += 1,
+                '`' => {
+                    stack.pop();
+                }
+                '$' if next == Some('{') => {
+                    stack.push(('{', offset + 1));
+                    i += 1;
+                }
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '/' if next == Some('/') => {
+                while i < chars.len() && chars[i].1 != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            '/' if next == Some('*') => {
+                let start = offset;
+                i += 2;
+                while i < chars.len()
+                    && !(chars[i].1 == '*' && chars.get(i + 1).map(|c| c.1) == Some('/'))
+                {
+                    i += 1;
+                }
+                if i >= chars.len() {
+                    return problem(start, "This comment is not closed with */.".into());
+                }
+                i += 2;
+                continue;
+            }
+            '"' | '\'' => {
+                let start = offset;
+                i += 1;
+                loop {
+                    match chars.get(i).map(|c| c.1) {
+                        None | Some('\n') => {
+                            return problem(start, format!("This string is not closed with {c}."))
+                        }
+                        Some('\\') => i += 2,
+                        Some(d) if d == c => break,
+                        Some(_) => i += 1,
+                    }
+                }
+            }
+            '`' => stack.push(('`', offset)),
+            '(' | '[' | '{' => stack.push((c, offset)),
+            ')' | ']' | '}' => {
+                let want = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                match stack.pop() {
+                    Some((open, _)) if open == want => {}
+                    Some((open, start)) => {
+                        let (line, column) = at(start);
+                        return problem(
+                            offset,
+                            format!(
+                                "{c} does not match the {open} on line {}, column {}.",
+                                line + 1,
+                                column + 1
+                            ),
+                        );
+                    }
+                    None => return problem(offset, format!("{c} has nothing to close.")),
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (open, start) = stack.pop()?;
+    let message = match open {
+        '`' => "This template string is not closed with `.".to_string(),
+        _ => {
+            let close = match open {
+                '(' => ')',
+                '[' => ']',
+                _ => '}',
+            };
+            format!("This {open} is not closed with {close}.")
+        }
+    };
+    problem(start, message)
+}

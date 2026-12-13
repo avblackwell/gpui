@@ -20,6 +20,7 @@ use scene::{
 };
 
 use super::small_button;
+use crate::code::editor::{CodeEditor, CodeEditorEvent, Diagnostic};
 use crate::document::{DocEvent, Document};
 use crate::logic_commands as lc;
 use crate::selection::Selection;
@@ -36,9 +37,6 @@ enum Tab {
 /// Which handler is being edited: its owner, connection and index.
 type Selected = (ItemId, ConnectionId, usize);
 
-/// Newlines in code fields, which are one line high.
-const NEWLINE: &str = " ⏎ ";
-
 pub struct ConnectionsView {
     document: Entity<Document>,
     selection: Entity<Selection>,
@@ -51,7 +49,17 @@ pub struct ConnectionsView {
     code: bool,
     /// The property a new binding is being made for.
     new_binding: Option<String>,
+    /// The code editor for the selected handler, with the body it was last loaded from.
+    code_editor: Option<CodeEdit>,
     _subscriptions: Vec<Subscription>,
+}
+
+struct CodeEdit {
+    handler: Selected,
+    editor: Entity<CodeEditor>,
+    /// The body stored in the file when the editor was filled or last applied.
+    stored: String,
+    _edited: Subscription,
 }
 
 type OnPick = Box<dyn Fn(&mut ConnectionsView, usize, &mut Context<ConnectionsView>)>;
@@ -93,8 +101,89 @@ impl ConnectionsView {
             fields: HashMap::new(),
             code: false,
             new_binding: None,
+            code_editor: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The code editor for `handler`, filled with `body`. It is kept while the handler
+    /// stays selected, and refilled when the stored body changes under it (an undo, say)
+    /// unless the user has typed in it.
+    fn code_editor_for(
+        &mut self,
+        handler: Selected,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<CodeEditor> {
+        if let Some(edit) = &mut self.code_editor {
+            if edit.handler == handler {
+                if edit.stored != body {
+                    let typed = edit.editor.read(cx).text().trim() != edit.stored.trim();
+                    edit.stored = body.to_string();
+                    if !typed {
+                        let text = body.to_string();
+                        edit.editor.update(cx, |e, cx| e.set_text(text, cx));
+                    }
+                }
+                return edit.editor.clone();
+            }
+        }
+        let editor = cx.new(|cx| CodeEditor::new(body.to_string(), cx));
+        let edited = cx.subscribe(&editor, |_, editor, event: &CodeEditorEvent, cx| {
+            if let CodeEditorEvent::Edited = event {
+                editor.update(cx, |e, cx| {
+                    e.diagnostic = scene::check_js(e.text()).map(|p| Diagnostic {
+                        line: p.line,
+                        column: p.column,
+                        message: p.message,
+                    });
+                    cx.notify();
+                });
+                cx.notify();
+            }
+        });
+        self.code_editor = Some(CodeEdit {
+            handler,
+            editor: editor.clone(),
+            stored: body.to_string(),
+            _edited: edited,
+        });
+        editor
+    }
+
+    /// Writes the code editor's text to the selected handler, unless it has a problem.
+    pub fn apply_code(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = &self.code_editor else {
+            return;
+        };
+        let text = edit.editor.read(cx).text().to_string();
+        if scene::check_js(&text).is_some() {
+            return;
+        }
+        let (owner, id, index) = edit.handler;
+        let body = text
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+        if let Some(edit) = &mut self.code_editor {
+            edit.stored = body.clone();
+        }
+        lc::edit_connection(
+            &self.document,
+            owner,
+            id,
+            "Edit connection code",
+            move |c, _| {
+                if let Some(h) = c.handlers.get_mut(index) {
+                    h.body = body;
+                }
+            },
+            cx,
+        );
+        cx.notify();
     }
 
     /// Commits typed but not entered values, such as before saving.
@@ -108,6 +197,13 @@ impl ConnectionsView {
         for (key, text) in drafts {
             self.commit(&key, &text, cx);
             self.fields.remove(&key);
+        }
+        let typed_code = self
+            .code_editor
+            .as_ref()
+            .is_some_and(|edit| edit.editor.read(cx).text().trim() != edit.stored.trim());
+        if typed_code {
+            self.apply_code(cx);
         }
     }
 
@@ -196,29 +292,6 @@ impl ConnectionsView {
                         }
                     }
                 });
-            }
-            "code" => {
-                let Some((owner, id, handler)) = self.selected else {
-                    return;
-                };
-                let body = text.replace(NEWLINE.trim(), "\n");
-                let body = body
-                    .lines()
-                    .map(str::trim_end)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                lc::edit_connection(
-                    &self.document,
-                    owner,
-                    id,
-                    "Edit connection code",
-                    move |c, _| {
-                        if let Some(h) = c.handlers.get_mut(handler) {
-                            h.body = body.trim().to_string();
-                        }
-                    },
-                    cx,
-                );
             }
             // A binding's expression.
             "b" => {
@@ -580,7 +653,6 @@ impl ConnectionsView {
                     small_button("code-toggle", "Edit as code", true)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.code = true;
-                            this.fields.remove("code:");
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -591,18 +663,62 @@ impl ConnectionsView {
                 }
             }
             None => {
-                let text = handler.body.replace('\n', NEWLINE);
-                let field = self.field("code:", text, window, cx);
-                body.push(row(vec![
-                    label("Code"),
-                    div().flex_1().child(field).into_any_element(),
-                ]));
+                let editor = self.code_editor_for((owner, id, index), &handler.body, cx);
+                let (dirty, problem) = {
+                    let edit = self.code_editor.as_ref().expect("just made");
+                    let text = edit.editor.read(cx).text();
+                    (
+                        text.trim() != edit.stored.trim(),
+                        edit.editor.read(cx).diagnostic.clone(),
+                    )
+                };
+                let mut actions = vec![
+                    small_button("code-apply", "Apply", dirty && problem.is_none())
+                        .debug_selector(|| "code-apply".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_code(cx)))
+                        .into_any_element(),
+                    small_button("code-revert", "Revert", dirty)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(edit) = &this.code_editor {
+                                let stored = edit.stored.clone();
+                                edit.editor.update(cx, |e, cx| {
+                                    e.set_text(stored, cx);
+                                    e.diagnostic = None;
+                                });
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ];
+                if let Some(problem) = problem {
+                    actions.push(
+                        div()
+                            .text_xs()
+                            .text_color(gpui::red())
+                            .child(format!("Line {}: {}", problem.line + 1, problem.message))
+                            .into_any_element(),
+                    );
+                }
+                body.push(row(actions));
+                body.push(
+                    div()
+                        .id("connection-code")
+                        .debug_selector(|| "connection-code".into())
+                        .h(px(130.))
+                        .w_full()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(theme::header_bg())
+                        .overflow_hidden()
+                        .child(editor)
+                        .into_any_element(),
+                );
                 let visual = Statement::parse(&handler.body).is_some();
                 body.push(row(vec![
                     muted(if visual {
-                        "Enter applies. ⏎ marks a new line."
+                        "Apply writes the code to the file."
                     } else {
-                        "This handler is code: more than one action, or one the visual editor doesn't offer. ⏎ marks a new line."
+                        "This handler is code: more than one action, or one the visual editor doesn't offer."
                     }),
                     if visual {
                         small_button("visual-toggle", "Visual editor", true)
@@ -1376,5 +1492,94 @@ mod tests {
         );
         assert_eq!(summary("a.x = 1\nb.y = 2"), "a.x = 1 b.y = 2");
         assert!(is_literal("\"red\"") && is_literal("3") && !is_literal("parent.width"));
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use crate::workspace::Workspace;
+
+    #[gpui::test]
+    fn handler_code_is_edited_in_a_code_editor_and_checked_before_applying(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Main.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\n\nItem {\n    id: root\n\n    MouseArea {\n        id: area\n        width: 100\n        height: 100\n    }\n\n    Connections {\n        target: area\n        function onClicked() {\n            console.log(\"a\")\n            console.log(\"b\")\n        }\n    }\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::actions::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |ws, _| ws.document().clone());
+        let view = workspace.read_with(cx, |ws, _| ws.connections().clone());
+        let (owner, id) = document.read_with(cx, |doc, _| {
+            let scene = doc.scene();
+            let root = scene.item(scene.root()).unwrap();
+            (root.id, root.connections[0].id)
+        });
+        view.update(cx, |view, cx| {
+            view.tab = super::Tab::Connections;
+            view.selected = Some((owner, id, 0));
+            cx.notify();
+        });
+        // Show the Connections view.
+        workspace.update(cx, |ws, cx| {
+            ws.show_view(crate::dock::layout::ViewId::Connections, cx)
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("connection-code").is_some(),
+            "the code editor shows"
+        );
+        let editor = view.read_with(cx, |view, _| {
+            view.code_editor.as_ref().unwrap().editor.clone()
+        });
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.text().to_string()),
+            "console.log(\"a\")\nconsole.log(\"b\")"
+        );
+        let body = |cx: &mut VisualTestContext| {
+            document.read_with(cx, |doc, _| {
+                doc.scene().item(owner).unwrap().connections[0].handlers[0]
+                    .body
+                    .clone()
+            })
+        };
+        // An unclosed bracket is reported and Apply does nothing.
+        editor.update_in(cx, |e, window, cx| {
+            window.focus(&gpui::Focusable::focus_handle(e, cx), cx);
+            e.edit(cx, |b| b.select_all());
+        });
+        // The editor indents new lines itself.
+        cx.simulate_input("if (ok) {\nconsole.log(\"c\"");
+        cx.run_until_parked();
+        let problem = editor
+            .read_with(cx, |e, _| e.diagnostic.clone())
+            .expect("a problem");
+        assert_eq!(problem.line, 1);
+        view.update(cx, |view, cx| view.apply_code(cx));
+        assert_eq!(body(cx), "console.log(\"a\")\nconsole.log(\"b\")");
+        // Closing it clears the problem; Apply writes the code, as one undo step.
+        cx.simulate_input(")\n}");
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |e, _| e.diagnostic.is_none()));
+        // (The button sits below the short bottom panel of the test window.)
+        assert!(cx.debug_bounds("code-apply").is_some());
+        view.update(cx, |view, cx| view.apply_code(cx));
+        assert_eq!(body(cx), "if (ok) {\n    console.log(\"c\")\n}");
+        document.update(cx, |doc, cx| doc.undo(cx));
+        cx.run_until_parked();
+        assert_eq!(body(cx), "console.log(\"a\")\nconsole.log(\"b\")");
+        // The editor follows the undo, since nothing was typed since applying.
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.text().to_string()),
+            "console.log(\"a\")\nconsole.log(\"b\")"
+        );
     }
 }

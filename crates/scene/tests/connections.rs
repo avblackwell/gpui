@@ -217,3 +217,30 @@ fn renamed_targets_and_undo() {
     assert_eq!(doc.connections().len(), 2);
     assert_eq!(doc.to_qml(), FILE);
 }
+
+#[test]
+fn hand_written_code_is_checked_for_unclosed_brackets_and_strings() {
+    use scene::check_js;
+    assert_eq!(
+        check_js("if (a) {\n    b(\"}\") // )\n} else { c[0] = `x${d}` }"),
+        None
+    );
+    let p = check_js("if (a) {\n    b(1\n}").unwrap();
+    assert_eq!((p.line, p.column), (2, 0));
+    assert!(
+        p.message
+            .contains("does not match the ( on line 2, column 6"),
+        "{}",
+        p.message
+    );
+    let p = check_js("console.log(\"hi)").unwrap();
+    assert_eq!((p.line, p.column), (0, 12));
+    assert!(p.message.contains("string is not closed"));
+    let p = check_js("x = 1;\n{").unwrap();
+    assert_eq!(
+        (p.line, p.column, p.message.as_str()),
+        (1, 0, "This { is not closed with }.")
+    );
+    assert!(check_js("a)").unwrap().message.contains("nothing to close"));
+    assert!(check_js("/* open").is_some());
+}

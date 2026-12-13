@@ -47,9 +47,9 @@ pub use eval::{Evaluator, Value};
 pub use history::{Gesture, History, Position, Restored, COALESCE_WINDOW};
 pub use id::{ConnectionId, ItemId, StateId, TimelineId, TransitionId};
 pub use logic::{
-    default_value, handler_name, js_string, parse_js_string, signal_of, signals, Action, Compare,
-    Comparison, Connection, ConnectionTarget, CustomProperty, Handler, Statement,
-    CUSTOM_PROPERTY_TYPES,
+    check_js, default_value, handler_name, js_string, parse_js_string, signal_of, signals, Action,
+    Compare, Comparison, Connection, ConnectionTarget, CustomProperty, Handler, JsProblem,
+    Statement, CUSTOM_PROPERTY_TYPES,
 };
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
 pub use qml::{
