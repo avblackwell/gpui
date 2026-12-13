@@ -17,19 +17,29 @@ first undoes your typing in that field.
 
 ## Files
 
-Scenes are saved as `.scene.ron` files: RON text with one block per item, keyed by stable
-ids, holding only the properties that are set. They diff and merge cleanly in git.
+Scenes are saved as QML. The editor opens `.qml` and Qt Design Studio's `.ui.qml` files and
+saves `.qml`, so the files open in Qt Creator and run in Qt.
 
 - **New** (ctrl/cmd-N), **Open** (ctrl/cmd-O), **Save** (ctrl/cmd-S), **Save As**
-  (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.scene.ron` opens a file at start.
+  (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.qml` opens a file at start.
+- The editor edits items of its built-in types (`Item`, `Rectangle`, `Text`, `Image`, `Row`,
+  `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text and
+  the root's `states`. Everything else in the file (imports, comments, signal handlers,
+  functions, unknown properties, objects of other types, transitions) is kept as text and
+  written back in place.
+- Saving keeps each item's members in the order they were read, and unchanged values keep
+  their original text, so an edit changes only the lines it touches. Files are written with
+  4-space indents and one member per line; a file already in that style saves unchanged.
 - The window title and status bar show the file name, with `*` / "(modified)" when there are
   unsaved changes. Undoing back to the saved content makes it clean again; selecting items or
   switching the edited state never does.
 - New, Open and closing the window ask to save unsaved changes first.
 - Saving keeps the undo history; opening a file starts a fresh one. Files are written to a
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
-- Opening validates the whole file (known types and properties, value kinds, unique names, a
-  single tree) and leaves the current scene alone if anything is wrong.
+- Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of another
+  type (such as `Window`) shows why in the status bar and leaves the current scene alone.
+  States the editor cannot edit yet (such as `AnchorChanges`) open as text, with a note in
+  the status bar.
 
 ## Running
 
@@ -54,7 +64,7 @@ crates/scene/src/          the document model, no GPUI dependency
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
   types.rs         TypeRegistry: built-in types, their properties and defaults
   value.rs         PropValue, PropKind, parsing and display
-  file.rs          the .scene.ron format: save, load and validation
+  qml/             the .qml format: parser, reader and writer
   sample.rs        the sample "Screen01" scene
 
 crates/studio/src/

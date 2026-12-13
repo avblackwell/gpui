@@ -262,9 +262,10 @@ proptest! {
                 Action::Undo => { history.undo(&mut doc).unwrap(); }
                 Action::Redo => { history.redo(&mut doc).unwrap(); }
                 Action::Save => {
-                    let text = doc.to_ron();
-                    let loaded = SceneDocument::from_ron(&text).unwrap();
-                    prop_assert_eq!(&loaded, &doc);
+                    // Loading derives ids from names, so compare the text a reload saves.
+                    let text = doc.to_qml();
+                    let loaded = SceneDocument::from_qml(&text).unwrap().document;
+                    prop_assert_eq!(loaded.to_qml(), text);
                     history.mark_saved();
                     saved = doc.clone();
                 }
@@ -273,8 +274,9 @@ proptest! {
                 prop_assert_eq!(&doc, &saved);
             }
         }
-        let loaded = SceneDocument::from_ron(&doc.to_ron()).unwrap();
-        prop_assert_eq!(&loaded, &doc);
+        let text = doc.to_qml();
+        let loaded = SceneDocument::from_qml(&text).unwrap().document;
+        prop_assert_eq!(loaded.to_qml(), text);
     }
 }
 

@@ -1,0 +1,439 @@
+//! Reading and writing QML: round trips, preserving hand-written files and where edits
+//! land.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scene::{
+    sample, Expr, Item, ItemId, LoadError, Op, OpError, PropKind, PropSpec, PropValue, Rect, Rgba,
+    SceneDocument, State, Subtree, TypeRegistry, Vec2,
+};
+
+fn load(text: &str) -> SceneDocument {
+    let loaded = SceneDocument::from_qml(text).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    loaded.document
+}
+
+/// The document's content with items keyed by name instead of id, so documents can be
+/// compared across a save and load, which derives new ids.
+fn content(doc: &SceneDocument) -> String {
+    let name = |id: ItemId| doc.item(id).map_or("?".into(), |item| item.name.clone());
+    let show = |value: &PropValue| match value {
+        PropValue::ItemRef(id) => format!("ItemRef({})", name(*id)),
+        other => format!("{other:?}"),
+    };
+    let mut out = String::new();
+    for (id, depth) in doc.flatten() {
+        let item = doc.item(id).unwrap();
+        out += &format!("{}{} {}\n", "  ".repeat(depth), item.type_name, item.name);
+        for (prop, value) in &item.props {
+            out += &format!("{}  .{prop} = {}\n", "  ".repeat(depth), show(value));
+        }
+    }
+    for state in doc.states() {
+        out += &format!("state {} when {:?}\n", state.name, state.when);
+        let overrides: BTreeMap<_, _> = state
+            .overrides
+            .iter()
+            .map(|((id, prop), value)| ((name(*id), prop.clone()), show(value)))
+            .collect();
+        for ((item, prop), value) in overrides {
+            out += &format!("  {item}.{prop} = {value}\n");
+        }
+    }
+    out
+}
+
+#[test]
+fn sample_round_trips() {
+    let doc = sample::screen01();
+    let text = doc.to_qml();
+    let loaded = load(&text);
+    assert_eq!(content(&loaded), content(&doc));
+    assert_eq!(loaded.to_qml(), text, "saving is deterministic");
+    assert_eq!(loaded.revision(), 0);
+    assert!(text
+        .starts_with("import QtQuick\nimport QtQuick.Controls\n\nRectangle {\n    id: screen01\n"));
+    assert!(text.contains("        color: \"#41cd52\"\n"), "{text}");
+    assert!(!text.contains("clip"), "unset properties are not written");
+}
+
+#[test]
+fn ids_are_derived_from_qml_ids() {
+    let text = sample::screen01().to_qml();
+    let a = load(&text);
+    let b = load(&text);
+    assert_eq!(a, b, "the same file loads with the same ids");
+    let title = a.find_by_name("title").unwrap();
+    assert_eq!(title.id, ItemId::from_qml_id("title"));
+}
+
+#[test]
+fn every_value_kind_round_trips() {
+    let root_item = Item::new("Item", "root");
+    let root = root_item.id;
+    // The built-in types have no Point, Size, Rect or ItemRef properties, so register a
+    // type that has one of each.
+    let mut types = TypeRegistry::builtin();
+    let mut info = types.get("Item").unwrap().clone();
+    info.name = "Everything";
+    for (name, kind, default) in [
+        ("point", PropKind::Point, PropValue::Point(Vec2::default())),
+        ("size", PropKind::Size, PropValue::Size(Vec2::default())),
+        ("rect", PropKind::Rect, PropValue::Rect(Rect::default())),
+        ("target", PropKind::ItemRef, PropValue::ItemRef(root)),
+    ] {
+        info.props.push(PropSpec {
+            name,
+            label: name,
+            group: "Test",
+            kind,
+            default,
+        });
+    }
+    types.register(info);
+    let types = Arc::new(types);
+    let mut doc = SceneDocument::with_types(types.clone(), root_item);
+
+    let item = Item::new("Everything", "everything")
+        .with_prop("x", PropValue::Number(-1.25))
+        .with_prop("y", PropValue::Number(0.1 + 0.2))
+        .with_prop("point", PropValue::Point(Vec2 { x: 1., y: 2. }))
+        .with_prop("size", PropValue::Size(Vec2 { x: 3., y: 4. }))
+        .with_prop(
+            "rect",
+            PropValue::Rect(Rect {
+                origin: Vec2 { x: 5., y: 6. },
+                size: Vec2 { x: 7., y: 8. },
+            }),
+        )
+        .with_prop("target", PropValue::ItemRef(root))
+        .with_prop("width", PropValue::Binding(Expr::new("parent.width / 2")))
+        .with_prop(
+            "height",
+            PropValue::Binding(Expr::new("{\n    return 3\n}")),
+        );
+    let text_item = Item::new("Text", "label")
+        .with_prop("text", PropValue::String("quote \" and\nnewline".into()))
+        .with_prop("font.pixelSize", PropValue::Int(18))
+        .with_prop("font.bold", PropValue::Bool(true))
+        .with_prop(
+            "color",
+            PropValue::Color(Rgba::from_hex("#80ff0000").unwrap()),
+        )
+        .with_prop("horizontalAlignment", PropValue::Enum("AlignRight".into()));
+    let image = Item::new("Image", "picture")
+        .with_prop("source", PropValue::Url("images/a b.png".into()))
+        .with_prop("fillMode", PropValue::Enum("PreserveAspectFit".into()));
+    let label = text_item.id;
+    for (index, item) in [item, text_item, image].into_iter().enumerate() {
+        doc.apply(Op::InsertItem {
+            subtree: Subtree::single(item),
+            parent: root,
+            index,
+        })
+        .unwrap();
+    }
+    let mut state = State::new("wide");
+    state.when = Some(Expr::new("root.width > 600"));
+    state
+        .overrides
+        .insert((label, "text".into()), PropValue::String("Wide".into()));
+    doc.apply(Op::AddState { state, index: 0 }).unwrap();
+
+    let text = doc.to_qml();
+    assert!(
+        text.contains("horizontalAlignment: Text.AlignRight"),
+        "{text}"
+    );
+    assert!(text.contains("point: Qt.point(1, 2)"), "{text}");
+    assert!(text.contains("y: 0.30000000000000004"), "{text}");
+    let loaded = SceneDocument::from_qml_with_types(&text, types)
+        .unwrap()
+        .document;
+    assert_eq!(content(&loaded), content(&doc));
+    assert_eq!(loaded.to_qml(), text);
+}
+
+/// A hand-written file in the editor's formatting, using things the model does not
+/// interpret.
+const HAND_WRITTEN: &str = r##"// Login screen
+pragma ComponentBehavior: Bound
+import QtQuick
+import QtQuick.Controls as Controls
+
+Rectangle {
+    id: root
+    width: 640.0 // design width
+    height: 480
+    color: "red"
+    property bool busy: false
+    signal submitted(string name)
+
+    function reset() {
+        name.text = ""
+    }
+
+    // The header
+    Rectangle {
+        id: header
+        width: parent.width
+        height: 48
+        anchors.top: parent.top
+        Behavior on height { NumberAnimation { duration: 200 } }
+    }
+    MouseArea {
+        anchors.fill: parent
+        onClicked: root.submitted(name.text)
+    }
+    Text {
+        text: qsTr("Welcome")
+        font.pixelSize: 18
+    }
+    Controls.TextField {
+        id: name
+    }
+    states: [
+        State {
+            name: "busy"
+            when: root.busy
+            PropertyChanges {
+                target: header
+                color: "#808080"
+            }
+        }
+    ]
+    transitions: Transition {
+        NumberAnimation { properties: "opacity" }
+    }
+}
+
+/*##^##
+Designer {
+    D{i:0;formeditorZoom:0.5}
+}
+##^##*/
+"##;
+
+#[test]
+fn hand_written_file_saves_unchanged() {
+    let doc = load(HAND_WRITTEN);
+    assert_eq!(doc.to_qml(), HAND_WRITTEN);
+
+    // What the model sees: three items, one of them without an id.
+    let rows: Vec<_> = doc
+        .flatten()
+        .into_iter()
+        .map(|(id, _)| doc.item(id).unwrap().name.clone())
+        .collect();
+    assert_eq!(rows, ["root", "header", "text1"]);
+    let root = doc.item(doc.root()).unwrap();
+    assert_eq!(root.props["width"], PropValue::Number(640.));
+    assert_eq!(
+        root.props["color"],
+        PropValue::Binding(Expr::new("\"red\""))
+    );
+    let header = doc.find_by_name("header").unwrap();
+    assert_eq!(
+        header.props["width"],
+        PropValue::Binding(Expr::new("parent.width"))
+    );
+    let text = doc.find_by_name("text1").unwrap();
+    assert_eq!(
+        text.props["text"],
+        PropValue::Binding(Expr::new("qsTr(\"Welcome\")"))
+    );
+    assert_eq!(doc.states().len(), 1);
+    assert_eq!(doc.states()[0].when, Some(Expr::new("root.busy")));
+}
+
+fn set(doc: &mut SceneDocument, name: &str, prop: &str, value: PropValue) {
+    let id = doc.find_by_name(name).unwrap().id;
+    doc.apply(Op::SetProp {
+        id,
+        state: None,
+        prop: prop.into(),
+        value: Some(value),
+    })
+    .unwrap();
+}
+
+#[test]
+fn edits_change_only_their_lines() {
+    let mut doc = load(HAND_WRITTEN);
+    set(&mut doc, "root", "width", PropValue::Number(800.));
+    set(
+        &mut doc,
+        "header",
+        "color",
+        PropValue::Color(Rgba::rgb(0x41cd52)),
+    );
+    set(&mut doc, "text1", "x", PropValue::Number(24.));
+    let header = doc.find_by_name("header").unwrap().id;
+    let root = doc.root();
+    // Moving the header after the text swaps the two child places; the MouseArea between
+    // them stays where it was.
+    doc.apply(Op::MoveItem {
+        id: header,
+        new_parent: root,
+        index: 1,
+    })
+    .unwrap();
+
+    let expected = HAND_WRITTEN
+        .replace("width: 640.0 // design width", "width: 800 // design width")
+        .replace(
+            "    Text {\n        text: qsTr(\"Welcome\")\n        font.pixelSize: 18\n    }\n",
+            "    @HEADER@",
+        )
+        .replace(
+            "    // The header\n    Rectangle {\n        id: header\n        width: parent.width\n        height: 48\n        anchors.top: parent.top\n        Behavior on height { NumberAnimation { duration: 200 } }\n    }\n",
+            "    // The header\n    Text {\n        text: qsTr(\"Welcome\")\n        font.pixelSize: 18\n        x: 24\n    }\n",
+        )
+        .replace(
+            "    @HEADER@",
+            "    Rectangle {\n        id: header\n        width: parent.width\n        height: 48\n        color: \"#41cd52\"\n        anchors.top: parent.top\n        Behavior on height { NumberAnimation { duration: 200 } }\n    }\n",
+        );
+    assert_eq!(doc.to_qml(), expected);
+}
+
+#[test]
+fn generated_ids_are_written_only_when_needed() {
+    let mut doc = load(HAND_WRITTEN);
+    let text1 = doc.find_by_name("text1").unwrap().id;
+    let busy = doc.states()[0].id;
+    doc.apply(Op::SetProp {
+        id: text1,
+        state: Some(busy),
+        prop: "opacity".into(),
+        value: Some(PropValue::Number(0.5)),
+    })
+    .unwrap();
+    let text = doc.to_qml();
+    assert!(
+        text.contains("    Text {\n        id: text1\n        text: qsTr"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "PropertyChanges {\n                target: text1\n                opacity: 0.5\n"
+        ),
+        "{text}"
+    );
+
+    let mut doc = load(HAND_WRITTEN);
+    doc.apply(Op::RenameItem {
+        id: text1,
+        name: "welcome".into(),
+    })
+    .unwrap();
+    assert!(doc.to_qml().contains("    Text {\n        id: welcome\n"));
+}
+
+#[test]
+fn removed_and_new_content() {
+    let mut doc = load(HAND_WRITTEN);
+    let header = doc.find_by_name("header").unwrap().id;
+    doc.apply(Op::RemoveItem { id: header }).unwrap();
+    let id = doc.find_by_name("root").unwrap().id;
+    doc.apply(Op::InsertItem {
+        subtree: Subtree::single(
+            Item::new("Image", "logo").with_prop("source", PropValue::Url("logo.png".into())),
+        ),
+        parent: id,
+        index: 1,
+    })
+    .unwrap();
+    let text = doc.to_qml();
+    // Children fill the child places in order: the text takes the header's place and the
+    // new image the text's, so the MouseArea stays between them. `Controls.TextField` is
+    // not a registered type, so it is kept as text. The state that changed the header
+    // loses its changes but stays.
+    assert!(
+        text.contains(
+            "    }\n    Image {\n        id: logo\n        source: \"logo.png\"\n    }\n    Controls.TextField {"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("    // The header\n    Text {\n"), "{text}");
+    assert!(
+        text.contains("            when: root.busy\n        }\n    ]\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn other_formatting_is_normalized_once() {
+    let text = "import QtQuick\nRectangle { id: r; width: 10\n  Text { font { pixelSize: 12; bold: true } text: \"a\" }\n}\n";
+    let doc = load(text);
+    let label = doc.find_by_name("text1").unwrap();
+    assert_eq!(label.props["font.pixelSize"], PropValue::Int(12));
+    assert_eq!(label.props["font.bold"], PropValue::Bool(true));
+    let saved = doc.to_qml();
+    assert_eq!(
+        saved,
+        "import QtQuick\nRectangle {\n    id: r\n    width: 10\n    Text {\n        font.pixelSize: 12\n        font.bold: true\n        text: \"a\"\n    }\n}\n"
+    );
+    assert_eq!(load(&saved).to_qml(), saved);
+}
+
+#[test]
+fn qt6_property_changes_are_read() {
+    let text = "import QtQuick\nItem {\n    id: root\n    Text { id: label }\n    states: State {\n        name: \"on\"\n        PropertyChanges { label.text: \"On\"; label.font.bold: true }\n    }\n}\n";
+    let doc = load(text);
+    let state = &doc.states()[0];
+    let label = ItemId::from_qml_id("label");
+    assert_eq!(
+        state.overrides[&(label, "text".to_string())],
+        PropValue::String("On".into())
+    );
+    assert_eq!(
+        state.overrides[&(label, "font.bold".to_string())],
+        PropValue::Bool(true)
+    );
+    // Written back in the classic form, which Qt 5 and Qt 6 both read.
+    let saved = doc.to_qml();
+    assert!(saved.contains("PropertyChanges {\n                target: label\n                text: \"On\"\n                font.bold: true\n"), "{saved}");
+    assert_eq!(content(&load(&saved)), content(&doc));
+}
+
+#[test]
+fn unsupported_states_are_kept_as_text() {
+    let text = "import QtQuick\nItem {\n    id: root\n    Item {\n        id: box\n    }\n    states: [\n        State {\n            name: \"left\"\n            AnchorChanges { target: box; anchors.left: root.left }\n        }\n    ]\n}\n";
+    let loaded = SceneDocument::from_qml(text).unwrap();
+    assert!(loaded.document.states().is_empty());
+    assert_eq!(loaded.warnings.len(), 1);
+    assert!(
+        loaded.warnings[0].starts_with("Line 7:"),
+        "{:?}",
+        loaded.warnings
+    );
+    assert_eq!(loaded.document.to_qml(), text);
+}
+
+#[test]
+fn rejects_bad_files() {
+    assert!(matches!(
+        SceneDocument::from_qml("import QtQuick\nRectangle {\n    width: (1\n}\n"),
+        Err(LoadError::Syntax {
+            line: 4,
+            column: 1,
+            ..
+        })
+    ));
+    assert_eq!(
+        SceneDocument::from_qml("import QtQuick\nWindow {}\n").unwrap_err(),
+        LoadError::UnsupportedRoot("Window".into())
+    );
+    assert_eq!(
+        SceneDocument::from_qml("Item {\n    Item { id: a }\n    Item { id: a }\n}\n").unwrap_err(),
+        LoadError::Invalid(OpError::DuplicateName("a".into()))
+    );
+    assert!(matches!(
+        SceneDocument::from_qml("Item {\n    Item { id: Bad }\n}\n").unwrap_err(),
+        LoadError::Invalid(OpError::InvalidName(name)) if name == "Bad"
+    ));
+    let err = SceneDocument::from_qml("Item {\n    x: 'open\n}\n").unwrap_err();
+    assert_eq!(err.to_string(), "line 2, column 8: unclosed string");
+}

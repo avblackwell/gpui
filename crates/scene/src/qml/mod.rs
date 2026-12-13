@@ -1,0 +1,379 @@
+//! QML, the editor's file format.
+//!
+//! [`SceneDocument::from_qml`] reads a `.qml` file into the model and
+//! [`SceneDocument::to_qml`] writes it back. The model interprets a subset: objects of
+//! registered types become items, `id` becomes the item's name, literals on known
+//! properties become typed values and any other expression on a known property becomes a
+//! [`Binding`](crate::PropValue::Binding). The root's `states` become the document's states.
+//!
+//! Everything else (imports, comments, unknown properties, handlers, functions, objects
+//! of unregistered types, transitions) is kept as source text. Each item remembers the
+//! order of its members as read, so saving writes them back in place: a file in the
+//! editor's formatting saves unchanged, and an edit changes only the lines it touches.
+//!
+//! Item ids are derived from QML ids ([`ItemId::from_qml_id`]), so the same file always
+//! loads with the same ids.
+
+mod read;
+mod syntax;
+mod write;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::{ItemId, OpError, PropName, PropValue, SceneDocument, TypeRegistry};
+
+/// The extension scene files are saved with, without the leading dot. Qt Design Studio's
+/// `.ui.qml` files open too.
+pub const FILE_EXTENSION: &str = "qml";
+
+/// A loaded document and what could not be loaded as editable content.
+#[derive(Debug)]
+pub struct Loaded {
+    pub document: SceneDocument,
+    /// Parts of the file kept as text that the user may expect to edit, such as states
+    /// using `AnchorChanges`. Saving still writes them back.
+    pub warnings: Vec<String>,
+}
+
+/// Why a file could not be loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadError {
+    /// Not valid QML. Line and column are 1-based.
+    Syntax {
+        line: usize,
+        column: usize,
+        message: String,
+    },
+    /// The root object is not a type the editor knows, such as `Window` or a custom
+    /// component.
+    UnsupportedRoot(String),
+    /// The content breaks a model rule, such as an invalid or duplicate id.
+    Invalid(OpError),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::Syntax {
+                line,
+                column,
+                message,
+            } => write!(f, "line {line}, column {column}: {message}"),
+            LoadError::UnsupportedRoot(type_name) => write!(
+                f,
+                "the root object is a {type_name}, which the editor cannot open yet"
+            ),
+            LoadError::Invalid(err) => write!(f, "invalid scene: {err}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<OpError> for LoadError {
+    fn from(err: OpError) -> Self {
+        LoadError::Invalid(err)
+    }
+}
+
+/// What a loaded file looked like beyond the model, so saving can write it back. Set when
+/// loading and never changed by edits.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct QmlSource {
+    /// Imports, pragmas and comments before the root object. `None` for new documents.
+    pub header: Option<String>,
+    /// Everything after the root object, such as Qt Design Studio's Designer block.
+    pub footer: Option<String>,
+    pub items: HashMap<ItemId, ItemLayout>,
+}
+
+/// An item's members in file order. Entries for properties or children that no longer
+/// exist are skipped when writing.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ItemLayout {
+    pub entries: Vec<Entry>,
+    /// The generated name of an item that had no `id` in the file. It is not written
+    /// unless the item is renamed or something refers to it.
+    pub implicit_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Entry {
+    Blank,
+    /// Source text the model does not interpret, and the column it started at.
+    Text {
+        text: String,
+        column: usize,
+    },
+    Id,
+    /// A known property, with its value as read. While the value is unchanged, `raw` is
+    /// written back as it was. Its continuation lines are relative to the member's start.
+    Prop {
+        name: PropName,
+        value: PropValue,
+        raw: String,
+        trailing: String,
+    },
+    /// The place of a child item. Children fill these places in model order.
+    Child,
+    /// The place of the root's `states`.
+    States,
+}
+
+impl SceneDocument {
+    /// The document as QML text. Deterministic: the same content and source layout always
+    /// give the same text.
+    pub fn to_qml(&self) -> String {
+        write::write(self)
+    }
+
+    /// Reads a QML file with the built-in types.
+    pub fn from_qml(text: &str) -> Result<Loaded, LoadError> {
+        Self::from_qml_with_types(text, Arc::new(TypeRegistry::builtin()))
+    }
+
+    /// Reads a QML file, resolving item types in `types`.
+    pub fn from_qml_with_types(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadError> {
+        read::read(text, types)
+    }
+}
+
+/// The text of a QML value for `value` on an item of type `type_name`. `names` gives the
+/// QML id of referenced items.
+pub(crate) fn format_value(
+    type_name: &str,
+    value: &PropValue,
+    name_of: impl Fn(ItemId) -> Option<String>,
+) -> String {
+    match value {
+        PropValue::Number(n) => format_number(*n),
+        PropValue::Int(n) => n.to_string(),
+        PropValue::Bool(b) => b.to_string(),
+        PropValue::String(s) | PropValue::Url(s) => quote(s),
+        PropValue::Color(c) => quote(&c.to_hex()),
+        PropValue::Enum(name) => format!("{type_name}.{name}"),
+        PropValue::Point(v) => format!("Qt.point({}, {})", format_number(v.x), format_number(v.y)),
+        PropValue::Size(v) => format!("Qt.size({}, {})", format_number(v.x), format_number(v.y)),
+        PropValue::Rect(r) => format!(
+            "Qt.rect({}, {}, {}, {})",
+            format_number(r.origin.x),
+            format_number(r.origin.y),
+            format_number(r.size.x),
+            format_number(r.size.y)
+        ),
+        PropValue::ItemRef(id) => name_of(*id).unwrap_or_else(|| "null".into()),
+        PropValue::Binding(expr) => expr.source.clone(),
+    }
+}
+
+/// Exact: reading the text back gives the same number.
+fn format_number(n: f64) -> String {
+    if n.fract() == 0. && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// Reads `raw` as a value of `kind`. Anything that is not a literal of that kind, such as
+/// `parent.width / 2` or the color `"red"`, is kept as a binding.
+pub(crate) fn parse_value(
+    kind: crate::PropKind,
+    raw: &str,
+    id_of: impl Fn(&str) -> Option<ItemId>,
+) -> PropValue {
+    use crate::{PropKind as K, Rect, Rgba, Vec2};
+    let raw = raw.trim();
+    let value = match kind {
+        K::Number => parse_number(raw).map(PropValue::Number),
+        K::Int => raw.parse().ok().map(PropValue::Int),
+        K::Bool => match raw {
+            "true" => Some(PropValue::Bool(true)),
+            "false" => Some(PropValue::Bool(false)),
+            _ => None,
+        },
+        K::String => unquote(raw).map(PropValue::String),
+        K::Url => unquote(raw).map(PropValue::Url),
+        K::Color => unquote(raw)
+            .and_then(|text| Rgba::from_hex(&text))
+            .map(PropValue::Color),
+        K::Enum(names) => raw.rsplit_once('.').and_then(|(qualifier, name)| {
+            let qualifier_ok = !qualifier.is_empty()
+                && qualifier
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            (qualifier_ok && names.contains(&name)).then(|| PropValue::Enum(name.into()))
+        }),
+        K::Point => {
+            call_numbers(raw, "Qt.point", 2).map(|n| PropValue::Point(Vec2 { x: n[0], y: n[1] }))
+        }
+        K::Size => {
+            call_numbers(raw, "Qt.size", 2).map(|n| PropValue::Size(Vec2 { x: n[0], y: n[1] }))
+        }
+        K::Rect => call_numbers(raw, "Qt.rect", 4).map(|n| {
+            PropValue::Rect(Rect {
+                origin: Vec2 { x: n[0], y: n[1] },
+                size: Vec2 { x: n[2], y: n[3] },
+            })
+        }),
+        K::ItemRef => id_of(raw).map(PropValue::ItemRef),
+    };
+    value.unwrap_or_else(|| PropValue::Binding(crate::Expr::new(raw)))
+}
+
+fn parse_number(raw: &str) -> Option<f64> {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    let plain = digits.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+        && digits.chars().any(|c| c.is_ascii_digit())
+        && digits
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'));
+    if !plain {
+        return None;
+    }
+    raw.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+/// `Qt.point(1, 2)` and friends, with plain number arguments.
+fn call_numbers(raw: &str, function: &str, count: usize) -> Option<Vec<f64>> {
+    let args = raw.strip_prefix(function)?.trim_start();
+    let args = args.strip_prefix('(')?.strip_suffix(')')?;
+    let numbers: Vec<f64> = args
+        .split(',')
+        .map(|arg| parse_number(arg.trim()))
+        .collect::<Option<_>>()?;
+    (numbers.len() == count).then_some(numbers)
+}
+
+/// A JavaScript string literal for `text`.
+pub(crate) fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The text of `raw` if it is exactly one JavaScript string literal.
+pub(crate) fn unquote(raw: &str) -> Option<String> {
+    let quote = raw.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let mut chars = raw[1..].chars();
+    let mut out = String::new();
+    loop {
+        match chars.next()? {
+            c if c == quote => return chars.as_str().is_empty().then_some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'v' => out.push('\u{b}'),
+                '0' => out.push('\0'),
+                '\n' => {}
+                'x' => {
+                    let hex: String = chars.by_ref().take(2).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                'u' => {
+                    let rest = chars.as_str();
+                    let (hex, len) = if let Some(braced) = rest.strip_prefix('{') {
+                        let end = braced.find('}')?;
+                        (&braced[..end], end + 2)
+                    } else {
+                        (rest.get(..4)?, 4)
+                    };
+                    out.push(char::from_u32(u32::from_str_radix(hex, 16).ok()?)?);
+                    chars = rest[len..].chars();
+                }
+                c => out.push(c),
+            },
+            '\n' => return None,
+            c => out.push(c),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Expr, PropKind, Rgba};
+
+    #[test]
+    fn strings_round_trip() {
+        for text in [
+            "",
+            "plain",
+            "quote \" and\nnewline",
+            "tab\tback\\slash",
+            "\u{1}é😀",
+        ] {
+            assert_eq!(unquote(&quote(text)).as_deref(), Some(text), "{text:?}");
+        }
+        assert_eq!(unquote("'single \\'q\\''").as_deref(), Some("single 'q'"));
+        assert_eq!(
+            unquote("\"\\u0041\\u{1F600}\\x42\"").as_deref(),
+            Some("A😀B")
+        );
+        assert_eq!(unquote("\"a\" + \"b\""), None);
+        assert_eq!(unquote("qsTr(\"a\")"), None);
+    }
+
+    #[test]
+    fn literals_parse_and_others_bind() {
+        let none = |_: &str| None;
+        let parse = |kind, raw| parse_value(kind, raw, none);
+        assert_eq!(parse(PropKind::Number, "-12.5"), PropValue::Number(-12.5));
+        assert_eq!(parse(PropKind::Number, "1e3"), PropValue::Number(1000.));
+        assert_eq!(
+            parse(PropKind::Number, "Infinity"),
+            PropValue::Binding(Expr::new("Infinity"))
+        );
+        assert_eq!(
+            parse(PropKind::Number, "parent.width / 2"),
+            PropValue::Binding(Expr::new("parent.width / 2"))
+        );
+        assert_eq!(
+            parse(PropKind::Color, "\"#41CD52\""),
+            PropValue::Color(Rgba::rgb(0x41cd52))
+        );
+        assert_eq!(
+            parse(PropKind::Color, "\"red\""),
+            PropValue::Binding(Expr::new("\"red\""))
+        );
+        assert_eq!(
+            parse(
+                PropKind::Enum(&["AlignLeft", "AlignRight"]),
+                "Text.AlignRight"
+            ),
+            PropValue::Enum("AlignRight".into())
+        );
+        assert_eq!(
+            parse(PropKind::Point, "Qt.point(1, -2.5)"),
+            PropValue::Point(crate::Vec2 { x: 1., y: -2.5 })
+        );
+    }
+
+    #[test]
+    fn numbers_are_exact() {
+        for n in [0., -3., 0.1 + 0.2, 1e-7, 123456.789, 1e20] {
+            assert_eq!(parse_number(&format_number(n)), Some(n), "{n}");
+        }
+        assert_eq!(format_number(480.), "480");
+        assert_eq!(format_number(0.5), "0.5");
+    }
+}

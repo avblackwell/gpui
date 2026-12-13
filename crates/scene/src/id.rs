@@ -2,7 +2,11 @@ use std::fmt;
 
 use uuid::Uuid;
 
-/// Stable identity of an item. Survives moves, deletes (via undo) and, later, save and load.
+/// Namespace for ids derived from QML names, so a file always loads with the same ids.
+const QML_NAMESPACE: Uuid = Uuid::from_u128(0x5c3e_8f0a_6b1d_4f7e_9a2c_d40e_71b8_93f5);
+
+/// Stable identity of an item. Survives moves, deletes (via undo) and saving. A loaded
+/// item's id is derived from its QML id, see [`ItemId::from_qml_id`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId(Uuid);
 
@@ -50,3 +54,23 @@ macro_rules! impl_id {
 
 impl_id!(ItemId, "Item");
 impl_id!(StateId, "State");
+
+impl ItemId {
+    /// The id of the item whose QML id is `name`: the same name always gives the same id.
+    pub fn from_qml_id(name: &str) -> Self {
+        Self(Uuid::new_v5(
+            &QML_NAMESPACE,
+            format!("item:{name}").as_bytes(),
+        ))
+    }
+}
+
+impl StateId {
+    /// The id of the state named `name`: the same name always gives the same id.
+    pub fn from_qml_name(name: &str) -> Self {
+        Self(Uuid::new_v5(
+            &QML_NAMESPACE,
+            format!("state:{name}").as_bytes(),
+        ))
+    }
+}
