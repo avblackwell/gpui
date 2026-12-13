@@ -121,6 +121,10 @@ pub(crate) struct QmlSource {
     /// Each timeline as read with its source text and column. A timeline still equal to
     /// what was read is written back as that text.
     pub timelines: HashMap<TimelineId, (Timeline, String, usize)>,
+    /// Each of the root's states as read: its text, column, and the text the editor would
+    /// write for it. While the editor would still write the same, the state is written back
+    /// as it was read, blank lines and order included.
+    pub states: HashMap<crate::StateId, (String, usize, String)>,
     /// Each connection as read with its source text and column, written back as that text
     /// while it is unchanged.
     pub connections: HashMap<ConnectionId, (Connection, String, usize)>,

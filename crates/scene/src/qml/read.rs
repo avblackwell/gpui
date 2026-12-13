@@ -203,7 +203,9 @@ pub(super) fn read_reserving(
     }
     let mut state_changes: Vec<(StateId, StateChanges)> = Vec::new();
     let mut states_ok = true;
+    let mut state_texts: Vec<(&str, usize)> = Vec::new();
     if let Some(member) = states_member {
+        state_texts = read_state_texts(member);
         match read_states(member, &doc, &id_of, &timeline_names, &mut state_changes) {
             Some(states) => {
                 // Add them all, then link `extend`, so a state may extend a later one.
@@ -404,6 +406,17 @@ pub(super) fn read_reserving(
         }
     }
     doc.file_annotation = designer.file;
+    // The root's states as read, to write back unchanged ones as they were.
+    let root_states: Vec<StateId> = doc.states_in(None).map(|state| state.id).collect();
+    if states_ok && root_states.len() == state_texts.len() {
+        let mut qml = (*doc.qml).clone();
+        for (id, (raw, column)) in root_states.into_iter().zip(state_texts) {
+            if let Some(canonical) = super::write::state_text(&doc, id, 2) {
+                qml.states.insert(id, (raw.to_string(), column, canonical));
+            }
+        }
+        doc.qml = Arc::new(qml);
+    }
     Ok(Loaded {
         document: doc,
         warnings,
@@ -1175,6 +1188,29 @@ fn collect_ids(draft: &Draft<'_>, ids: &mut HashMap<String, ItemId>) {
 
 /// The root's states with the name of the state each extends, or `None` if they use
 /// anything the model cannot hold.
+/// The text and column of each `State { ... }` in a `states: [ ... ]` list.
+fn read_state_texts<'a>(member: &Member<'a>) -> Vec<(&'a str, usize)> {
+    let MemberKind::Property {
+        value: Value::Array(nodes),
+        ..
+    } = &member.kind
+    else {
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .filter_map(|node| match node {
+            Node::Member(
+                inner @ Member {
+                    kind: MemberKind::Object(_),
+                    ..
+                },
+            ) => Some((inner.text, inner.column)),
+            _ => None,
+        })
+        .collect()
+}
+
 fn read_states(
     member: &Member<'_>,
     doc: &SceneDocument,

@@ -375,3 +375,92 @@ fn animations_of_deleted_items_come_back_on_undo() {
     assert_eq!(doc, before);
     assert_eq!(doc.to_qml(), DESIGN_STUDIO);
 }
+
+/// Qt Design Studio's project template: blank lines between a state's members, and
+/// `PropertyChanges` in another order than the editor's. Saving without touching the
+/// states keeps them as they were; editing one writes that one in the editor's style.
+const TEMPLATE_STATES: &str = r##"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    Text {
+        id: label
+        text: qsTr("Hello")
+    }
+
+    Rectangle {
+        id: panel
+        color: "red"
+    }
+    states: [
+        State {
+            name: "clicked"
+
+            PropertyChanges {
+                target: panel
+                color: "blue"
+            }
+
+            PropertyChanges {
+                target: label
+                text: qsTr("Button Checked")
+            }
+        },
+        State {
+            name: "other"
+            PropertyChanges {
+                target: label
+                text: qsTr("Other")
+            }
+        }
+    ]
+}
+"##;
+
+#[test]
+fn unchanged_states_save_as_they_were_read() {
+    let mut doc = load(TEMPLATE_STATES);
+    assert_eq!(doc.to_qml(), TEMPLATE_STATES);
+
+    // An edit elsewhere leaves them alone.
+    let panel = doc.find_by_name("panel").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: panel,
+        state: None,
+        prop: "width".into(),
+        value: Some(num(50.)),
+    })
+    .unwrap();
+    assert!(doc
+        .to_qml()
+        .contains("name: \"clicked\"\n\n            PropertyChanges"));
+
+    // Editing a state writes it again; the other keeps its text.
+    let clicked = doc.find_state("clicked").unwrap().id;
+    doc.apply(Op::SetProp {
+        id: panel,
+        state: Some(clicked),
+        prop: "color".into(),
+        value: Some(PropValue::Color(scene::Rgba::rgb(0x00ff00))),
+    })
+    .unwrap();
+    let text = doc.to_qml();
+    assert!(!text.contains("name: \"clicked\"\n\n"));
+    assert!(text.contains("color: \"#00ff00\""));
+    assert!(text.contains("        State {\n            name: \"other\"\n            PropertyChanges {\n                target: label\n                text: qsTr(\"Other\")\n            }\n        }\n"));
+
+    // Renaming a target writes the states that name it again.
+    let mut doc = load(TEMPLATE_STATES);
+    let label = doc.find_by_name("label").unwrap().id;
+    doc.apply(Op::RenameItem {
+        id: label,
+        name: "title".into(),
+    })
+    .unwrap();
+    let text = doc.to_qml();
+    assert!(!text.contains("target: label"));
+    assert!(text.contains("target: title"));
+}
