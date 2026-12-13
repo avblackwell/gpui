@@ -371,7 +371,8 @@ runs:
 - **Bindings** are evaluated for a small JavaScript subset: literals, `qsTr()` and friends,
   `"%1".arg()`, ids and property references (`parent.width`, `root.busy`, custom `property`
   declarations), arithmetic, comparisons, `&&` `||` `?:`, color names, `Qt.rgba()`,
-  `Qt.lighter()`/`darker()` and `Math.*`. Functions from the file's imported scripts
+  `Qt.lighter()`/`darker()`, `Math.*` and `palette` roles (the Basic style's colors unless
+  the file sets them). Functions from the file's imported scripts
   (`Logic.label(3)` with `import "logic.js" as Logic`) run in a JavaScript engine and show
   what they return; each script is run again when it changes. Anything else evaluates to
   the type's default, and binding loops are cut.
