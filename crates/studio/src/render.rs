@@ -452,22 +452,7 @@ impl SceneRenderer<'_> {
 
     /// Where an Image's `source` is on disk, if it can be found.
     fn image_path(&self, source: &str) -> Option<PathBuf> {
-        if source.is_empty() || source.starts_with("http:") || source.starts_with("https:") {
-            return None;
-        }
-        let path = source
-            .strip_prefix("file://")
-            .or_else(|| source.strip_prefix("qrc:/"))
-            .or_else(|| source.strip_prefix("qrc:"))
-            .unwrap_or(source);
-        let path = Path::new(path);
-        let path = if path.is_absolute() && source.starts_with("file:") {
-            path.to_path_buf()
-        } else {
-            let relative = path.strip_prefix("/").unwrap_or(path);
-            self.base_dir.as_ref()?.join(relative)
-        };
-        path.is_file().then_some(path)
+        find_image(self.base_dir.as_deref(), source)
     }
 
     fn image(&self, id: ItemId, base: Div, size: Vec2) -> Div {
@@ -540,4 +525,25 @@ fn delegate_document(
         delegate.set_globals(doc.globals().clone());
         Some(delegate)
     })
+}
+
+/// Where an image `source` is on disk, relative to `base_dir` (the open file's folder)
+/// unless it is a `file:` URL. Web addresses are not looked up.
+pub fn find_image(base_dir: Option<&Path>, source: &str) -> Option<PathBuf> {
+    if source.is_empty() || source.starts_with("http:") || source.starts_with("https:") {
+        return None;
+    }
+    let path = source
+        .strip_prefix("file://")
+        .or_else(|| source.strip_prefix("qrc:/"))
+        .or_else(|| source.strip_prefix("qrc:"))
+        .unwrap_or(source);
+    let path = Path::new(path);
+    let path = if path.is_absolute() && source.starts_with("file:") {
+        path.to_path_buf()
+    } else {
+        let relative = path.strip_prefix("/").unwrap_or(path);
+        base_dir?.join(relative)
+    };
+    path.is_file().then_some(path)
 }

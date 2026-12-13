@@ -57,9 +57,16 @@ pub struct LivePreview {
     file: Option<PathBuf>,
     /// The text the running preview shows.
     shown: Option<String>,
+    /// Where the preview's output goes; discarded when unset.
+    output: Option<crate::output::Sink>,
 }
 
 impl LivePreview {
+    /// Sends what the preview prints to `sink`.
+    pub fn set_output(&mut self, sink: crate::output::Sink) {
+        self.output = Some(sink);
+    }
+
     pub fn is_running(&mut self) -> bool {
         match &mut self.child {
             Some(child) => match child.try_wait() {
@@ -93,13 +100,33 @@ impl LivePreview {
         let file = preview_file(document);
         std::fs::write(&file, text)
             .map_err(|e| format!("Could not write {}: {e}", file.display()))?;
-        let child = Command::new(&runtime)
+        let piped = || {
+            if self.output.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            }
+        };
+        let mut child = Command::new(&runtime)
             .arg(&file)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(piped())
+            .stderr(piped())
             .spawn()
             .map_err(|e| format!("Could not start {}: {e}", runtime.display()))?;
+        if let Some(sink) = &self.output {
+            sink.lock().unwrap().push(crate::output::Line {
+                source: crate::output::Source::Preview,
+                error: false,
+                text: format!("Starting {} {}", runtime.display(), file.display()),
+            });
+            if let Some(out) = child.stdout.take() {
+                crate::output::pipe(out, false, sink.clone());
+            }
+            if let Some(err) = child.stderr.take() {
+                crate::output::pipe(err, true, sink.clone());
+            }
+        }
         self.child = Some(child);
         self.file = Some(file);
         self.shown = Some(text.to_string());
@@ -184,5 +211,41 @@ mod tests {
         assert!(!preview.is_running());
         assert!(!dir.path().join(".Screen.ui.qml.preview.qml").exists());
         assert!(preview.show(None, None, "Item {}").is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod output_tests {
+    use super::*;
+    use crate::output::{Sink, Source};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn preview_output_reaches_the_sink() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("fake-qml");
+        std::fs::write(
+            &runtime,
+            "#!/bin/sh\necho \"loaded $(basename $1)\"\necho 'qml: oops' >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sink = Sink::default();
+        let mut preview = LivePreview::default();
+        preview.set_output(sink.clone());
+        let doc = dir.path().join("Screen.qml");
+        preview.show(Some(runtime), Some(&doc), "Item {}").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sink.lock().unwrap().len() < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let lines = sink.lock().unwrap().clone();
+        assert!(lines[0].text.starts_with("Starting "), "{lines:?}");
+        assert!(lines.iter().all(|l| l.source == Source::Preview));
+        assert!(lines
+            .iter()
+            .any(|l| !l.error && l.text.starts_with("loaded ")));
+        assert!(lines.iter().any(|l| l.error && l.text == "qml: oops"));
+        preview.stop();
     }
 }

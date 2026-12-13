@@ -266,6 +266,7 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     });
     cx.spawn(async move |cx| match load.await {
         Ok(loaded) => document.update(cx, |doc, cx| {
+            doc.set_load_warnings(path.clone(), loaded.warnings.clone());
             doc.open_scene(loaded.document, Some(path), cx);
             // Content kept as text still saves; say so, since it is not editable.
             if !loaded.warnings.is_empty() {

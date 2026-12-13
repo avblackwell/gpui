@@ -3,7 +3,7 @@
 //! selection, so undo restores what was selected. It also knows which file it came from
 //! and whether it has changed since it was saved.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -63,6 +63,11 @@ pub struct Document {
     active_state: Option<StateId>,
     /// The last edit that failed, for the status bar.
     last_error: Option<String>,
+    /// Every message shown in the status bar, counted, so the Output view can log each
+    /// one even when the same text repeats.
+    errors_reported: usize,
+    /// What reading each file kept as text, by path, for the Issues view.
+    load_warnings: HashMap<PathBuf, Vec<String>>,
     /// The file the document was opened from or last saved to. `None` until first saved.
     path: Option<PathBuf>,
     /// The timeline shown in the Timeline view and applied on the canvas, and the frame
@@ -125,6 +130,8 @@ impl Document {
             selection,
             active_state: None,
             last_error: None,
+            errors_reported: 0,
+            load_warnings: HashMap::new(),
             path: None,
             timeline: None,
             frame: 0.,
@@ -656,7 +663,29 @@ impl Document {
     /// Shows an error in the status bar, such as a value that did not parse.
     pub fn report_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
         self.last_error = Some(message.into());
+        self.errors_reported += 1;
         cx.notify();
+    }
+
+    /// How many messages have been reported, to notice a new one.
+    pub fn errors_reported(&self) -> usize {
+        self.errors_reported
+    }
+
+    /// Notes from reading the open file: what was kept as text and cannot be edited.
+    pub fn load_warnings(&self) -> &[String] {
+        self.path
+            .as_ref()
+            .and_then(|p| self.load_warnings.get(p))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_load_warnings(&mut self, path: PathBuf, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            self.load_warnings.remove(&path);
+        } else {
+            self.load_warnings.insert(path, warnings);
+        }
     }
 
     pub fn last_error(&self) -> Option<&str> {

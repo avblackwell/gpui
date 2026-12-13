@@ -248,6 +248,33 @@ impl SceneDocument {
         })
     }
 
+    /// The type names of child objects kept as text because the model does not know
+    /// their type, such as `Gizmo { ... }`.
+    pub fn kept_objects(&self, id: ItemId) -> Vec<String> {
+        let Some(layout) = self.qml.items.get(&id) else {
+            return Vec::new();
+        };
+        layout
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Text { text, .. } => {
+                    let end = text
+                        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                        .unwrap_or(text.len());
+                    let name = &text[..end];
+                    let object = name
+                        .rsplit('.')
+                        .next()?
+                        .starts_with(|c: char| c.is_ascii_uppercase())
+                        && text[end..].trim_start().starts_with('{');
+                    object.then(|| name.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the file set any property starting with `prefix`, such as `anchors.`.
     pub fn has_file_bindings(&self, id: ItemId, prefix: &str) -> bool {
         self.qml.items.get(&id).is_some_and(|layout| {

@@ -19,6 +19,7 @@ mod logic_commands;
 mod menu_bar;
 mod navigator_commands;
 mod new_dialog;
+mod output;
 mod panels;
 mod placeholder;
 mod preferences;

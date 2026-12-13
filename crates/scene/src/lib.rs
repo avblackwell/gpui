@@ -11,6 +11,7 @@
 
 mod annotation;
 pub mod catalog;
+pub mod diagnostics;
 mod document;
 mod easing;
 mod effect;
