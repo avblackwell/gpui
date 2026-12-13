@@ -127,6 +127,11 @@ const NON_VISUAL: &[&str] = &[
     "Settings",
     "SoundEffect",
     "MediaPlayer",
+    // Objects other items refer to by id.
+    "Gradient",
+    "XmlListModel",
+    "PositionSource",
+    "Synchronizer",
 ];
 
 /// Whether `name` is a signal handler such as `onClicked`, whose body is not a binding.

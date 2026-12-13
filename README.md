@@ -364,6 +364,9 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   drawn in place of the style's look (the background across the control, the content item
   inside its paddings) and size templates that read `implicitBackgroundWidth` and the like.
   A StackView's `initialItem: Page { ... }` is drawn across the StackView.
+  A file whose root is a `Dialog`, `Popup`, `Menu`, `Drawer` or `ToolTip` opens and is drawn
+  as an open popup; a popup inside another object is kept as written text, since it only
+  shows when opened. `import "content"` makes that folder's files usable as components.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.

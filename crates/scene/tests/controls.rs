@@ -189,3 +189,19 @@ fn stack_view_initial_item_is_a_part() {
     let page = eval.bar_document(doc.root(), "initialItem").unwrap();
     assert_eq!(page.item(page.root()).unwrap().type_name, "Rectangle");
 }
+
+/// A Dialog or Popup file opens with its own root, while a popup inside another object
+/// stays as written text, since it isn't drawn until it opens.
+#[test]
+fn popup_roots_open_and_inner_popups_stay_as_text() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nDialog {\n    width: 300\n    height: 200\n    title: \"Settings\"\n    Label {\n        id: label\n        text: \"Hi\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.item(doc.root()).unwrap().type_name, "Dialog");
+    assert!(doc.find_by_name("label").is_some());
+    assert_eq!(doc.to_qml(), text);
+
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nItem {\n    width: 300\n    height: 200\n    Popup {\n        id: popup\n        Rectangle {\n            id: inside\n        }\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert!(doc.find_by_name("inside").is_none());
+    assert_eq!(doc.to_qml(), text);
+}

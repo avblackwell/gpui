@@ -518,3 +518,29 @@ fn singletons_read_enums_later_properties_and_each_other() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// `import "content"` makes a folder's files components, by its path from the file.
+#[test]
+fn directory_imports_find_a_folders_components() {
+    let dir = std::env::temp_dir().join(format!("dir-import-{}", std::process::id()));
+    let content = dir.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::write(
+        content.join("Card.qml"),
+        "import QtQuick\n\nRectangle {\n    width: 80\n    height: 40\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("main.qml");
+    let text = "import QtQuick\nimport \"content\"\n\nItem {\n    width: 200\n    height: 100\n    Card {\n        id: card\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("Card").is_some());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    let card = doc.find_by_name("card").unwrap().id;
+    let size = scene::Evaluator::new(&doc, None).geometry(card).size;
+    assert_eq!((size.x, size.y), (80., 40.));
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}

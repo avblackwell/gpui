@@ -421,13 +421,19 @@ pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
     let mut types = project_types(dir, base, stem.as_deref());
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let imports: Vec<&str> = crate::qml::header_imports(&text).collect();
-    if imports.is_empty() {
+    // `import "content"`: the components of a folder, by its path from this file.
+    let folders: Vec<(String, PathBuf)> = crate::qml::directory_imports(&text)
+        .into_iter()
+        .flat_map(|folder| folder_components(&dir.join(folder)))
+        .collect();
+    if imports.is_empty() && folders.is_empty() {
         return types;
     }
     let mut pending: Vec<(String, String)> = project_modules(dir)
         .into_iter()
         .filter(|(module, _)| imports.contains(&module.as_str()))
         .flat_map(|(_, files)| files)
+        .chain(folders)
         .filter(|(name, file)| {
             types.get(name).is_none() && file.as_path() != path && stem.as_deref() != Some(name)
         })

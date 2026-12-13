@@ -1064,6 +1064,29 @@ fn register_more(
             "Control",
             vec![num("Control", "padding", "Padding", 0.)],
         ),
+        ty(
+            CONTROLS,
+            true,
+            "AbstractButton",
+            vec![string("Button", "text", "Text", "")],
+        ),
+        // Popups open only as a file's root: elsewhere they are hidden until opened and
+        // kept as code. See `crate::controls::is_popup`.
+        ty(CONTROLS, true, "Popup", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "Dialog",
+            vec![string("Dialog", "title", "Title", "")],
+        ),
+        ty(CONTROLS, true, "Menu", vec![]),
+        ty(CONTROLS, true, "Drawer", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "ToolTip",
+            vec![string("Tool Tip", "text", "Text", "")],
+        ),
     ];
     for info in types {
         registry.register(info);
