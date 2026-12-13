@@ -109,6 +109,12 @@ impl Evaluator<'_> {
         Arranger::of(&self.doc.item(id)?.type_name)
     }
 
+    /// Whether `id` is a positioner or layout (`Row`, `ColumnLayout`, ...) that places its
+    /// children, so anchors and positions on them have no effect.
+    pub fn arranges_children(&self, id: ItemId) -> bool {
+        self.arranger(id).is_some()
+    }
+
     fn num(&self, id: ItemId, prop: &str) -> Option<f64> {
         self.raw(id, prop).as_number()
     }

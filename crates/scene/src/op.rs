@@ -138,6 +138,14 @@ pub enum Op {
         id: ItemId,
         flags: EditorFlags,
     },
+    /// Sets or removes a binding the model keeps as text, such as `anchors.left:
+    /// parent.left` or `anchors.margins: 8`. `name` is the dotted property name and
+    /// `value` the expression's source.
+    SetFileBinding {
+        id: ItemId,
+        name: String,
+        value: Option<String>,
+    },
     /// Replaces the whole document, as when its QML is edited as text. Item ids derive from
     /// QML ids, so items that keep their id stay the same item.
     ReplaceDocument {
@@ -308,7 +316,7 @@ impl Changes {
                 self.touched.insert(*id);
                 self.logic_changed = true;
             }
-            Op::SetEditorFlags { id, .. } => {
+            Op::SetEditorFlags { id, .. } | Op::SetFileBinding { id, .. } => {
                 self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
@@ -777,6 +785,30 @@ impl SceneDocument {
             }
             Op::ReplaceDocument { .. } => Ok(()),
             Op::SetEditorFlags { id, .. } => self.check_item(*id).map(|_| ()),
+            Op::SetFileBinding { id, name, value } => {
+                let item = self.check_item(*id)?;
+                let valid = !name.is_empty()
+                    && name.split('.').all(|part| {
+                        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    });
+                if !valid {
+                    return Err(OpError::InvalidName(name.clone()));
+                }
+                // Known properties are set with `SetProp`.
+                if self
+                    .types
+                    .get(&item.type_name)
+                    .is_some_and(|info| info.prop(name).is_some())
+                    || self.custom_property(*id, name).is_some()
+                {
+                    return Err(OpError::DuplicateName(name.clone()));
+                }
+                if value.as_ref().is_some_and(|v| v.trim().is_empty()) {
+                    return Err(OpError::InvalidName(name.clone()));
+                }
+                Ok(())
+            }
             Op::SetConnections { id, connections } => {
                 self.check_item(*id)?;
                 for c in connections {
@@ -1005,6 +1037,22 @@ impl SceneDocument {
                 id,
                 flags: std::mem::replace(&mut self.items.get_mut(&id).unwrap().editor, flags),
             },
+            Op::SetFileBinding { id, name, value } => {
+                let extras = &mut std::sync::Arc::make_mut(&mut self.qml)
+                    .items
+                    .entry(id)
+                    .or_default()
+                    .extras;
+                let old = match value {
+                    Some(value) => extras.insert(name.clone(), Expr::new(value.trim())),
+                    None => extras.remove(&name),
+                };
+                Op::SetFileBinding {
+                    id,
+                    name,
+                    value: old.map(|expr| expr.source),
+                }
+            }
             Op::ReplaceDocument { document } => {
                 let mut document = *document;
                 document.revision = self.revision;

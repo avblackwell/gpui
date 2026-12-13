@@ -579,12 +579,13 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                                 trailing: inner_member.trailing,
                             });
                         } else {
-                            draft
-                                .extras
-                                .push((inner_name.clone(), dedent(raw, inner_member.column)));
-                            draft.entries.push(DraftEntry::Done(Entry::Text {
+                            let read = dedent(raw, inner_member.column);
+                            draft.extras.push((inner_name.clone(), read.clone()));
+                            draft.entries.push(DraftEntry::Done(Entry::Extra {
                                 text: format!("{inner_name}: {raw}{}", inner_member.trailing),
                                 column: inner_member.column,
+                                name: inner_name,
+                                read,
                             }));
                         }
                     }
@@ -596,10 +597,14 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                 name,
                 value: Value::Expr(raw),
             } => {
-                draft
-                    .extras
-                    .push((name.to_string(), dedent(raw, member.column)));
-                draft.entries.push(text_entry(member));
+                let read = dedent(raw, member.column);
+                draft.extras.push((name.to_string(), read.clone()));
+                draft.entries.push(DraftEntry::Done(Entry::Extra {
+                    name: name.to_string(),
+                    read,
+                    text: format!("{}{}", member.text, member.trailing),
+                    column: member.column,
+                }));
             }
             MemberKind::Property {
                 name: "gradient",

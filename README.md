@@ -107,7 +107,18 @@ The window shows a sample scene from the shared document model:
   the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written
   to a hidden `.<name>.preview.qml` beside the file so relative images and imports resolve.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
-  and press Enter, drag a number's label to scrub it, ↺ resets a value.
+  and press Enter, drag a number's label to scrub it, ↺ resets a value. **Anchors** anchors
+  each side (top, bottom, left, right, centers, baseline) to the parent or a sibling: click a
+  side to turn it on, pick its target from the menu and click its line to cycle it. A new
+  anchor gets the margin that keeps the item where it is; type a margin or offset beside it,
+  or a shared Margins. Fill and Center fill or center the item in the chosen target, and Reset
+  removes every anchor and keeps the item where the anchors put it. Items inside a
+  positioner or layout cannot be anchored. With **several items selected**, Properties edits
+  the properties they all have (values that differ show "Mixed"; one edit sets them all, as
+  one undo step), and **Align and distribute** lines them up by edges or centers (to the
+  selection, the root or the first selected item) and spreads them evenly by edges, centers
+  or equal gaps (type a spacing for a fixed gap). Items placed by anchors or a positioner
+  stay where they are, with a note in the status bar.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, Live preview, the
   workspace picker, Views and Lock, and pick the state being edited (base or a
   named state such as `pressed`).
@@ -228,6 +239,7 @@ crates/studio/src/
   commands.rs      add, delete and reorder items; add the item an asset makes
   assets.rs        scanning the project's assets, image sizes, font names, importing files
   logic_commands.rs  edit connections, bindings and custom properties
+  layout_commands.rs  anchors and margins; align and distribute
   snap.rs          snapping lines, resizing from markers and rotation angles for the canvas
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes

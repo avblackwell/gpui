@@ -140,6 +140,7 @@ enum Out<'a> {
     Timeline(TimelineId),
     Custom(&'a str, Option<&'a Entry>),
     Connection(ConnectionId),
+    Extra(&'a str, Option<&'a Entry>),
 }
 
 struct Writer<'d> {
@@ -213,6 +214,7 @@ impl<'d> Writer<'d> {
                 Out::Timeline(id) => self.timeline(id, inner),
                 Out::Custom(name, entry) => self.custom(item, name, entry, inner),
                 Out::Connection(id) => self.connection(item, id, inner),
+                Out::Extra(name, entry) => self.extra(id, name, entry, inner),
             }
         }
         self.indent(depth);
@@ -264,6 +266,30 @@ impl<'d> Writer<'d> {
         }
     }
 
+    fn extra(&mut self, id: ItemId, name: &str, entry: Option<&Entry>, depth: usize) {
+        let Some(expr) = self
+            .doc
+            .qml
+            .items
+            .get(&id)
+            .and_then(|layout| layout.extras.get(name))
+        else {
+            return;
+        };
+        match entry {
+            Some(Entry::Extra {
+                read, text, column, ..
+            }) if *read == expr.source => {
+                let text = text.clone();
+                self.text_block(depth, &text, *column);
+            }
+            _ => {
+                let text = format!("{name}: {}", expr.source);
+                self.text_block(depth, &text, 0);
+            }
+        }
+    }
+
     fn value_text(&self, item: &Item, value: &PropValue) -> String {
         format_value(&item.type_name, value, |id| self.names.get(&id).cloned())
     }
@@ -307,6 +333,7 @@ impl<'d> Writer<'d> {
         let mut timelines_written = HashSet::new();
         let mut custom_written: HashSet<&str> = HashSet::new();
         let mut connections_written = HashSet::new();
+        let mut extras_written: HashSet<&str> = HashSet::new();
         let doc = self.doc;
         let write_default = is_root
             && (doc.default_state().is_some()
@@ -365,6 +392,13 @@ impl<'d> Writer<'d> {
                         plan.push(Out::Custom(name, Some(entry)));
                     }
                 }
+                Entry::Extra { name, .. } => {
+                    if layout.is_some_and(|l| l.extras.contains_key(name))
+                        && extras_written.insert(name.as_str())
+                    {
+                        plan.push(Out::Extra(name, Some(entry)));
+                    }
+                }
                 Entry::Connection(id) => {
                     if item.connections.iter().any(|c| c.id == *id)
                         && connections_written.insert(*id)
@@ -415,6 +449,26 @@ impl<'d> Writer<'d> {
             plan.splice(
                 at..at,
                 new_props.into_iter().map(|name| Out::Prop(name, None)),
+            );
+        }
+        // Bindings kept as text added since loading go after the properties.
+        let new_extras: Vec<&str> = layout
+            .map(|l| {
+                l.extras
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|name| !extras_written.contains(name))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !new_extras.is_empty() {
+            let at = plan
+                .iter()
+                .rposition(|out| matches!(out, Out::Prop(..) | Out::Id | Out::Extra(..)))
+                .map_or(0, |i| i + 1);
+            plan.splice(
+                at..at,
+                new_extras.into_iter().map(|name| Out::Extra(name, None)),
             );
         }
         if write_default && !has_default {
