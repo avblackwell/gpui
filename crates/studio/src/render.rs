@@ -213,12 +213,27 @@ impl SceneRenderer<'_> {
                     .collect(),
             );
         }
+        // A scrolled Flickable shows its content moved by contentX and contentY.
+        let offset = eval.content_offset(id);
+        let content_origin = Vec2 {
+            x: scene_rect.origin.x + offset.x,
+            y: scene_rect.origin.y + offset.y,
+        };
         let mut children: Vec<AnyElement> = eval
             .paint_order(id)
             .into_iter()
-            .filter_map(|child| self.render_item(child, scene_rect.origin, child_clip))
+            .filter_map(|child| self.render_item(child, content_origin, child_clip))
             .collect();
         children.extend(self.delegates(id, geometry.size));
+        if offset.x != 0. || offset.y != 0. {
+            let content = div()
+                .absolute()
+                .left(self.f(offset.x))
+                .top(self.f(offset.y))
+                .size_full()
+                .children(children);
+            return Some(el.child(content).into_any_element());
+        }
         Some(el.children(children).into_any_element())
     }
 

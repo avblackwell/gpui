@@ -271,6 +271,9 @@ impl Evaluator<'_> {
         let mut rect = self.geometry(id);
         let mut current = self.doc.item(id).and_then(|item| item.parent);
         while let Some(ancestor) = current {
+            let offset = self.content_offset(ancestor);
+            rect.origin.x += offset.x;
+            rect.origin.y += offset.y;
             if ancestor == self.doc.root() {
                 break;
             }
@@ -280,6 +283,22 @@ impl Evaluator<'_> {
             current = self.doc.item(ancestor).and_then(|item| item.parent);
         }
         rect
+    }
+
+    /// How far an item's children are moved from where they are placed: a Flickable
+    /// scrolled to `contentX` and `contentY` shows its content moved up and left.
+    pub fn content_offset(&self, id: ItemId) -> Vec2 {
+        let flickable = self
+            .doc
+            .item(id)
+            .is_some_and(|item| item.type_name == "Flickable");
+        if !flickable {
+            return Vec2 { x: 0., y: 0. };
+        }
+        Vec2 {
+            x: -self.num(id, "contentX").unwrap_or(0.),
+            y: -self.num(id, "contentY").unwrap_or(0.),
+        }
     }
 
     fn compute_axis(&self, id: ItemId, horizontal: bool) -> (f64, f64) {

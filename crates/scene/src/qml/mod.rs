@@ -384,6 +384,8 @@ pub(crate) fn format_value(
         PropValue::Bool(b) => b.to_string(),
         PropValue::String(s) | PropValue::Url(s) => quote(s),
         PropValue::Color(c) => quote(&c.to_hex()),
+        // Values such as `Qt.PointingHandCursor` carry their own qualifier.
+        PropValue::Enum(name) if name.contains('.') => name.clone(),
         PropValue::Enum(name) => format!("{type_name}.{name}"),
         PropValue::Point(v) => format!("Qt.point({}, {})", format_number(v.x), format_number(v.y)),
         PropValue::Size(v) => format!("Qt.size({}, {})", format_number(v.x), format_number(v.y)),
@@ -430,6 +432,7 @@ pub(crate) fn parse_value(
         K::Color => unquote(raw)
             .and_then(|text| Rgba::from_hex(&text))
             .map(PropValue::Color),
+        K::Enum(names) if names.contains(&raw) => Some(PropValue::Enum(raw.into())),
         K::Enum(names) => raw.rsplit_once('.').and_then(|(qualifier, name)| {
             let qualifier_ok = !qualifier.is_empty()
                 && qualifier

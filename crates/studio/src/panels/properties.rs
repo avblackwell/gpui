@@ -669,7 +669,11 @@ impl Properties {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                let shown = if mixed { "mixed".to_string() } else { current };
+                let shown = if mixed {
+                    "mixed".to_string()
+                } else {
+                    enum_label(&current)
+                };
                 clickable_value(prop, format!("{shown}  ▾")).on_click(cx.listener(
                     move |this, event: &gpui::ClickEvent, _, cx| {
                         this.menu = Some((event.position(), Menu::Enum(prop)));
@@ -1748,7 +1752,8 @@ impl Properties {
                     .and_then(|v| v.as_str().map(str::to_string));
                 for (ix, name) in names.iter().enumerate() {
                     let on = current.as_deref() == Some(*name);
-                    menu = menu.child(item(ix, checked(on, name), true).on_click(cx.listener(
+                    let label = enum_label(name);
+                    menu = menu.child(item(ix, checked(on, &label), true).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.menu = None;
                             this.set_value(prop, Some(PropValue::Enum((*name).into())), cx);
@@ -2548,6 +2553,12 @@ impl Render for Properties {
                 ))
             })
     }
+}
+
+/// An enum value as listed: without a `Qt.` or `Drag.` qualifier, so
+/// `Qt.LeftButton | Qt.RightButton` reads `LeftButton | RightButton`.
+fn enum_label(value: &str) -> String {
+    value.replace("Qt.", "").replace("Drag.", "")
 }
 
 #[cfg(test)]
