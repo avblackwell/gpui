@@ -627,6 +627,16 @@ impl CodeView {
         result
     }
 
+    /// Starts the preview, or restarts it if it runs, so that a change of recording takes
+    /// effect.
+    pub fn restart_preview(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if !(self.preview_on && self.preview.is_running()) {
+            return self.toggle_preview(cx);
+        }
+        let text = self.document.read(cx).scene().to_qml();
+        self.show_preview(&text, cx)
+    }
+
     fn show_preview(&mut self, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let path = self.document.read(cx).path().map(|p| p.to_path_buf());
         self.preview

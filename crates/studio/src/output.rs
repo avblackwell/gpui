@@ -9,6 +9,8 @@ use gpui::{Context, Task};
 
 /// The most lines kept; older ones drop off.
 const MAX_LINES: usize = 5000;
+/// The most frames kept for the performance monitor.
+const MAX_FRAMES: usize = 3000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -29,6 +31,8 @@ pub type Sink = Arc<Mutex<Vec<Line>>>;
 
 pub struct OutputLog {
     lines: VecDeque<Line>,
+    /// Frames the preview reported while the performance monitor records.
+    frames: VecDeque<crate::profiler::Sample>,
     sink: Sink,
     _collect: Task<()>,
 }
@@ -59,6 +63,7 @@ impl OutputLog {
         });
         Self {
             lines: VecDeque::new(),
+            frames: VecDeque::new(),
             sink,
             _collect: collect,
         }
@@ -88,7 +93,30 @@ impl OutputLog {
         cx.notify();
     }
 
+    /// The recorded frames, oldest first.
+    pub fn frames(&self) -> &VecDeque<crate::profiler::Sample> {
+        &self.frames
+    }
+
+    pub fn clear_frames(&mut self, cx: &mut Context<Self>) {
+        self.frames.clear();
+        cx.notify();
+    }
+
     fn push_line(&mut self, line: Line) {
+        // Qt's timing log feeds the performance monitor, not the log.
+        if line.source == Source::Preview && crate::profiler::is_timing_line(&line.text) {
+            if let Some(frame) = crate::profiler::parse_frame(&line.text) {
+                if self.frames.len() == MAX_FRAMES {
+                    self.frames.pop_front();
+                }
+                self.frames.push_back(crate::profiler::Sample {
+                    at: std::time::Instant::now(),
+                    frame,
+                });
+            }
+            return;
+        }
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
         }

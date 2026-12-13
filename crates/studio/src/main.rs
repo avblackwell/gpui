@@ -27,6 +27,7 @@ mod output;
 mod panels;
 mod placeholder;
 mod preferences;
+mod profiler;
 mod recent;
 mod render;
 mod selection;
