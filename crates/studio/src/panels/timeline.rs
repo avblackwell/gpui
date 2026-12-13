@@ -23,6 +23,7 @@ use scene::{
 
 use super::{small_button, track_drag};
 use crate::document::{DocEvent, Document};
+use crate::easing_editor::{EasingEditor, EasingTarget};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
 use crate::timeline_commands as commands;
@@ -74,6 +75,7 @@ enum Drag {
 
 pub struct Timeline {
     document: Entity<Document>,
+    easing_editor: Entity<EasingEditor>,
     focus_handle: FocusHandle,
     zoom: usize,
     selected: Option<KeyRef>,
@@ -97,13 +99,18 @@ fn fmt(n: f64) -> String {
 }
 
 impl Timeline {
-    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Document>,
+        easing_editor: Entity<EasingEditor>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.subscribe(&document, |this, _, _: &DocEvent, cx| {
             this.check_selection(cx);
             cx.notify();
         });
         Self {
             document,
+            easing_editor,
             focus_handle: cx.focus_handle(),
             zoom: DEFAULT_ZOOM,
             selected: None,
@@ -1107,6 +1114,7 @@ impl Timeline {
             }))
         };
         let muted = |text: String| div().text_color(theme::text_muted()).child(text);
+        let editor_key = key.clone();
         Some(
             div()
                 .flex()
@@ -1143,6 +1151,27 @@ impl Timeline {
                     key.clone(),
                     cx,
                 ))
+                .child(
+                    small_button("key-curve", "Edit curve…", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let Some(timeline) = this.document.read(cx).timeline() else {
+                                return;
+                            };
+                            let key = editor_key.clone();
+                            this.easing_editor.update(cx, |editor, cx| {
+                                editor.open(
+                                    EasingTarget::Keyframe {
+                                        timeline,
+                                        target: key.target,
+                                        property: key.property,
+                                        frame: key.frame,
+                                    },
+                                    cx,
+                                )
+                            });
+                        },
+                    )),
+                )
                 .child(
                     small_button("key-delete", "Delete", true).on_click(cx.listener(
                         |this, _, window, cx| this.delete_selected(&DeleteKeyframe, window, cx),

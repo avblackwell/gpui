@@ -10,6 +10,7 @@ use scene::{Easing, Op, SceneDocument, StateId, StateMatch, Transition, Transiti
 
 use super::{small_button, track_drag};
 use crate::document::{DocEvent, Document};
+use crate::easing_editor::{EasingEditor, EasingTarget};
 use crate::state_commands as commands;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
@@ -49,6 +50,7 @@ struct BarFields {
 
 pub struct TransitionsView {
     document: Entity<Document>,
+    easing_editor: Entity<EasingEditor>,
     selected: Option<TransitionId>,
     selected_bar: Option<usize>,
     zoom: usize,
@@ -58,13 +60,18 @@ pub struct TransitionsView {
 }
 
 impl TransitionsView {
-    pub fn new(document: Entity<Document>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Document>,
+        easing_editor: Entity<EasingEditor>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.subscribe(&document, |this, _, _: &DocEvent, cx| {
             this.sync_fields(cx);
             cx.notify();
         });
         Self {
             document,
+            easing_editor,
             selected: None,
             selected_bar: None,
             zoom: DEFAULT_ZOOM,
@@ -718,6 +725,21 @@ impl TransitionsView {
                 .child(previous)
                 .child(easing_label)
                 .child(next)
+                .child(
+                    small_button("easing-edit", "Edit curve…", true).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.easing_editor.update(cx, |editor, cx| {
+                                editor.open(
+                                    EasingTarget::TransitionBar {
+                                        transition: id,
+                                        index,
+                                    },
+                                    cx,
+                                )
+                            })
+                        },
+                    )),
+                )
                 .into_any_element(),
         )
     }
