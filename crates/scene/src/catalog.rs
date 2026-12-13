@@ -27,15 +27,24 @@ pub const GROUPS: &[&str] = &[
     "Containers",
     "Views",
     "Instancers",
+    "Logic Helpers",
 ];
 
 impl Component {
     /// A new detached item of this component at `(x, y)` in its parent, named uniquely
     /// for `doc`.
     pub fn instantiate(&self, doc: &SceneDocument, x: f64, y: f64) -> Item {
-        let mut item = Item::new(self.type_name, doc.unique_name(self.type_name))
-            .with_prop("x", PropValue::Number(x.round()))
-            .with_prop("y", PropValue::Number(y.round()));
+        let mut item = Item::new(self.type_name, doc.unique_name(self.type_name));
+        // A non-visual object has no position.
+        if doc
+            .types()
+            .get(self.type_name)
+            .is_none_or(|info| info.visual)
+        {
+            item = item
+                .with_prop("x", PropValue::Number(x.round()))
+                .with_prop("y", PropValue::Number(y.round()));
+        }
         for (prop, value) in &self.initial {
             item = item.with_prop(*prop, value.clone());
         }
@@ -337,6 +346,11 @@ fn build() -> Vec<Component> {
         ),
         entry("Instancers", "Loader", "Loader", size(200., 200.)),
     ]);
+    all.extend(
+        crate::logic_helper::TYPES
+            .iter()
+            .map(|(type_name, label)| entry("Logic Helpers", type_name, label, vec![])),
+    );
     // Group order, keeping each group's own order.
     all.sort_by_key(|c| GROUPS.iter().position(|g| *g == c.group));
     all

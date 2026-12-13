@@ -20,6 +20,11 @@ pub fn item_signals(doc: &SceneDocument, id: ItemId) -> Vec<String> {
         .get(&item.type_name)
         .map(|info| info.props.iter().map(|p| p.name.to_string()).collect())
         .unwrap_or_default();
+    props.extend(
+        scene::logic_helper::outputs(&item.type_name)
+            .iter()
+            .map(|p| p.to_string()),
+    );
     props.extend(item.custom.iter().map(|p| p.name.clone()));
     signals(&item.type_name, props)
 }
@@ -34,6 +39,11 @@ pub fn item_properties(doc: &SceneDocument, id: ItemId) -> Vec<String> {
         .get(&item.type_name)
         .map(|info| info.props.iter().map(|p| p.name.to_string()).collect())
         .unwrap_or_default();
+    props.extend(
+        scene::logic_helper::outputs(&item.type_name)
+            .iter()
+            .map(|p| p.to_string()),
+    );
     props.extend(item.custom.iter().map(|p| p.name.clone()));
     props
 }

@@ -18,6 +18,7 @@ pub mod eval;
 mod history;
 mod id;
 mod logic;
+pub mod logic_helper;
 mod op;
 mod qml;
 pub mod sample;

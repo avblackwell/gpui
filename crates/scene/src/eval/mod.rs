@@ -384,6 +384,9 @@ impl<'a> Evaluator<'a> {
             (id, "value", prop),
             || Value::Undefined,
             || {
+                if let Some(value) = self.logic_output(id, prop) {
+                    return value;
+                }
                 let declared = self.declared(id, prop).filter(|v| !v.is_undefined());
                 declared.unwrap_or_else(|| {
                     self.doc
@@ -451,10 +454,57 @@ impl<'a> Evaluator<'a> {
         let mut children: Vec<(f64, ItemId)> = item
             .children
             .iter()
+            .filter(|child| self.doc.type_info(**child).is_none_or(|info| info.visual))
             .map(|child| (self.raw(*child, "z").as_number().unwrap_or(0.), *child))
             .collect();
         children.sort_by(|a, b| a.0.total_cmp(&b.0));
         children.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// What a logic helper computes for `prop`, if `id` is one and `prop` is an output.
+    fn logic_output(&self, id: ItemId, prop: &str) -> Option<Value> {
+        let item = self.doc.item(id)?;
+        if !crate::logic_helper::is_output(&item.type_name, prop) {
+            return None;
+        }
+        let flag = |name| self.raw(id, name).truthy();
+        let num = |name| self.raw(id, name).to_number();
+        Some(match (item.type_name.as_str(), prop) {
+            ("AndOperator", _) => Value::Bool(flag("input01") && flag("input02")),
+            ("OrOperator", _) => Value::Bool(flag("input01") || flag("input02")),
+            ("NotOperator", _) => Value::Bool(!flag("input")),
+            ("MinMaxMapper", _) => {
+                let (input, min, max) = (num("input"), num("minimum"), num("maximum"));
+                let (above, below) = (input > max, input < min);
+                match prop {
+                    "output" => Value::Number(if above {
+                        max
+                    } else if below {
+                        min
+                    } else {
+                        input
+                    }),
+                    "aboveMaximum" => Value::Bool(above),
+                    "belowMinimum" => Value::Bool(below),
+                    _ => Value::Bool(above || below),
+                }
+            }
+            ("RangeMapper", _) => {
+                let (in_min, in_max) = (num("inputMinimum"), num("inputMaximum"));
+                let (out_min, out_max) = (num("outputMinimum"), num("outputMaximum"));
+                let span = in_max - in_min;
+                Value::Number(if span == 0. {
+                    out_min
+                } else {
+                    (num("input") - in_min) / span * (out_max - out_min) + out_min
+                })
+            }
+            ("StringMapper", _) => {
+                let decimals = num("decimals").clamp(0., 20.) as usize;
+                Value::String(format!("{:.*}", decimals, num("input")))
+            }
+            _ => return None,
+        })
     }
 
     /// A Rectangle's gradient as `(horizontal, stops)`, stops sorted by position.
@@ -491,6 +541,10 @@ impl<'a> Evaluator<'a> {
             .type_info(id)
             .is_some_and(|info| info.prop(name).is_some())
             || self.doc.file_binding(id, name).is_some()
+            || self
+                .doc
+                .item(id)
+                .is_some_and(|item| crate::logic_helper::is_output(&item.type_name, name))
     }
 
     fn has_group(&self, id: ItemId, name: &str) -> bool {

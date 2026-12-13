@@ -9,17 +9,22 @@ fn every_component_can_be_added_and_saved() {
     let mut doc = SceneDocument::new("Rectangle", "root");
     for component in catalog::components() {
         assert!(GROUPS.contains(&component.group), "{}", component.type_name);
-        let info = doc
+        let type_info = doc
             .types()
             .get(component.type_name)
-            .unwrap_or_else(|| panic!("{} is not registered", component.type_name))
-            .module;
+            .unwrap_or_else(|| panic!("{} is not registered", component.type_name));
+        let (info, visual) = (type_info.module, type_info.visual);
         assert!(!info.is_empty());
         let (id, ops) = component.insert_ops(&doc, doc.root(), 0, 10., 20.);
         doc.apply_all(ops)
             .unwrap_or_else(|err| panic!("adding {}: {err}", component.type_name));
         let item = doc.item(id).unwrap();
-        assert_eq!(item.props["x"], PropValue::Number(10.));
+        // Non-visual objects, such as logic helpers, have no position.
+        if visual {
+            assert_eq!(item.props["x"], PropValue::Number(10.));
+        } else {
+            assert!(!item.props.contains_key("x"));
+        }
         assert!(doc.has_import(info));
     }
 
@@ -32,7 +37,9 @@ fn every_component_can_be_added_and_saved() {
         types
     };
     assert_eq!(types(&loaded), types(&doc));
-    assert!(text.starts_with("import QtQuick\nimport QtQuick.Controls\nimport QtQuick.Layouts\n\n"));
+    assert!(text.starts_with(
+        "import QtQuick\nimport QtQuick.Controls\nimport QtQuick.Layouts\nimport QtQuick.Studio.LogicHelper\n\n"
+    ));
 }
 
 #[test]

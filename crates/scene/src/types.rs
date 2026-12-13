@@ -24,6 +24,9 @@ pub struct TypeInfo {
     /// dropped onto a container go inside it; dropped onto anything else, they go next
     /// to it.
     pub container: bool,
+    /// Whether instances are drawn and placed. Non-visual types, such as the logic
+    /// helpers, have no geometry: the canvas skips them and Navigator still lists them.
+    pub visual: bool,
     /// Inherited properties first, then the type's own.
     pub props: Vec<PropSpec>,
 }
@@ -120,6 +123,7 @@ impl TypeRegistry {
                     name,
                     module,
                     container,
+                    visual: true,
                     props,
                 }
             };
@@ -321,6 +325,9 @@ impl TypeRegistry {
             ],
         ));
         register_more(&mut registry, ty_in);
+        for info in crate::logic_helper::types() {
+            registry.register(info);
+        }
         registry
     }
 }

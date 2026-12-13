@@ -142,6 +142,11 @@ The window shows a sample scene from the shared document model:
   binds a property to `Collection.colors.name` and imports `Generated.DesignSystem`. Tokens
   are kept in the project's `Generated/DesignSystem` folder: `tokens.json`, plus a generated
   `qmldir` and a QML singleton per collection whose `currentTheme` picks the mode.
+- **Logic helpers** (Components › Logic Helpers, from `QtQuick.Studio.LogicHelper`): And,
+  Or and Not operators, Bidirectional Binding, and the Min Max, Range and String mappers.
+  They are non-visual objects: Navigator lists them, the canvas does not draw them, and
+  Properties shows their inputs plus a read-only Output section. Bind to their outputs
+  (`and1.output`, `mapper.text`) and the canvas follows as inputs change.
 - **Translations**: the Translations view lists the open file's strings marked with
   `qsTr("…")` or `qsTrId("…")`, with a field per language. Add languages by code (`fi`,
   `pt_BR`), click a language under Preview to show it on the canvas, Import or Export
