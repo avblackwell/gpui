@@ -173,6 +173,12 @@ pub struct Canvas {
     focus_handle: FocusHandle,
     /// The file last shown, to fit a newly shown file that does not fit the view.
     seen_file: u64,
+    /// The design running in Play mode, which clicks go to instead of selecting.
+    play: Option<crate::play::Play>,
+    /// Moves Play mode's timers on while it runs.
+    play_ticker: Option<gpui::Task<()>>,
+    /// Where Play mode's console messages go.
+    output: Option<crate::output::Sink>,
 }
 
 impl Canvas {
@@ -239,6 +245,18 @@ impl Canvas {
         selection: Entity<Selection>,
         cx: &mut Context<Self>,
     ) -> Self {
+        // An edit while playing starts the design again, as it now is.
+        cx.observe(&document, |this, document, cx| {
+            let stale = this
+                .play
+                .as_ref()
+                .is_some_and(|play| play.is_stale(document.read(cx).scene()));
+            if stale {
+                this.start_play(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             document,
             selection,
@@ -262,7 +280,117 @@ impl Canvas {
             color: 0,
             focus_handle: cx.focus_handle(),
             seen_file: 0,
+            play: None,
+            play_ticker: None,
+            output: None,
         }
+    }
+
+    /// Sends Play mode's console messages to the Output view.
+    pub fn set_output(&mut self, sink: crate::output::Sink) {
+        self.output = Some(sink);
+    }
+
+    /// Whether the 2D view runs the design (Play) rather than editing it (Design).
+    #[cfg(test)]
+    pub fn is_playing(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// Switches between Design and Play.
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.play.take().is_some() {
+            self.play_ticker = None;
+            self.gesture = None;
+        } else {
+            self.start_play(cx);
+        }
+        cx.notify();
+    }
+
+    /// Starts the design afresh, from the document as it is now.
+    fn start_play(&mut self, cx: &mut Context<Self>) {
+        let document = self.document.read(cx);
+        let dir = document
+            .path()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_path_buf());
+        let play = crate::play::Play::new(document.scene(), dir.as_deref());
+        let timers = play.runtime.has_timers();
+        self.play = Some(play);
+        self.gesture = None;
+        self.flush_play_messages();
+        self.play_ticker = timers.then(|| {
+            cx.spawn(async move |this, cx| {
+                const FRAME: web_time::Duration = web_time::Duration::from_millis(16);
+                let mut last = web_time::Instant::now();
+                loop {
+                    cx.background_executor().timer(FRAME).await;
+                    let now = web_time::Instant::now();
+                    // At least a frame, so a slow clock (or a test's) still moves on, and
+                    // at most a second, so a stall does not fire a burst.
+                    let ms = (now.duration_since(last).as_secs_f64() * 1000.)
+                        .clamp(FRAME.as_secs_f64() * 1000., 1000.);
+                    last = now;
+                    let alive = this.update(cx, |canvas, cx| {
+                        if let Some(play) = &mut canvas.play {
+                            play.runtime.advance(ms);
+                            canvas.flush_play_messages();
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
+    fn flush_play_messages(&mut self) {
+        let Some(play) = &mut self.play else { return };
+        let lines = play.messages();
+        if let Some(sink) = self.output.as_ref().filter(|_| !lines.is_empty()) {
+            sink.lock().unwrap().extend(lines);
+        }
+    }
+
+    /// The pointer went down in Play mode: the topmost MouseArea or button under it takes
+    /// the press.
+    fn play_press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let point = self.to_scene(position);
+        let Some(play) = &self.play else { return };
+        let document = self.document.read(cx);
+        let Some((id, target)) = play.target(document.scene(), &self.boxes, point) else {
+            return;
+        };
+        let origin = self
+            .box_of(id)
+            .map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        if let Some(play) = &mut self.play {
+            play.press(id, target, local);
+        }
+        self.flush_play_messages();
+        cx.notify();
+    }
+
+    /// The pointer came up in Play mode: the pressed item is clicked if the pointer is
+    /// still over it.
+    fn play_release(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let point = self.to_scene(position);
+        let Some(id) = self.play.as_ref().and_then(|play| play.pressed_item()) else {
+            return;
+        };
+        let pressed = self.box_of(id).copied();
+        let inside = pressed.is_some_and(|b| b.contains(point));
+        let origin = pressed.map_or((0., 0.), |b| (b.rect.origin.x, b.rect.origin.y));
+        let local = (point.0 - origin.0, point.1 - origin.1);
+        if let Some(play) = &mut self.play {
+            play.release(inside, local);
+        }
+        self.flush_play_messages();
+        cx.notify();
     }
 
     /// A window position in scene units.
@@ -534,6 +662,10 @@ impl Canvas {
                 start_pan: self.pan,
             });
             cx.notify();
+            return;
+        }
+        if self.play.is_some() {
+            self.play_press(event.position, cx);
             return;
         }
         let hit = self.hit_test(event.position);
@@ -1040,6 +1172,20 @@ impl Canvas {
                     .child(title),
             )
             .child(
+                // Runs the design here, with no Qt: clicks go to its MouseAreas and
+                // buttons instead of selecting.
+                toggle(
+                    "canvas-play",
+                    if self.play.is_some() {
+                        "■ Design"
+                    } else {
+                        "▶ Play"
+                    },
+                    self.play.is_some(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
+            )
+            .child(
                 toggle("canvas-snap", "Snap", self.snapping).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.snapping = !this.snapping;
@@ -1486,8 +1632,15 @@ impl Render for Canvas {
         };
         let root_id = document.scene().root();
         // An enabled timeline's values at the playhead win, as in Document::resolve.
-        let mut eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure)
+        let state = match &self.play {
+            Some(play) => play.runtime.state(),
+            None => document.active_state(),
+        };
+        let mut eval = Evaluator::with_measure(document.scene(), state, &measure)
             .with_timeline(document.timeline(), document.frame());
+        if let Some(play) = &self.play {
+            eval = play.apply(eval);
+        }
         if let Some((w, h)) = self.override_size {
             eval = eval
                 .with_override(root_id, "width", PropValue::Number(w))
@@ -1517,7 +1670,12 @@ impl Render for Canvas {
         self.boxes = renderer.boxes;
         self.locked = locked;
         let selection = self.selection.read(cx);
-        let selected: Vec<ItemId> = selection.items().to_vec();
+        // Play mode shows the design as it runs, without the editor's marks.
+        let selected: Vec<ItemId> = if self.play.is_some() {
+            Vec::new()
+        } else {
+            selection.items().to_vec()
+        };
 
         let root_size = eval.geometry(root_id).size;
         let (width, height) = ((root_size.x * zoom) as f32, (root_size.y * zoom) as f32);
@@ -1681,7 +1839,12 @@ impl Render for Canvas {
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.on_drag_end(window, cx)),
+                        cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                            if this.play.is_some() {
+                                this.play_release(event.position, cx);
+                            }
+                            this.on_drag_end(window, cx)
+                        }),
                     )
                     .on_mouse_up(
                         MouseButton::Middle,
@@ -1708,6 +1871,56 @@ mod tests {
 
     use crate::controls_paint::{self, Style};
     use crate::workspace::Workspace;
+
+    #[gpui::test]
+    fn play_mode_runs_click_handlers_without_qt(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        let text = "import QtQuick\n\nRectangle {\n    id: root\n    width: 400\n    height: 300\n    color: \"white\"\n    property int count: 0\n    function bump() { count += 1; console.log(\"count\", count) }\n\n    Rectangle {\n        id: button\n        width: 100\n        height: 100\n        color: area.pressed ? \"red\" : \"blue\"\n\n        MouseArea {\n            id: area\n            anchors.fill: parent\n            onClicked: root.bump()\n        }\n    }\n\n    Text {\n        id: label\n        y: 200\n        text: \"Count \" + root.count\n    }\n}\n";
+        std::fs::write(&file, text).unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let canvas = workspace.read_with(cx, |w, _| w.canvas().clone());
+        let (root, label) = document.read_with(cx, |doc, _| {
+            (
+                doc.scene().root(),
+                doc.scene().find_by_name("label").unwrap().id,
+            )
+        });
+        canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
+        cx.run_until_parked();
+        assert!(canvas.read_with(cx, |canvas, _| canvas.is_playing()));
+        let screen = cx.debug_bounds("canvas-screen").unwrap();
+        let k = f32::from(screen.size.width) / 400.;
+        let inside = gpui::point(
+            screen.origin.x + gpui::px(50. * k),
+            screen.origin.y + gpui::px(50. * k),
+        );
+        for _ in 0..2 {
+            cx.simulate_mouse_down(inside, gpui::MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(inside, gpui::MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        }
+        canvas.read_with(cx, |canvas, _| {
+            let play = canvas.play.as_ref().unwrap();
+            assert_eq!(play.runtime.value(root, "count"), scene::Value::Number(2.));
+            assert_eq!(
+                play.runtime.value(label, "text"),
+                scene::Value::String("Count 2".into())
+            );
+        });
+        // A click on the canvas in Play mode does not select, and the file is unchanged.
+        document.read_with(cx, |doc, cx| {
+            assert!(doc.selection().read(cx).items().is_empty());
+            assert_eq!(doc.scene().to_qml(), text);
+        });
+        // Back in Design mode, the design shows as the file has it.
+        canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
+        assert!(!canvas.read_with(cx, |canvas, _| canvas.is_playing()));
+    }
 
     #[gpui::test]
     fn a_path_views_points_are_dragged_on_the_canvas(cx: &mut TestAppContext) {

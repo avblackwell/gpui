@@ -134,6 +134,18 @@ The window shows a sample scene from the shared document model:
   (Jump to Code) shows the selected item's code. For `.ui.qml` files, the UI file rules
   are checked as you type (no functions, JavaScript blocks, signal handlers or `.js`
   imports, and states only on the root) and listed below the code; click one to go there.
+- **Play** (▶ Play in the 2D view's header): runs the design right on the canvas, with no
+  Qt installed, on the desktop and in the browser build. Clicks go to the design's
+  MouseAreas and buttons instead of selecting: their handlers (`onClicked: ...`,
+  `Connections`), the file's `function`s and `signal`s, `Component.onCompleted`,
+  `onXChanged` handlers, `Timer`s, imported `.js` files, `Qt.binding`, `Qt.callLater` and
+  states' `when` conditions run in an embedded JavaScript engine (the `runtime` crate), and
+  what they change shows at once. A value a handler writes breaks that property's binding,
+  as in Qt; bindings that call the file's functions run again when what they read changes.
+  Buttons set `pressed` while held, and check boxes, switches, radio and tab buttons
+  toggle `checked`. `console.log` and errors go to the Output view. Editing the design starts it
+  again; ■ Design goes back to editing. The file is never changed. Not yet run: animations
+  and transitions, hover, dragging, the wheel and keys, and typing into text fields.
 - **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
   restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
   the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written

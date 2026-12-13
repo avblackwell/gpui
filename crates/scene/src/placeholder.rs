@@ -213,6 +213,8 @@ pub struct ScriptObject {
     pub properties: Vec<(String, String, String)>,
     /// `function name(...) { ... }` members, verbatim.
     pub functions: Vec<String>,
+    /// `signal name(type arg, ...)` declarations, verbatim.
+    pub signals: Vec<String>,
     /// Handlers such as `Component.onCompleted` or `onSpeedChanged`, with their source.
     pub handlers: Vec<(String, String)>,
     /// The timers it holds, as nested objects or in properties.
@@ -236,7 +238,7 @@ fn is_handler(name: &str) -> bool {
         && last[2..].starts_with(|c: char| c.is_ascii_uppercase())
 }
 
-fn script_object(object: &Object<'_>, out: &mut ScriptObject) {
+pub(crate) fn script_object(object: &Object<'_>, out: &mut ScriptObject) {
     for node in &object.nodes {
         let Node::Member(member) = node else { continue };
         match &member.kind {
@@ -298,6 +300,8 @@ fn script_object(object: &Object<'_>, out: &mut ScriptObject) {
                 let text = member.text.trim();
                 if text.starts_with("function ") {
                     out.functions.push(text.to_string());
+                } else if text.starts_with("signal ") {
+                    out.signals.push(text.to_string());
                 } else if let Some(property) = CustomProperty::parse(text) {
                     let source = property.value.map(|e| e.source).unwrap_or_default();
                     // `property Timer tick: Timer { ... }` holds an object.

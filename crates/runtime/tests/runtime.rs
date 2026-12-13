@@ -1,0 +1,329 @@
+//! Running designs: handlers, functions, bindings, timers and states, with no Qt.
+
+use runtime::Runtime;
+use scene::{ItemId, SceneDocument, Value};
+use serde_json::json;
+
+fn load(text: &str) -> SceneDocument {
+    SceneDocument::from_qml(text).unwrap().document
+}
+
+fn id(doc: &SceneDocument, name: &str) -> ItemId {
+    doc.find_by_name(name)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .id
+}
+
+fn quiet(runtime: &mut Runtime) {
+    let messages = runtime.take_messages();
+    assert!(messages.is_empty(), "{messages:#?}");
+}
+
+#[test]
+fn a_click_runs_the_handler_and_breaks_the_binding() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 200
+    height: 100
+    color: area.pressed ? "red" : "blue"
+    property int count: 0
+
+    Text {
+        id: label
+        text: "Clicked " + root.count + " times"
+    }
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        onClicked: {
+            root.count += 1
+            label.x = 50
+        }
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (root, label, area) = (doc.root(), id(&doc, "label"), id(&doc, "area"));
+    assert_eq!(
+        rt.value(label, "text"),
+        Value::String("Clicked 0 times".into())
+    );
+    assert!(rt.handles(area, "clicked"));
+    rt.emit(area, "clicked", &[json!({"x": 1, "y": 1})]);
+    rt.emit(area, "clicked", &[json!({"x": 1, "y": 1})]);
+    quiet(&mut rt);
+    assert_eq!(rt.value(root, "count"), Value::Number(2.));
+    // The evaluator's own binding follows the value code wrote.
+    assert_eq!(
+        rt.value(label, "text"),
+        Value::String("Clicked 2 times".into())
+    );
+    assert_eq!(rt.value(label, "x"), Value::Number(50.));
+    rt.input(area, "pressed", json!(true));
+    assert_eq!(
+        rt.value(root, "color").to_color(),
+        Some(scene::Rgba::rgb(0xff0000))
+    );
+}
+
+#[test]
+fn functions_run_from_handlers_and_bindings() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    id: root
+    width: 300
+    height: 200
+    property real speed: 10
+    function double(v: real): real { return v * 2 }
+    function reset() { speed = 0 }
+
+    Text {
+        id: label
+        text: "Speed " + double(root.speed)
+    }
+
+    MouseArea {
+        id: area
+        onClicked: root.reset()
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (label, area) = (id(&doc, "label"), id(&doc, "area"));
+    assert_eq!(rt.value(label, "text"), Value::String("Speed 20".into()));
+    rt.emit(area, "clicked", &[json!({})]);
+    quiet(&mut rt);
+    // The binding read `speed`, so it ran again when the handler changed it.
+    assert_eq!(rt.value(label, "text"), Value::String("Speed 0".into()));
+}
+
+#[test]
+fn signals_change_handlers_and_completed_run() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    id: root
+    property int level: 1
+    property string log: ""
+    signal picked(int index, string name)
+    onPicked: log = log + name + index
+    onLevelChanged: log = log + "L" + level
+    Component.onCompleted: { level = 3; picked(7, "a") }
+
+    Item {
+        id: child
+        Component.onCompleted: console.log("child ready", root.level)
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    let root = doc.root();
+    let messages = rt.take_messages();
+    assert_eq!(messages, ["child ready 3"]);
+    assert_eq!(rt.value(root, "level"), Value::Number(3.));
+    // The change handler runs once things settle, after the signal's own handler.
+    assert_eq!(rt.value(root, "log"), Value::String("a7L3".into()));
+}
+
+#[test]
+fn connections_and_states_follow_signals() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 100
+    height: 100
+    color: "white"
+    state: ""
+
+    MouseArea {
+        id: area
+        anchors.fill: parent
+    }
+
+    Connections {
+        target: area
+        function onClicked(mouse) { root.state = root.state === "on" ? "" : "on" }
+    }
+
+    states: [
+        State {
+            name: "on"
+            PropertyChanges {
+                target: root
+                color: "green"
+            }
+        }
+    ]
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (root, area) = (doc.root(), id(&doc, "area"));
+    assert!(rt.handles(area, "clicked"));
+    rt.emit(area, "clicked", &[json!({})]);
+    quiet(&mut rt);
+    let on = doc.states().iter().find(|s| s.name == "on").unwrap().id;
+    assert_eq!(rt.state(), Some(on));
+    assert_eq!(
+        rt.value(root, "color").to_color(),
+        Some(scene::Rgba::rgb(0x008000))
+    );
+    rt.emit(area, "clicked", &[json!({})]);
+    assert_eq!(rt.state(), None);
+}
+
+#[test]
+fn when_conditions_pick_the_state() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 100
+    height: 100
+    property bool active: false
+    color: "white"
+
+    states: [
+        State {
+            name: "active"
+            when: root.active
+            PropertyChanges {
+                target: root
+                color: "red"
+            }
+        }
+    ]
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    assert_eq!(rt.state(), None);
+    rt.input(doc.root(), "active", json!(true));
+    quiet(&mut rt);
+    assert_eq!(
+        rt.value(doc.root(), "state"),
+        Value::String("active".into())
+    );
+}
+
+#[test]
+fn timers_fire_as_the_clock_moves() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    id: root
+    property int ticks: 0
+
+    Text {
+        id: label
+        text: root.ticks
+    }
+
+    Timer {
+        id: tick
+        interval: 100
+        running: root.ticks < 3
+        repeat: true
+        onTriggered: root.ticks++
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    assert!(rt.has_timers());
+    // The first step starts the timer; then it fires every 100 ms until its binding
+    // stops it.
+    for _ in 0..10 {
+        rt.advance(100.);
+    }
+    quiet(&mut rt);
+    assert_eq!(rt.value(doc.root(), "ticks"), Value::Number(3.));
+    assert!(!rt.timers_running());
+    assert_eq!(rt.value(id(&doc, "label"), "text").to_text(), "3");
+}
+
+#[test]
+fn imported_scripts_and_errors() {
+    let dir = std::env::temp_dir().join(format!("runtime-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("logic.js"),
+        ".pragma library\nfunction greet(name) {\n    return \"Hi \" + name;\n}\n",
+    )
+    .unwrap();
+    let doc = load(
+        r#"import QtQuick
+import "logic.js" as Logic
+
+Item {
+    id: root
+    Text {
+        id: label
+        text: Logic.greet("Ada")
+    }
+    MouseArea {
+        id: area
+        onClicked: missing.call()
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, Some(&dir));
+    quiet(&mut rt);
+    assert_eq!(
+        rt.value(id(&doc, "label"), "text"),
+        Value::String("Hi Ada".into())
+    );
+    rt.emit(id(&doc, "area"), "clicked", &[json!({})]);
+    let messages = rt.take_messages();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("error: area.onClicked"),
+        "{messages:?}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_file_is_not_changed() {
+    let text = r#"import QtQuick
+
+Item {
+    id: root
+    signal done
+    function f() { return 1 }
+    onDone: console.log("done")
+
+    Timer {
+        interval: 10
+    }
+}
+"#;
+    let doc = load(text);
+    let _ = Runtime::new(&doc, None);
+    assert_eq!(doc.to_qml(), text);
+    let script = doc.item_script(doc.root());
+    assert_eq!(script.signals, ["signal done"]);
+    assert_eq!(script.functions, ["function f() { return 1 }"]);
+    assert_eq!(script.handlers.len(), 1);
+    assert_eq!(script.timers.len(), 1);
+}

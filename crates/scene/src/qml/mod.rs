@@ -284,6 +284,48 @@ impl SceneDocument {
         })
     }
 
+    /// The code an item runs, read from the members the model keeps as text: its
+    /// `function`s, `signal` declarations, signal handlers (`onClicked: ...`,
+    /// `Component.onCompleted: ...`, `onWidthChanged: ...`) and `Timer`s. The file is not
+    /// changed: these members are still written back exactly as read.
+    pub fn item_script(&self, id: ItemId) -> crate::placeholder::ScriptObject {
+        let mut out = crate::placeholder::ScriptObject::default();
+        let Some(layout) = self.qml.items.get(&id) else {
+            return out;
+        };
+        let members: Vec<&str> = layout
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Text { text, .. } => Some(text.as_str()),
+                Entry::Extra { name, text, .. }
+                    if crate::logic::signal_of(name.rsplit('.').next().unwrap_or(name))
+                        .is_some() =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let read = |members: &[&str], out: &mut crate::placeholder::ScriptObject| {
+            let text = format!("QtObject {{\n{}\n}}\n", members.join("\n"));
+            match syntax::parse(&text) {
+                Ok(file) => {
+                    crate::placeholder::script_object(&file.root, out);
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+        // One member that does not read (a stray comment end, say) leaves the others.
+        if !read(&members, &mut out) {
+            for member in &members {
+                read(std::slice::from_ref(member), &mut out);
+            }
+        }
+        out
+    }
+
     /// The type names of child objects kept as text because the model does not know
     /// their type, such as `Gizmo { ... }`.
     pub fn kept_objects(&self, id: ItemId) -> Vec<String> {

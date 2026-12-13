@@ -255,7 +255,8 @@ impl Workspace {
         let sink = output.read(cx).sink();
         placeholders.update(cx, |store, _| store.set_output(sink));
         canvas.update(cx, |canvas, cx| {
-            canvas.set_placeholders(placeholders.clone(), cx)
+            canvas.set_placeholders(placeholders.clone(), cx);
+            canvas.set_output(output.read(cx).sink());
         });
         // Every status bar message goes to the output log too.
         let mut reported = 0;
@@ -387,6 +388,11 @@ impl Workspace {
             visits: crate::run::Visits::default(),
             file_menu: false,
         }
+    }
+
+    #[cfg(test)]
+    pub fn canvas(&self) -> &Entity<Canvas> {
+        &self.canvas
     }
 
     #[cfg(any(test, target_family = "wasm"))]

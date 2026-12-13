@@ -40,6 +40,7 @@ mod output;
 mod panels;
 mod placeholder;
 mod platform;
+mod play;
 mod preferences;
 mod profiler;
 mod recent;
