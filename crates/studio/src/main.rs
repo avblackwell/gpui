@@ -3,6 +3,7 @@
 mod actions;
 mod annotation_editor;
 mod assets;
+mod blur_paint;
 mod bridge_import;
 mod clipboard;
 mod code;

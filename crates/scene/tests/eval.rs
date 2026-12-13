@@ -408,3 +408,16 @@ Rectangle {
         Some(&scene::PropValue::Number(640.))
     );
 }
+
+#[test]
+fn a_border_color_alone_draws_a_one_pixel_border_like_qt() {
+    let doc = load(
+        "import QtQuick\n\nItem {\n    Rectangle { id: plain }\n    Rectangle { id: colored; border.color: \"red\" }\n    Rectangle { id: wide; border.width: 4 }\n    Rectangle { id: none; border.color: \"red\"; border.width: 0 }\n}\n",
+    );
+    let eval = Evaluator::new(&doc, None);
+    let width = |name: &str| eval.border_width(id(&doc, name));
+    assert_eq!(width("plain"), 0.);
+    assert_eq!(width("colored"), 1.);
+    assert_eq!(width("wide"), 4.);
+    assert_eq!(width("none"), 0.);
+}

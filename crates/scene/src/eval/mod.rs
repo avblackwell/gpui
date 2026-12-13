@@ -579,6 +579,34 @@ impl<'a> Evaluator<'a> {
         self.value(id, prop).as_number()
     }
 
+    /// Whether `prop` is given a value in the file, the current state or an override,
+    /// rather than left at its default.
+    pub fn is_given(&self, id: ItemId, prop: &str) -> bool {
+        let key = (id, prop.to_string());
+        self.overrides.contains_key(&key)
+            || self
+                .doc
+                .item(id)
+                .is_some_and(|item| item.props.contains_key(prop))
+            || self.doc.state_chain(self.state).into_iter().any(|state| {
+                self.doc
+                    .state(state)
+                    .is_some_and(|s| s.overrides.contains_key(&key))
+            })
+    }
+
+    /// A Rectangle's border width as Qt draws it: there is no border until
+    /// `border.width` or `border.color` is set, and then its width defaults to 1.
+    pub fn border_width(&self, id: ItemId) -> f64 {
+        if self.is_given(id, "border.width") {
+            self.number(id, "border.width").unwrap_or(0.).max(0.)
+        } else if self.is_given(id, "border.color") {
+            1.
+        } else {
+            0.
+        }
+    }
+
     pub fn bool(&self, id: ItemId, prop: &str) -> Option<bool> {
         let value = self.value(id, prop);
         (!value.is_undefined()).then(|| value.truthy())
