@@ -15,6 +15,7 @@ mod easing_editor;
 mod files;
 mod gradient_editor;
 mod graph;
+mod handoff;
 mod help;
 mod layout_commands;
 mod list_model_editor;

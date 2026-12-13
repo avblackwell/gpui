@@ -335,6 +335,33 @@ impl Workspace {
         &self.components
     }
 
+    /// Writes the project's CMake build files and entry points (File > Generate Build
+    /// Files), and says what was written in Output.
+    pub fn generate_build_files(&mut self, cx: &mut Context<Self>) {
+        let project = self
+            .document
+            .read(cx)
+            .path()
+            .and_then(crate::handoff::find_project);
+        let result = match project {
+            Some(project) => crate::handoff::write(&project).map(|written| written.summary()),
+            None => Err(
+                "The open file is not in a project: no .qmlproject in its folder or above.".into(),
+            ),
+        };
+        let (error, text) = match result {
+            Ok(summary) => (false, summary),
+            Err(message) => (true, message),
+        };
+        self.output.update(cx, |log, cx| {
+            log.push(crate::output::Source::Editor, error, text.clone(), cx)
+        });
+        if error {
+            self.document
+                .update(cx, |doc, cx| doc.report_error(text, cx));
+        }
+    }
+
     #[cfg(test)]
     pub fn output(&self) -> &Entity<crate::output::OutputLog> {
         &self.output
@@ -897,6 +924,11 @@ impl Render for Workspace {
                         )
                     });
                     cx.open_url(&url);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::GenerateBuildFiles, _, cx| {
+                    this.generate_build_files(cx);
                 }),
             )
             .on_action(

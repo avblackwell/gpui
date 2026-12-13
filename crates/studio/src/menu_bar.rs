@@ -53,6 +53,11 @@ pub fn menus() -> Vec<MenuSpec> {
                 Separator,
                 cmd("Open...", Some("ctrl-o"), OpenFile),
                 cmd("Import Design (Qt Bridge)...", None, ImportDesign),
+                cmd(
+                    "Generate Build Files (CMake, Python)",
+                    None,
+                    GenerateBuildFiles,
+                ),
                 Separator,
                 cmd("Save", Some("ctrl-s"), Save),
                 cmd("Save As...", Some("ctrl-shift-s"), SaveAs),
