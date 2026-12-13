@@ -92,6 +92,8 @@ struct Host {
     behavior_changes: Vec<((ItemId, String), Value)>,
     /// Whether changes start Behaviors: not while animations themselves write.
     capture: bool,
+    /// ListModels' elements as code left them.
+    lists: HashMap<ItemId, Vec<scene::list_model::ListElement>>,
 }
 
 impl Drop for Host {
@@ -118,6 +120,7 @@ impl Host {
             behaviors: Default::default(),
             behavior_changes: Vec::new(),
             capture: true,
+            lists: HashMap::new(),
         };
         let root = host.doc().root();
         let mut items = vec![root];
@@ -157,6 +160,9 @@ impl Host {
             let mut eval = Evaluator::new(self.doc(), self.state).with_timeline(timeline, frame);
             for ((id, prop), value) in self.overrides.iter().chain(&self.animated) {
                 eval = eval.with_override(*id, prop, value.clone());
+            }
+            for (id, elements) in &self.lists {
+                eval = eval.with_list(*id, elements.clone());
             }
             self.eval = Some(eval.with_default_root_size());
         }
@@ -320,6 +326,56 @@ impl Host {
                 }
             }
         }
+        self.changed();
+    }
+
+    /// A ListModel's elements as JSON rows, each role's value worked out.
+    fn rows(&mut self, i: usize) -> String {
+        let Some(&id) = self.items.get(i) else {
+            return String::new();
+        };
+        let Some(elements) = self.doc().list_elements(id) else {
+            return "[]".into();
+        };
+        let eval = self.eval();
+        let rows: Vec<Json> = elements
+            .iter()
+            .map(|element| {
+                let row: serde_json::Map<String, Json> = element
+                    .iter()
+                    .map(|(role, source)| {
+                        let value = match eval.eval(id, source) {
+                            Value::Number(n) => json!(n),
+                            Value::Bool(b) => json!(b),
+                            Value::Color(c) => json!(c.to_hex()),
+                            Value::Undefined | Value::Null => Json::Null,
+                            other => json!(other.to_text()),
+                        };
+                        (role.clone(), value)
+                    })
+                    .collect();
+                Json::Object(row)
+            })
+            .collect();
+        Json::Array(rows).to_string()
+    }
+
+    /// Shows a ListModel's rows as code left them.
+    fn set_rows(&mut self, i: usize, rows: &str) {
+        let Some(&id) = self.items.get(i) else { return };
+        let Ok(Json::Array(rows)) = serde_json::from_str::<Json>(rows) else {
+            return;
+        };
+        let elements = rows
+            .iter()
+            .filter_map(Json::as_object)
+            .map(|row| {
+                row.iter()
+                    .map(|(role, value)| (role.clone(), value.to_string()))
+                    .collect()
+            })
+            .collect();
+        self.lists.insert(id, elements);
         self.changed();
     }
 
@@ -496,6 +552,8 @@ fn builtin_params(type_name: &str, signal: &str) -> &'static str {
         (_, "wheel") => "wheel",
         ("TapHandler", "tapped" | "singleTapped" | "doubleTapped") => "eventPoint, button",
         (_, "linkActivated" | "linkHovered") => "link",
+        ("ComboBox", "activated" | "highlighted") => "index",
+        ("ComboBox", "accepted") => "",
         _ if signal.starts_with("keys.") => "event",
         _ => "",
     }
@@ -561,7 +619,7 @@ impl Runtime {
 
     fn register(context: &mut Context, host: &Rc<RefCell<Host>>) {
         let h = host.clone();
-        // SAFETY (all four): the closures capture only an `Rc` to the host, which holds no
+        // SAFETY (all of them): the closures capture only an `Rc` to the host, which holds no
         // garbage-collected values, so there is nothing for the collector to trace.
         let get = unsafe {
             NativeFunction::from_closure(move |_, args, context| {
@@ -597,11 +655,29 @@ impl Runtime {
                 Ok(JsValue::from(JsString::from(out.as_str())))
             })
         };
+        let h = host.clone();
+        let rows = unsafe {
+            NativeFunction::from_closure(move |_, args, _| {
+                let out = h.borrow_mut().rows(index_arg(args, 0));
+                Ok(JsValue::from(JsString::from(out.as_str())))
+            })
+        };
+        let h = host.clone();
+        let set_rows = unsafe {
+            NativeFunction::from_closure(move |_, args, context| {
+                let i = index_arg(args, 0);
+                let rows = text_arg(args, 1, context);
+                h.borrow_mut().set_rows(i, &rows);
+                Ok(JsValue::undefined())
+            })
+        };
         for (name, length, function) in [
             ("__host_get", 2, get),
             ("__host_set", 3, set),
             ("__host_has", 2, has),
             ("__host_global", 1, global),
+            ("__host_rows", 1, rows),
+            ("__host_set_rows", 2, set_rows),
         ] {
             context
                 .register_global_callable(JsString::from(name), length, function)
@@ -764,6 +840,16 @@ impl Runtime {
                         Some(s) => format!("keys.{s}"),
                         None => continue,
                     },
+                    // A group's own signals and changes: `first.onMoved`,
+                    // `drag.onActiveChanged`.
+                    Some((group, handler))
+                        if group.starts_with(|c: char| c.is_ascii_lowercase()) =>
+                    {
+                        match scene::signal_of(handler) {
+                            Some(s) => format!("{group}.{s}"),
+                            None => continue,
+                        }
+                    }
                     Some(_) => continue,
                     None => match scene::signal_of(name) {
                         Some(s) => s,
@@ -823,14 +909,22 @@ impl Runtime {
 
         // Bindings the evaluator cannot work out run here.
         let eval = Evaluator::new(doc, None);
+        // ListModels change from code (`fruits.get(0).name`), which only the engine sees.
+        let lists: Vec<&str> = doc
+            .items()
+            .filter(|item| item.type_name == scene::list_model::LIST_MODEL && !item.name.is_empty())
+            .map(|item| item.name.as_str())
+            .collect();
         let needs_engine = |source: &str| {
             let words: Vec<&str> = source
                 .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
                 .filter(|w| !w.is_empty())
                 .collect();
-            words
-                .iter()
-                .any(|w| functions.iter().any(|f| f == w) || namespaces.iter().any(|n| n == w))
+            words.iter().any(|w| {
+                functions.iter().any(|f| f == w)
+                    || namespaces.iter().any(|n| n == w)
+                    || lists.contains(w)
+            })
         };
         for (i, id) in items.iter().enumerate() {
             let item = doc.item(*id).expect("listed");
@@ -974,10 +1068,12 @@ impl Runtime {
 
     /// Delivers a key to the focused item and on up its parents until a handler accepts
     /// it. `key` is Qt's name for it (`Key_Return`, `Key_A`), `text` what it types, and
-    /// `pressed` whether it went down (else up).
-    pub fn key(&mut self, key: &str, text: &str, modifiers: i64, pressed: bool) {
+    /// `pressed` whether it went down (else up). Whether a handler accepted it.
+    pub fn key(&mut self, key: &str, text: &str, modifiers: i64, pressed: bool) -> bool {
         let id = self.focused();
-        let Some(i) = self.index(id) else { return };
+        let Some(i) = self.index(id) else {
+            return false;
+        };
         let specific = if pressed { specific_key(key) } else { None };
         let event = json!({
             "key": key,
@@ -986,12 +1082,22 @@ impl Runtime {
             "isAutoRepeat": false,
             "count": 1,
         });
-        self.call(&format!(
-            "__key({i}, {}, {}, {});",
-            quote(if pressed { "pressed" } else { "released" }),
-            specific.map_or("null".to_string(), quote),
-            quote(&event.to_string())
-        ));
+        let accepted = self
+            .call(&format!(
+                "__key({i}, {}, {}, {});",
+                quote(if pressed { "pressed" } else { "released" }),
+                specific.map_or("null".to_string(), quote),
+                quote(&event.to_string())
+            ))
+            .is_some_and(|v| v.to_boolean());
+        self.after_change();
+        accepted
+    }
+
+    /// Gives `id` the keyboard focus, as `forceActiveFocus()` does.
+    pub fn focus(&mut self, id: ItemId) {
+        let Some(i) = self.index(id) else { return };
+        self.call(&format!("__setFocus({i});"));
         self.after_change();
     }
 
@@ -1010,6 +1116,16 @@ impl Runtime {
     /// it does.
     pub fn needs_clock(&self) -> bool {
         self.timers || self.motion.needs_clock()
+    }
+
+    /// ListModels whose elements code changed, as it left them.
+    pub fn lists(&self) -> Vec<(ItemId, Vec<scene::list_model::ListElement>)> {
+        self.host
+            .borrow()
+            .lists
+            .iter()
+            .map(|(id, elements)| (*id, elements.clone()))
+            .collect()
     }
 
     /// The timeline that drives its properties and the frame it is at.

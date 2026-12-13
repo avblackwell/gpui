@@ -10,6 +10,8 @@
 //   __host_has(i, name)        -> whether object i has a property `name`
 //   __host_global(name)        -> an encoded document global (simulated data), or ""
 //   __host_count()             -> how many objects the document has
+//   __host_rows(i)             -> a ListModel's elements as JSON, as the file has them
+//   __host_set_rows(i, json)   -> shows a ListModel's elements as code left them
 
 var __log = [];
 function __text(args) {
@@ -192,6 +194,83 @@ function __input(i, k, v) {
     __dirty = true;
 }
 
+// ListModels: their elements live here once code reads them, and go back to the host
+// whenever code changes them, so views show the change.
+var __rows = {};
+function __rowsOf(i) {
+    if (!__rows[i]) {
+        var text = __host_rows(i);
+        __rows[i] = text ? JSON.parse(text) : [];
+    }
+    if (__deps) __deps.push([i, '__version']);
+    return __rows[i];
+}
+function __rowsChanged(i) {
+    __assigned[i].__version = (__assigned[i].__version || 0) + 1;
+    __host_set_rows(i, JSON.stringify(__rows[i]));
+    __input(i, 'count', __rows[i].length);
+}
+function __copyRow(o) {
+    var row = {};
+    for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) row[k] = o[k];
+    return row;
+}
+var __listMethods = {
+    count: function (i) { return __rowsOf(i).length; },
+    get: function (i) {
+        return function (n) {
+            var row = __rowsOf(i)[n];
+            if (!row) return undefined;
+            return new Proxy(row, {
+                get: function (t, k) { return t[k]; },
+                set: function (t, k, v) { t[k] = v; __rowsChanged(i); return true; }
+            });
+        };
+    },
+    append: function (i) {
+        return function (o) {
+            var rows = __rowsOf(i), list = Array.isArray(o) ? o : [o];
+            for (var n = 0; n < list.length; n++) rows.push(__copyRow(list[n]));
+            __rowsChanged(i);
+        };
+    },
+    insert: function (i) {
+        return function (at, o) {
+            var rows = __rowsOf(i), list = Array.isArray(o) ? o : [o];
+            for (var n = 0; n < list.length; n++) rows.splice(at + n, 0, __copyRow(list[n]));
+            __rowsChanged(i);
+        };
+    },
+    remove: function (i) {
+        return function (at, count) {
+            __rowsOf(i).splice(at, count === undefined ? 1 : count);
+            __rowsChanged(i);
+        };
+    },
+    clear: function (i) { return function () { __rowsOf(i).length = 0; __rowsChanged(i); }; },
+    set: function (i) {
+        return function (at, o) {
+            var rows = __rowsOf(i);
+            if (at === rows.length) rows.push(__copyRow(o));
+            else if (rows[at]) for (var k in o) rows[at][k] = o[k];
+            __rowsChanged(i);
+        };
+    },
+    setProperty: function (i) {
+        return function (at, role, v) {
+            var rows = __rowsOf(i);
+            if (rows[at]) { rows[at][role] = v; __rowsChanged(i); }
+        };
+    },
+    move: function (i) {
+        return function (from, to, count) {
+            var rows = __rowsOf(i), moved = rows.splice(from, count === undefined ? 1 : count);
+            Array.prototype.splice.apply(rows, [to, 0].concat(moved));
+            __rowsChanged(i);
+        };
+    }
+};
+
 function __object(i, type, name, local) {
     __types[i] = type;
     __names[i] = name;
@@ -209,6 +288,7 @@ function __object(i, type, name, local) {
             if (k in __members[i]) return __members[i][k];
             if (k === 'toString') return function () { return __types[i] + '(' + (__names[i] || i) + ')'; };
             if (k === 'forceActiveFocus') return function () { __setFocus(i); };
+            if (__types[i] === 'ListModel' && k in __listMethods) return __listMethods[k](i);
             return __read(i, k);
         },
         set: function (t, k, v) { __write(i, k, v); return true; },
@@ -420,11 +500,11 @@ function __setFocus(i) {
 // accepted unless it says otherwise), then `Keys.onPressed` (not accepted unless it
 // says so), then the same on its parents until one accepts it.
 function __key(i, generic, specific, eventJson) {
-    var j = i, guard = 0;
+    var j = i, guard = 0, accepted = false;
     while (j !== undefined && j !== null && guard++ < 100) {
         var hs = specific ? __handlers[j]['keys.' + specific] : null;
         var hg = __handlers[j]['keys.' + generic];
-        var accepted = false;
+        accepted = false;
         if (hs) {
             var e1 = JSON.parse(eventJson);
             e1.accepted = true;
@@ -442,6 +522,7 @@ function __key(i, generic, specific, eventJson) {
         j = p && p.__idx !== undefined ? p.__idx : null;
     }
     __settle();
+    return accepted;
 }
 
 // Evaluates `source` in object i's scope, as an encoded value; runs statements there.
