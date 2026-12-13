@@ -21,6 +21,7 @@ pub mod list_model;
 mod logic;
 pub mod logic_helper;
 mod op;
+pub mod placeholder;
 mod qml;
 pub mod sample;
 mod timeline;

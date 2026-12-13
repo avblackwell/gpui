@@ -198,3 +198,33 @@ fn editor_values_quote_text() {
     assert_eq!(value_text("\"say \\\"hi\\\"\""), "say \"hi\"");
     assert_eq!(value_text("3"), "3");
 }
+
+#[test]
+fn placeholder_models_and_context_fill_in_what_the_file_lacks() {
+    let doc_text = "import QtQuick\n\nRectangle {\n    id: root\n    width: parent.width\n    height: parent.height / 2\n\n    ListView {\n        id: list\n        model: dataModel\n        delegate: Text { text: name }\n    }\n}\n";
+    let mut doc = load(doc_text);
+    let root = doc.root();
+    let list = doc.find_by_name("list").unwrap().id;
+    assert_eq!(Evaluator::new(&doc, None).model_rows(list).len(), 0);
+    assert_eq!(Evaluator::new(&doc, None).number(root, "width"), Some(0.));
+    doc.set_globals(std::sync::Arc::new(
+        [
+            ("parent.width".to_string(), PropValue::Number(640.)),
+            ("parent.height".to_string(), PropValue::Number(300.)),
+        ]
+        .into(),
+    ));
+    doc.set_models(std::sync::Arc::new(
+        [(
+            "dataModel".to_string(),
+            vec![element(&[("name", "\"Ariane\"")])],
+        )]
+        .into(),
+    ));
+    let eval = Evaluator::new(&doc, None);
+    assert_eq!(eval.number(root, "width"), Some(640.));
+    assert_eq!(eval.number(root, "height"), Some(150.));
+    let rows = eval.model_rows(list);
+    assert_eq!(rows[0]["name"], PropValue::String("Ariane".into()));
+    assert_eq!(doc.to_qml(), doc_text);
+}

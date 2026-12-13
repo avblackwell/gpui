@@ -85,6 +85,7 @@ pub struct Document {
     global_parts:
         std::collections::BTreeMap<&'static str, std::collections::HashMap<String, PropValue>>,
     globals: std::sync::Arc<std::collections::HashMap<String, PropValue>>,
+    models: std::sync::Arc<std::collections::HashMap<String, Vec<scene::list_model::ListElement>>>,
     /// Outlines drawn around items on the canvas, such as translation test results. Editor
     /// state for the current file; cleared when another file is shown.
     marks: std::collections::HashMap<ItemId, scene::Rgba>,
@@ -134,6 +135,7 @@ impl Document {
             file_serial: 0,
             global_parts: Default::default(),
             globals: Default::default(),
+            models: Default::default(),
             marks: Default::default(),
         }
         .with_first_timeline()
@@ -208,6 +210,26 @@ impl Document {
             );
         self.globals = globals.clone();
         self.scene.set_globals(globals);
+        let touched = self.scene.items().map(|item| item.id).collect();
+        self.emit_changed(
+            Changes {
+                touched,
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+
+    /// Sets the list models from outside the file, such as placeholder data, and redraws.
+    pub fn set_models(
+        &mut self,
+        models: std::sync::Arc<
+            std::collections::HashMap<String, Vec<scene::list_model::ListElement>>,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        self.models = models.clone();
+        self.scene.set_models(models);
         let touched = self.scene.items().map(|item| item.id).collect();
         self.emit_changed(
             Changes {
@@ -363,6 +385,7 @@ impl Document {
         self.file_serial += 1;
         self.marks.clear();
         self.scene.set_globals(self.globals.clone());
+        self.scene.set_models(self.models.clone());
         self.selection.update(cx, |s, cx| s.set(selection, cx));
         self.emit_changed(
             Changes {
