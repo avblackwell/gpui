@@ -17,7 +17,8 @@ use scene::sample;
 
 use crate::actions::{
     Cancel, CloseFile, DeleteSelection, EditAnnotation, EditFileAnnotation, IsolateSelection,
-    JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs, ShowAll, TogglePreview, Undo,
+    JumpToCode, NewFile, NewFileFromTemplate, NewProject, OpenFile, Redo, Save, SaveAs, ShowAll,
+    ShowDesign, ShowWelcome, TogglePreview, Undo,
 };
 use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
@@ -31,6 +32,7 @@ use crate::dock::{
 use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
+use crate::new_dialog::{NewDialog, NewKind};
 use crate::panels::{
     assets::AssetsView,
     canvas::Canvas,
@@ -45,8 +47,10 @@ use crate::panels::{
     timeline::Timeline,
     transitions::TransitionsView,
 };
+use crate::recent::{self, RecentProjects};
 use crate::selection::Selection;
 use crate::theme;
+use crate::welcome::Welcome;
 
 pub struct Workspace {
     document: Entity<Document>,
@@ -62,6 +66,10 @@ pub struct Workspace {
     #[cfg_attr(not(test), allow(dead_code))]
     components: Entity<Components>,
     dock: Entity<DockHost>,
+    new_dialog: Entity<NewDialog>,
+    welcome: Entity<Welcome>,
+    /// Whether the Welcome page shows instead of the editor.
+    show_welcome: bool,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -72,6 +80,8 @@ pub struct Workspace {
 impl Workspace {
     /// Opens `path` if given; otherwise starts with the sample scene.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The Welcome page greets a start without a file.
+        let show_welcome = path.is_none() && !cfg!(test);
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let properties = cx.new(|cx| Properties::new(document.clone(), selection.clone(), cx));
@@ -85,6 +95,32 @@ impl Workspace {
         let connections =
             cx.new(|cx| ConnectionsView::new(document.clone(), selection.clone(), cx));
         let code = cx.new(|cx| CodeView::new(document.clone(), window, cx));
+        let recent = cx.new(|_| {
+            RecentProjects::load(if cfg!(test) {
+                None
+            } else {
+                recent::default_path()
+            })
+        });
+        let new_dialog = cx.new(|_| NewDialog::new(document.clone()));
+        let welcome = cx.new(|cx| Welcome::new(document.clone(), recent.clone(), cx));
+        // Each file opened or saved goes on the recent list, and leaves the Welcome page.
+        let mut last_path = None;
+        cx.observe(&document, move |this, document, cx| {
+            let path = document.read(cx).path().map(PathBuf::from);
+            if path != last_path {
+                if let Some(path) = &path {
+                    let entry = recent::entry_for(path);
+                    recent.update(cx, |recent, cx| {
+                        recent.record(entry);
+                        cx.notify();
+                    });
+                    this.show_welcome = false;
+                }
+                last_path = path;
+            }
+        })
+        .detach();
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -178,6 +214,9 @@ impl Workspace {
             components,
             dock,
             document,
+            new_dialog,
+            welcome,
+            show_welcome,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
         }
@@ -254,6 +293,21 @@ impl Workspace {
         });
     }
 
+    fn new_project(&mut self, _: &NewProject, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_dialog
+            .update(cx, |dialog, cx| dialog.open(NewKind::Project, window, cx));
+    }
+
+    fn new_file_from_template(
+        &mut self,
+        _: &NewFileFromTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_dialog
+            .update(cx, |dialog, cx| dialog.open(NewKind::File, window, cx));
+    }
+
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         self.document.update(cx, |doc, cx| doc.undo(cx));
     }
@@ -263,6 +317,11 @@ impl Workspace {
     }
 
     fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_dialog.read(cx).is_open() {
+            self.new_dialog
+                .update(cx, |dialog, cx| dialog.close(window, cx));
+            return;
+        }
         if self.easing_editor.read(cx).is_open() {
             self.easing_editor.update(cx, |editor, cx| editor.close(cx));
             return;
@@ -362,6 +421,14 @@ impl Workspace {
             .bg(theme::panel_bg())
             .border_b_1()
             .border_color(theme::border())
+            .child(
+                small_button("welcome", "Welcome", true)
+                    .when(self.show_welcome, |b| b.bg(theme::selection()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_welcome = !this.show_welcome;
+                        cx.notify();
+                    })),
+            )
             .child(
                 small_button("new", "New", file_idle).on_click(
                     cx.listener(|this, _, window, cx| this.new_file(&NewFile, window, cx)),
@@ -470,7 +537,13 @@ impl Render for Workspace {
             self.window_title = title;
         }
 
-        let main = div().flex().flex_1().min_h_0().child(self.dock.clone());
+        let main = div().flex().flex_1().min_h_0().map(|main| {
+            if self.show_welcome {
+                main.child(self.welcome.clone())
+            } else {
+                main.child(self.dock.clone())
+            }
+        });
 
         div()
             .key_context("Workspace")
@@ -483,6 +556,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::close_file))
+            .on_action(cx.listener(Self::new_project))
+            .on_action(cx.listener(Self::new_file_from_template))
+            .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| {
+                this.show_welcome = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowDesign, _, cx| {
+                this.show_welcome = false;
+                cx.notify();
+            }))
             .on_action(cx.listener(Self::save_as))
             .on_action(cx.listener(Self::jump_to_code))
             .on_action(cx.listener(|this, _: &EditAnnotation, window, cx| {
@@ -518,6 +601,9 @@ impl Render for Workspace {
             })
             .when(self.annotation_editor.read(cx).is_open(), |el| {
                 el.child(self.annotation_editor.clone())
+            })
+            .when(self.new_dialog.read(cx).is_open(), |el| {
+                el.child(self.new_dialog.clone())
             })
     }
 }

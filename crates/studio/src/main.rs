@@ -15,14 +15,18 @@ mod graph;
 mod layout_commands;
 mod logic_commands;
 mod navigator_commands;
+mod new_dialog;
 mod panels;
+mod recent;
 mod render;
 mod selection;
 mod snap;
 mod state_commands;
+mod templates;
 mod text_field;
 mod theme;
 mod timeline_commands;
+mod welcome;
 mod workspace;
 
 use gpui::{

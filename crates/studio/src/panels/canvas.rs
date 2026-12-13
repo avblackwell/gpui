@@ -152,6 +152,8 @@ pub struct Canvas {
     /// Clicking the canvas focuses it, which commits any property field being edited and
     /// sends Escape to the workspace (to cancel a drag) rather than to that field.
     focus_handle: FocusHandle,
+    /// The file last shown, to fit a newly shown file that does not fit the view.
+    seen_file: u64,
 }
 
 fn number(document: &Document, id: ItemId, prop: &str) -> f64 {
@@ -202,6 +204,7 @@ impl Canvas {
             zoom_menu: false,
             color: 0,
             focus_handle: cx.focus_handle(),
+            seen_file: 0,
         }
     }
 
@@ -1000,6 +1003,27 @@ impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.show_size {
             self.ensure_size_fields(window, cx);
+        }
+        // A newly shown file starts at 100%, or zoomed to fit when it is larger.
+        let (serial, root) = {
+            let doc = self.document.read(cx);
+            let eval = Evaluator::new(doc.scene(), None);
+            (doc.file_serial(), eval.geometry(doc.scene().root()).size)
+        };
+        let surface = self.surface.get().size;
+        let (w, h) = (
+            f64::from(f32::from(surface.width)),
+            f64::from(f32::from(surface.height)),
+        );
+        if serial != self.seen_file && w > 0. {
+            self.seen_file = serial;
+            // Another file starts at 100%, or zoomed out to fit.
+            self.zoom = if (root.x > w || root.y > h) && root.x > 0. && root.y > 0. {
+                ((w / root.x).min(h / root.y) * 0.9).clamp(MIN_ZOOM, MAX_ZOOM)
+            } else {
+                1.
+            };
+            self.pan = point(0., 0.);
         }
         let zoom = self.zoom;
         let document = self.document.read(cx);
