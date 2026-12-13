@@ -219,6 +219,118 @@ pub struct ScriptObject {
     pub handlers: Vec<(String, String)>,
     /// The timers it holds, as nested objects or in properties.
     pub timers: Vec<ScriptObject>,
+    /// `Behavior on x { NumberAnimation { ... } }` and animations set on a property,
+    /// `NumberAnimation on x { ... }`: the property and the animation.
+    pub on_animations: Vec<OnAnimation>,
+}
+
+/// An animation written on a property: `NumberAnimation on x { ... }` runs on `x`, and
+/// `Behavior on x { ... }` runs whenever `x` changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnAnimation {
+    /// Whether it is a `Behavior` rather than an animation that runs by itself.
+    pub behavior: bool,
+    pub property: String,
+    pub animation: AnimationSpec,
+}
+
+/// An animation object as written: its type, properties (as source), handlers and child
+/// animations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AnimationSpec {
+    pub type_name: String,
+    pub properties: Vec<(String, String)>,
+    pub handlers: Vec<(String, String)>,
+    pub children: Vec<AnimationSpec>,
+}
+
+impl AnimationSpec {
+    /// The source of a property set on it, such as `duration`.
+    pub fn property(&self, name: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, source)| source.as_str())
+    }
+
+    fn read(object: &Object<'_>) -> Self {
+        let mut out = AnimationSpec {
+            type_name: object
+                .type_name
+                .rsplit('.')
+                .next()
+                .unwrap_or("")
+                .to_string(),
+            ..Default::default()
+        };
+        for node in &object.nodes {
+            let Node::Member(member) = node else { continue };
+            match &member.kind {
+                MemberKind::Property {
+                    name,
+                    value: Syntax::Expr(raw),
+                } => {
+                    let entry = (name.to_string(), raw.trim().to_string());
+                    if is_handler(name) {
+                        out.handlers.push(entry);
+                    } else {
+                        out.properties.push(entry);
+                    }
+                }
+                MemberKind::Group { name, nodes } => {
+                    for node in nodes {
+                        if let Node::Member(Member {
+                            kind:
+                                MemberKind::Property {
+                                    name: inner,
+                                    value: Syntax::Expr(raw),
+                                },
+                            ..
+                        }) = node
+                        {
+                            out.properties
+                                .push((format!("{name}.{inner}"), raw.trim().to_string()));
+                        }
+                    }
+                }
+                MemberKind::Object(child) => out.children.push(AnimationSpec::read(child)),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// `Type on property { ... }`: the type, the property and the body's object.
+fn read_on(text: &str) -> Option<OnAnimation> {
+    let mut words = text.split_whitespace();
+    let type_name = words.next()?;
+    if words.next()? != "on" {
+        return None;
+    }
+    let rest = text.split_once(" on ")?.1.trim_start();
+    let open = rest.find('{')?;
+    let property = rest[..open].trim().to_string();
+    let body = &rest[open..];
+    let source = format!("{type_name} {body}");
+    let file = parse(&source).ok()?;
+    let behavior = type_name.rsplit('.').next() == Some("Behavior");
+    let animation = if behavior {
+        file.root.nodes.iter().find_map(|node| match node {
+            Node::Member(Member {
+                kind: MemberKind::Object(child),
+                ..
+            }) => Some(AnimationSpec::read(child)),
+            _ => None,
+        })?
+    } else {
+        AnimationSpec::read(&file.root)
+    };
+    Some(OnAnimation {
+        behavior,
+        property,
+        animation,
+    })
 }
 
 impl ScriptObject {
@@ -302,6 +414,8 @@ pub(crate) fn script_object(object: &Object<'_>, out: &mut ScriptObject) {
                     out.functions.push(text.to_string());
                 } else if text.starts_with("signal ") {
                     out.signals.push(text.to_string());
+                } else if let Some(on) = read_on(text) {
+                    out.on_animations.push(on);
                 } else if let Some(property) = CustomProperty::parse(text) {
                     let source = property.value.map(|e| e.source).unwrap_or_default();
                     // `property Timer tick: Timer { ... }` holds an object.

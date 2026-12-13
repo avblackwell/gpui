@@ -316,7 +316,7 @@ impl Canvas {
             .and_then(|p| p.parent())
             .map(|p| p.to_path_buf());
         let play = crate::play::Play::new(document.scene(), dir.as_deref());
-        let timers = play.runtime.has_timers();
+        let timers = play.runtime.needs_clock();
         // Keys go to the design now, so nothing selected may be deleted or nudged.
         self.selection
             .update(cx, |selection, cx| selection.set(Vec::new(), cx));
@@ -1704,12 +1704,21 @@ impl Render for Canvas {
         };
         let root_id = document.scene().root();
         // An enabled timeline's values at the playhead win, as in Document::resolve.
-        let state = match &self.play {
-            Some(play) => play.runtime.state(),
-            None => document.active_state(),
+        // A running design shows its own state and timeline frame.
+        let (state, timeline) = match &self.play {
+            Some(play) => (
+                play.runtime.state(),
+                play.runtime
+                    .timeline()
+                    .map_or((None, 0.), |(t, frame)| (Some(t), frame)),
+            ),
+            None => (
+                document.active_state(),
+                (document.timeline(), document.frame()),
+            ),
         };
         let mut eval = Evaluator::with_measure(document.scene(), state, &measure)
-            .with_timeline(document.timeline(), document.frame());
+            .with_timeline(timeline.0, timeline.1);
         if let Some(play) = &self.play {
             eval = play.apply(eval);
         }
@@ -2173,6 +2182,89 @@ Rectangle {
             scene::Value::String("in out in out left ".into())
         );
         document.read_with(cx, |doc, _| assert_eq!(doc.scene().to_qml(), text));
+    }
+
+    #[gpui::test]
+    fn play_mode_animates_transitions_on_the_clock(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Screen.qml");
+        let text = r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    Rectangle {
+        id: box
+        width: 100
+        height: 100
+        color: "blue"
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: root.state = "moved"
+        }
+    }
+
+    states: [
+        State {
+            name: "moved"
+            PropertyChanges {
+                target: box
+                x: 200
+            }
+        }
+    ]
+
+    transitions: [
+        Transition {
+            NumberAnimation {
+                properties: "x"
+                duration: 200
+            }
+        }
+    ]
+}
+"#;
+        std::fs::write(&file, text).unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |w, _| w.document().clone());
+        let canvas = workspace.read_with(cx, |w, _| w.canvas().clone());
+        let b = document.read_with(cx, |doc, _| doc.scene().find_by_name("box").unwrap().id);
+        canvas.update(cx, |canvas, cx| canvas.toggle_play(cx));
+        cx.run_until_parked();
+        let screen = cx.debug_bounds("canvas-screen").unwrap();
+        let k = f32::from(screen.size.width) / 400.;
+        let inside = gpui::point(
+            screen.origin.x + gpui::px(50. * k),
+            screen.origin.y + gpui::px(50. * k),
+        );
+        cx.simulate_mouse_down(inside, gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(inside, gpui::MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let x = |cx: &mut gpui::VisualTestContext| {
+            canvas.read_with(cx, |canvas, _| {
+                canvas
+                    .play
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .value(b, "x")
+                    .to_number()
+            })
+        };
+        assert_eq!(x(cx), 0.);
+        // The window's clock moves the transition on.
+        for _ in 0..30 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        assert_eq!(x(cx), 200.);
     }
 
     #[gpui::test]

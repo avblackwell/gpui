@@ -28,6 +28,9 @@ use scene::{
 };
 use serde_json::{json, Value as Json};
 
+mod animate;
+mod motion;
+
 const PRELUDE: &str = include_str!("prelude.js");
 
 /// Properties every item has, whether or not its type lists them.
@@ -77,7 +80,18 @@ struct Host {
     index: HashMap<ItemId, usize>,
     /// Values code wrote or the engine computed.
     overrides: HashMap<(ItemId, String), PropValue>,
+    /// In-between values of transitions and Behaviors, shown over everything else until
+    /// they end.
+    animated: HashMap<(ItemId, String), PropValue>,
+    /// The timeline that drives its properties, at the frame it is at.
+    timeline: Option<(scene::TimelineId, f64)>,
     state: Option<StateId>,
+    /// Properties with a `Behavior`, and the changes to them code made, with the value
+    /// shown before each.
+    behaviors: std::collections::HashSet<(ItemId, String)>,
+    behavior_changes: Vec<((ItemId, String), Value)>,
+    /// Whether changes start Behaviors: not while animations themselves write.
+    capture: bool,
 }
 
 impl Drop for Host {
@@ -98,7 +112,12 @@ impl Host {
             items: Vec::new(),
             index: HashMap::new(),
             overrides: HashMap::new(),
+            animated: HashMap::new(),
+            timeline: None,
             state: None,
+            behaviors: Default::default(),
+            behavior_changes: Vec::new(),
+            capture: true,
         };
         let root = host.doc().root();
         let mut items = vec![root];
@@ -131,8 +150,12 @@ impl Host {
 
     fn eval(&mut self) -> &Evaluator<'static> {
         if self.eval.is_none() {
-            let mut eval = Evaluator::new(self.doc(), self.state);
-            for ((id, prop), value) in &self.overrides {
+            let (timeline, frame) = match self.timeline {
+                Some((t, f)) => (Some(t), f),
+                None => (None, 0.),
+            };
+            let mut eval = Evaluator::new(self.doc(), self.state).with_timeline(timeline, frame);
+            for ((id, prop), value) in self.overrides.iter().chain(&self.animated) {
                 eval = eval.with_override(*id, prop, value.clone());
             }
             self.eval = Some(eval.with_default_root_size());
@@ -277,6 +300,13 @@ impl Host {
             }
         };
         let old = self.overrides.get(&key).cloned();
+        if old == prop_value {
+            return;
+        }
+        if self.capture && self.behaviors.contains(&key) {
+            let shown = self.eval().value(id, prop);
+            self.behavior_changes.push((key.clone(), shown));
+        }
         match prop_value {
             Some(v) => {
                 if old.as_ref() == Some(&v) {
@@ -319,6 +349,8 @@ pub struct Runtime {
     timers: bool,
     /// Errors from setting up, before any code ran.
     setup: Vec<String>,
+    /// Animations, transitions and Behaviors running, and what drives them.
+    motion: motion::Motion,
 }
 
 fn text_arg(args: &[JsValue], n: usize, context: &mut Context) -> String {
@@ -333,7 +365,7 @@ fn index_arg(args: &[JsValue], n: usize) -> usize {
 }
 
 /// A JavaScript string literal.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     serde_json::to_string(text).expect("strings serialize")
 }
 
@@ -360,7 +392,7 @@ fn looks_like_object_literal(source: &str) -> bool {
 /// A handler's body: an expression or a block, run as statements. A handler written as
 /// a function (`onPressed: (event) => { ... }` or `function (event) { ... }`) is called
 /// with the signal's arguments.
-fn handler_body(source: &str) -> String {
+pub(crate) fn handler_body(source: &str) -> String {
     let source = source.trim();
     if is_function_expression(source) {
         return format!("return ({source}\n).apply(this, arguments);");
@@ -513,6 +545,7 @@ impl Runtime {
             host,
             timers: false,
             setup: Vec::new(),
+            motion: motion::Motion::default(),
         };
         if let Err(err) = runtime.context.eval(Source::from_bytes(PRELUDE)) {
             runtime.setup.push(format!("error: runtime: {err}"));
@@ -522,6 +555,7 @@ impl Runtime {
         if let Err(err) = runtime.context.eval(Source::from_bytes(code.as_str())) {
             runtime.setup.push(format!("error: {err}"));
         }
+        runtime.start_motion(doc);
         runtime
     }
 
@@ -626,6 +660,12 @@ impl Runtime {
                 quote(&item.type_name),
                 quote(&item.name)
             ));
+        }
+        for (i, id) in items.iter().enumerate() {
+            let item = doc.item(*id).expect("listed");
+            if scene::animation::is_animation(item.type_name.rsplit('.').next().unwrap_or("")) {
+                code.push_str(&format!("__animation({i});\n"));
+            }
         }
         let mut params: HashMap<(usize, String), String> = HashMap::new();
         let mut functions: Vec<String> = Vec::new();
@@ -795,7 +835,12 @@ impl Runtime {
         for (i, id) in items.iter().enumerate() {
             let item = doc.item(*id).expect("listed");
             let mut bindings: Vec<(String, String)> = Vec::new();
+            // A ScriptAction's `script` is code to run, not a value.
+            let script_action = item.type_name.rsplit('.').next() == Some("ScriptAction");
             for (prop, value) in &item.props {
+                if script_action && prop == "script" {
+                    continue;
+                }
                 if let PropValue::Binding(expr) = value {
                     bindings.push((prop.clone(), expr.source.clone()));
                 }
@@ -807,7 +852,10 @@ impl Runtime {
             }
             for (prop, source) in doc.file_bindings(*id) {
                 let last = prop.rsplit('.').next().unwrap_or(&prop);
-                if scene::signal_of(last).is_none() && doc.custom_property(*id, &prop).is_none() {
+                if scene::signal_of(last).is_none()
+                    && doc.custom_property(*id, &prop).is_none()
+                    && !(script_action && prop == "script")
+                {
                     bindings.push((prop, source));
                 }
             }
@@ -869,6 +917,7 @@ impl Runtime {
             quote(signal),
             quote(&args)
         ));
+        self.after_change();
     }
 
     /// Whether `id` has a handler for `signal`.
@@ -883,6 +932,12 @@ impl Runtime {
     /// Sets a property from outside, as input does (`pressed`, `containsMouse`), without
     /// counting it as written by code, then lets bindings and change handlers follow.
     pub fn input(&mut self, id: ItemId, prop: &str, value: Json) {
+        self.input_quietly(id, prop, value);
+        self.after_change();
+    }
+
+    /// [`Runtime::input`] without starting transitions or Behaviors.
+    fn input_quietly(&mut self, id: ItemId, prop: &str, value: Json) {
         let Some(i) = self.index(id) else { return };
         self.call(&format!(
             "__input({i}, {}, JSON.parse({})); __settle();",
@@ -937,13 +992,29 @@ impl Runtime {
             specific.map_or("null".to_string(), quote),
             quote(&event.to_string())
         ));
+        self.after_change();
     }
 
-    /// Moves the clock on by `ms` milliseconds, firing the timers that come due.
+    /// Moves the clock on by `ms` milliseconds: timers that come due fire, and
+    /// animations, transitions and timelines move on.
     pub fn advance(&mut self, ms: f64) {
         if self.timers {
             self.call(&format!("__advance({ms});"));
         }
+        self.step_motion(ms);
+        self.after_change();
+    }
+
+    /// Whether the design has anything that moves with the clock: timers, animations,
+    /// transitions, Behaviors or timelines. The caller calls [`Runtime::advance`] while
+    /// it does.
+    pub fn needs_clock(&self) -> bool {
+        self.timers || self.motion.needs_clock()
+    }
+
+    /// The timeline that drives its properties and the frame it is at.
+    pub fn timeline(&self) -> Option<(scene::TimelineId, f64)> {
+        self.host.borrow().timeline
     }
 
     /// Whether the document has timers, which need [`Runtime::advance`].
@@ -968,6 +1039,14 @@ impl Runtime {
             .map(|((id, prop), value)| (*id, prop.clone(), value.clone()))
             .collect();
         out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        // In-between values come last, so they win.
+        let mut animated: Vec<_> = host
+            .animated
+            .iter()
+            .map(|((id, prop), value)| (*id, prop.clone(), value.clone()))
+            .collect();
+        animated.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        out.extend(animated);
         out
     }
 

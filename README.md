@@ -154,8 +154,15 @@ The window shows a sample scene from the shared document model:
   parents until one accepts the event. Handlers written as functions
   (`onPressed: (event) => { ... }`) are called with the signal's arguments.
   `console.log` and errors go to the Output view. Editing the design starts it again;
-  ■ Design goes back to editing. The file is never changed. Not yet run: animations and
-  transitions, and typing into text fields.
+  ■ Design goes back to editing. The file is never changed. Things move too: a state
+  change plays its transition from where things are shown (a reversed one turns back
+  from mid-way); animation objects run when `running` or `start()` says (Number, Color,
+  Property and Rotation animations, Sequential and Parallel groups, pauses,
+  `PropertyAction` and `ScriptAction`, with `loops` and `started`, `stopped` and
+  `finished`); `NumberAnimation on x { ... }` runs from the start; `Behavior on x`
+  animates each change code makes; and a timeline plays its running animation, goes to
+  its finished state, does what each state asks of it, or follows a bound
+  `currentFrame`. Not yet run: typing into text fields.
 - **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
   restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
   the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written

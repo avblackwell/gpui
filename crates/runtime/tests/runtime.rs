@@ -382,3 +382,266 @@ Item {
         Value::String("space root:a other ".into())
     );
 }
+
+fn number(rt: &Runtime, id: ItemId, prop: &str) -> f64 {
+    rt.value(id, prop).as_number().unwrap()
+}
+
+#[test]
+fn transitions_animate_state_changes() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    Rectangle {
+        id: box
+        width: 100
+        height: 100
+        x: 0
+    }
+
+    MouseArea {
+        id: area
+        onClicked: root.state = root.state === "moved" ? "" : "moved"
+    }
+
+    states: [
+        State {
+            name: "moved"
+            PropertyChanges {
+                target: box
+                x: 200
+            }
+        }
+    ]
+
+    transitions: [
+        Transition {
+            NumberAnimation {
+                properties: "x"
+                duration: 200
+            }
+        }
+    ]
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let (b, area) = (id(&doc, "box"), id(&doc, "area"));
+    assert!(rt.needs_clock());
+    rt.emit(area, "clicked", &[json!({})]);
+    // The state changed, but the box starts where it was.
+    assert_eq!(rt.value(doc.root(), "state"), Value::String("moved".into()));
+    assert_eq!(number(&rt, b, "x"), 0.);
+    rt.advance(100.);
+    assert_eq!(number(&rt, b, "x"), 100.);
+    rt.advance(100.);
+    rt.advance(16.);
+    assert_eq!(number(&rt, b, "x"), 200.);
+    // Back, halfway, then reversed while still moving: it turns from where it is.
+    rt.emit(area, "clicked", &[json!({})]);
+    rt.advance(100.);
+    assert_eq!(number(&rt, b, "x"), 100.);
+    rt.emit(area, "clicked", &[json!({})]);
+    rt.advance(100.);
+    assert_eq!(number(&rt, b, "x"), 150.);
+    quiet(&mut rt);
+}
+
+#[test]
+fn animation_objects_run_and_signal() {
+    let doc = load(
+        r##"import QtQuick
+
+Item {
+    id: root
+    property string log: ""
+
+    Rectangle {
+        id: box
+        width: 10
+        height: 10
+        NumberAnimation on opacity {
+            from: 0
+            to: 1
+            duration: 100
+        }
+    }
+
+    SequentialAnimation {
+        id: seq
+        running: false
+        onStarted: root.log = root.log + "start "
+        onFinished: root.log = root.log + "done "
+        NumberAnimation {
+            target: box
+            property: "x"
+            to: 50
+            duration: 100
+        }
+        PauseAnimation {
+            duration: 50
+        }
+        ScriptAction {
+            script: root.log = root.log + "script "
+        }
+        ColorAnimation {
+            target: box
+            property: "color"
+            to: "#ffffff"
+            duration: 100
+        }
+    }
+
+    MouseArea {
+        id: area
+        onClicked: seq.start()
+    }
+}
+"##,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let b = id(&doc, "box");
+    rt.advance(50.);
+    assert!((number(&rt, b, "opacity") - 0.5).abs() < 1e-9);
+    rt.advance(60.);
+    assert_eq!(number(&rt, b, "opacity"), 1.);
+    rt.emit(id(&doc, "area"), "clicked", &[json!({})]);
+    rt.advance(1.);
+    rt.advance(49.);
+    assert!((number(&rt, b, "x") - 25.).abs() < 1.);
+    for _ in 0..20 {
+        rt.advance(16.);
+    }
+    quiet(&mut rt);
+    assert_eq!(number(&rt, b, "x"), 50.);
+    assert_eq!(
+        rt.value(b, "color").to_color(),
+        Some(scene::Rgba::rgb(0xffffff))
+    );
+    assert_eq!(
+        rt.value(doc.root(), "log"),
+        Value::String("start script done ".into())
+    );
+    assert_eq!(rt.value(id(&doc, "seq"), "running"), Value::Bool(false));
+}
+
+#[test]
+fn behaviors_animate_changes() {
+    let doc = load(
+        r#"import QtQuick
+
+Item {
+    id: root
+
+    Rectangle {
+        id: box
+        width: 10
+        height: 10
+        x: 0
+        Behavior on x {
+            NumberAnimation {
+                duration: 100
+            }
+        }
+    }
+
+    MouseArea {
+        id: area
+        onClicked: box.x = 100
+    }
+}
+"#,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let b = id(&doc, "box");
+    rt.emit(id(&doc, "area"), "clicked", &[json!({})]);
+    assert_eq!(number(&rt, b, "x"), 0.);
+    rt.advance(50.);
+    assert_eq!(number(&rt, b, "x"), 50.);
+    rt.advance(60.);
+    assert_eq!(number(&rt, b, "x"), 100.);
+    quiet(&mut rt);
+}
+
+#[test]
+fn timeline_animations_play_and_switch_state() {
+    let doc = load(
+        r##"import QtQuick
+import QtQuick.Timeline 1.0
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    Rectangle {
+        id: box
+        x: 0
+        width: 100
+        height: 100
+    }
+
+    Timeline {
+        id: timeline
+        animations: [
+            TimelineAnimation {
+                id: intro
+                running: true
+                loops: 1
+                duration: 1000
+                to: 1000
+                from: 0
+                onFinished: root.state = "done"
+            }
+        ]
+        startFrame: 0
+        endFrame: 1000
+        enabled: true
+
+        KeyframeGroup {
+            target: box
+            property: "x"
+            Keyframe {
+                value: 0
+                frame: 0
+            }
+            Keyframe {
+                value: 200
+                frame: 1000
+            }
+        }
+    }
+    states: [
+        State {
+            name: "done"
+            PropertyChanges {
+                target: timeline
+                enabled: true
+                currentFrame: 1000
+            }
+        }
+    ]
+}
+"##,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let b = id(&doc, "box");
+    assert!(rt.needs_clock());
+    rt.advance(250.);
+    assert_eq!(rt.timeline().map(|t| t.1), Some(250.));
+    assert_eq!(number(&rt, b, "x"), 50.);
+    rt.advance(800.);
+    assert_eq!(rt.timeline().map(|t| t.1), Some(1000.));
+    assert_eq!(number(&rt, b, "x"), 200.);
+    assert_eq!(rt.value(doc.root(), "state"), Value::String("done".into()));
+    quiet(&mut rt);
+}
