@@ -46,6 +46,14 @@ actions!(
         EditFileAnnotation,
         /// Edit the selected list model, or the model of the selected view, as a grid.
         EditListModel,
+        /// Hide or show the menu bar.
+        ToggleMenuBar,
+        /// Open Qt Design Studio's manual in the browser.
+        OpenManual,
+        /// List the keyboard shortcuts.
+        OpenShortcuts,
+        /// Show what this editor is.
+        ShowAbout,
     ]
 );
 
@@ -77,6 +85,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("2"), ShowDesign, None),
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("f4", JumpToCode, None),
+        KeyBinding::new(secondary!("alt-m"), ToggleMenuBar, None),
         KeyBinding::new("alt-p", TogglePreview, None),
         KeyBinding::new("shift-b", IsolateSelection, Some("Navigator")),
         KeyBinding::new("shift-b", IsolateSelection, Some("Canvas")),

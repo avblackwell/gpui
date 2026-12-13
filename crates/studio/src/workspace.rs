@@ -78,12 +78,44 @@ pub struct Workspace {
     welcome: Entity<Welcome>,
     /// Whether the Welcome page shows instead of the editor.
     show_welcome: bool,
+    menu_bar: Entity<crate::menu_bar::MenuBar>,
+    show_menu_bar: bool,
+    canvas: Entity<Canvas>,
+    /// An information dialog: About, or the keyboard shortcuts.
+    info: Option<Info>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
     /// The window title last set, to avoid setting it on every frame.
     window_title: String,
 }
+
+/// What the information dialog shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Info {
+    About,
+    Shortcuts,
+}
+
+/// Shortcuts that act inside one view, for the shortcuts list.
+const VIEW_SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("2D", "Zoom to 100%", "ctrl-1"),
+    ("2D", "Fit selection", "ctrl-2"),
+    ("2D", "Isolate selection", "shift-b"),
+    ("2D", "Show all", "alt-b"),
+    ("Navigator", "Isolate selection", "shift-b"),
+    ("Navigator", "Show all", "alt-b"),
+    ("Timeline", "Play or pause", "space"),
+    ("Timeline", "Delete keyframe", "delete"),
+    ("Code", "Find", "ctrl-f"),
+    ("Code", "Find and replace", "ctrl-h"),
+    ("Code", "Find next", "f3"),
+    ("Code", "Find previous", "shift-f3"),
+    ("Code", "Rename", "f2"),
+    ("Code", "Reformat", "ctrl-shift-i"),
+    ("Code", "Toggle comment", "ctrl-/"),
+    ("Code", "Show completions", "ctrl-space"),
+];
 
 impl Workspace {
     /// Opens `path` if given; otherwise starts with the sample scene.
@@ -238,6 +270,10 @@ impl Workspace {
             new_dialog,
             welcome,
             show_welcome,
+            menu_bar: cx.new(|_| crate::menu_bar::MenuBar::new()),
+            show_menu_bar: true,
+            canvas: canvas.clone(),
+            info: None,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
         }
@@ -345,6 +381,10 @@ impl Workspace {
         }
         if self.easing_editor.read(cx).is_open() {
             self.easing_editor.update(cx, |editor, cx| editor.close(cx));
+            return;
+        }
+        if self.info.take().is_some() {
+            cx.notify();
             return;
         }
         if self.annotation_editor.read(cx).is_open() {
@@ -512,6 +552,118 @@ impl Workspace {
             .children(states)
     }
 
+    /// The About box or the list of keyboard shortcuts.
+    fn info_dialog(&self, info: Info, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::menu_bar::{menus, shortcut_text, Entry};
+        let row = |what: String, keys: String| {
+            div()
+                .flex()
+                .justify_between()
+                .gap_6()
+                .child(what)
+                .child(div().text_color(theme::text_muted()).child(keys))
+        };
+        let body = match info {
+            Info::About => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w(px(360.))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Design Studio"),
+                )
+                .child("A Qt Design Studio-style editor for QML user interfaces, built with GPUI.")
+                .child(
+                    div()
+                        .text_color(theme::text_muted())
+                        .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                ),
+            Info::Shortcuts => {
+                let mut list = div()
+                    .id("shortcuts")
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .w(px(440.))
+                    .max_h(px(520.))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Keyboard Shortcuts"),
+                    );
+                for menu in menus() {
+                    list = list.child(
+                        div()
+                            .pt_2()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(menu.name),
+                    );
+                    for entry in menu.entries {
+                        if let Entry::Command {
+                            label,
+                            keys: Some(keys),
+                            ..
+                        } = entry
+                        {
+                            list = list.child(row(label.to_string(), shortcut_text(keys)));
+                        }
+                    }
+                }
+                let mut view = "";
+                for (in_view, what, keys) in VIEW_SHORTCUTS {
+                    if *in_view != view {
+                        view = in_view;
+                        list = list.child(
+                            div()
+                                .pt_2()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("In {in_view}")),
+                        );
+                    }
+                    list = list.child(row(what.to_string(), shortcut_text(keys)));
+                }
+                div().child(list)
+            }
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.4))
+            .child(
+                div()
+                    .id("info-dialog")
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .bg(theme::panel_bg())
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded_md()
+                    .shadow_lg()
+                    .text_xs()
+                    .text_color(theme::text())
+                    .child(body)
+                    .child(div().flex().justify_end().child(
+                        small_button("info-close", "Close", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.info = None;
+                                cx.notify();
+                            },
+                        )),
+                    )),
+            )
+    }
+
     fn status_bar(&self, cx: &App) -> impl IntoElement {
         let doc = self.document.read(cx);
         let (text, bg) = match (doc.last_error(), doc.undo_label()) {
@@ -602,6 +754,51 @@ impl Render for Workspace {
                     });
                 }
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ToggleMenuBar, _, cx| {
+                    this.show_menu_bar = !this.show_menu_bar;
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|_, _: &crate::actions::OpenManual, _, cx| {
+                crate::menu_bar::open_manual(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenShortcuts, _, cx| {
+                    this.info = Some(Info::Shortcuts);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::actions::ShowAbout, _, cx| {
+                this.info = Some(Info::About);
+                cx.notify();
+            }))
+            // The zoom commands reach the canvas from anywhere, as the menu sends them.
+            .on_action(
+                cx.listener(|this, _: &crate::panels::canvas::ZoomIn, _, cx| {
+                    this.canvas.update(cx, |c, cx| c.step_zoom(true, cx))
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::panels::canvas::ZoomOut, _, cx| {
+                    this.canvas.update(cx, |c, cx| c.step_zoom(false, cx))
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::panels::canvas::ZoomFitAll, _, cx| {
+                    this.canvas.update(cx, |c, cx| c.fit_all(cx))
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::panels::canvas::ZoomFitSelection, _, cx| {
+                    this.canvas.update(cx, |c, cx| c.fit_selection(cx))
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::panels::canvas::ZoomActual, _, cx| {
+                    this.canvas.update(cx, |c, cx| c.set_zoom(1., None, cx))
+                }),
+            )
             .on_action(cx.listener(|this, _: &EditListModel, window, cx| {
                 let primary = this.document.read(cx).selection().read(cx).primary();
                 if let Some(id) = primary {
@@ -626,6 +823,7 @@ impl Render for Workspace {
             .flex_col()
             .size_full()
             .bg(theme::app_bg())
+            .when(self.show_menu_bar, |el| el.child(self.menu_bar.clone()))
             .child(self.toolbar(cx))
             .child(main)
             .child(self.status_bar(cx))
@@ -638,6 +836,7 @@ impl Render for Workspace {
             .when(self.list_model_editor.read(cx).is_open(), |el| {
                 el.child(self.list_model_editor.clone())
             })
+            .children(self.info.map(|info| self.info_dialog(info, cx)))
             .when(self.new_dialog.read(cx).is_open(), |el| {
                 el.child(self.new_dialog.clone())
             })

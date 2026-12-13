@@ -16,6 +16,7 @@ mod graph;
 mod layout_commands;
 mod list_model_editor;
 mod logic_commands;
+mod menu_bar;
 mod navigator_commands;
 mod new_dialog;
 mod panels;
@@ -45,6 +46,8 @@ fn main() {
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     gpui_platform::application().run(|cx: &mut App| {
         actions::bind_keys(cx);
+        #[cfg(target_os = "macos")]
+        cx.set_menus(menu_bar::system_menus());
         let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
         cx.open_window(
             WindowOptions {

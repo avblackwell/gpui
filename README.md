@@ -165,6 +165,11 @@ The window shows a sample scene from the shared document model:
   They are non-visual objects: Navigator lists them, the canvas does not draw them, and
   Properties shows their inputs plus a read-only Output section. Bind to their outputs
   (`and1.output`, `mapper.text`) and the canvas follows as inputs change.
+- **Menu bar**: File, Edit, View and Help menus above the toolbar list every editor
+  command with its shortcut; pointing at another menu while one is open switches to it.
+  Ctrl+Alt+M hides and shows the bar. Help has the Qt Design Studio manual, a list of all
+  keyboard shortcuts (including those inside a view) and About. On macOS the same menus
+  go to the system menu bar.
 - **Translations**: the Translations view lists the open file's strings marked with
   `qsTr("…")` or `qsTrId("…")`, with a field per language. Add languages by code (`fi`,
   `pt_BR`), click a language under Preview to show it on the canvas, Import or Export
@@ -337,6 +342,7 @@ crates/studio/src/
   new_dialog.rs    the New Project and New File dialogs
   welcome.rs       the Welcome page; recent.rs keeps its recent projects
   actions.rs       editor actions and key bindings
+  menu_bar.rs      the File, Edit, View and Help menus
   text_field.rs    single-line text field with its own typing undo
   render.rs        draws the evaluated scene as GPUI elements; text measuring
   theme.rs         shared colors and sizes
