@@ -18,7 +18,7 @@ use workspace::Workspace;
 
 fn main() {
     env_logger::init();
-    // `studio path/to/file.scene.ron` opens that file.
+    // `studio path/to/file.qml` opens that file.
     let path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     gpui_platform::application().run(|cx: &mut App| {
         actions::bind_keys(cx);

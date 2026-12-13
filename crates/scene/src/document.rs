@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::qml::QmlSource;
 use crate::{value::Expr, ItemId, PropName, PropValue, StateId, TypeInfo, TypeName, TypeRegistry};
 
 /// One item in the scene, such as a Rectangle or a Text.
@@ -71,9 +72,12 @@ pub struct SceneDocument {
     pub(crate) types: Arc<TypeRegistry>,
     /// Bumped once per committed edit, undo or redo.
     pub(crate) revision: u64,
+    /// How the file it was loaded from was laid out, so saving can write it back in place.
+    pub(crate) qml: Arc<QmlSource>,
 }
 
-/// Documents are equal when their content is: the type registry and revision are ignored.
+/// Documents are equal when their content is: the type registry, revision and file
+/// layout are ignored.
 impl PartialEq for SceneDocument {
     fn eq(&self, other: &Self) -> bool {
         self.root == other.root && self.items == other.items && self.states == other.states
@@ -105,6 +109,7 @@ impl SceneDocument {
             states: Vec::new(),
             types,
             revision: 0,
+            qml: Arc::default(),
         }
     }
 

@@ -23,7 +23,7 @@ pub fn blank_scene() -> SceneDocument {
 }
 
 /// Adds the scene extension when the chosen name has none, so `login` saves as
-/// `login.scene.ron`.
+/// `login.qml`.
 fn with_extension(path: PathBuf) -> PathBuf {
     if path.extension().is_some() {
         return path;
@@ -200,10 +200,16 @@ pub fn open_path(document: Entity<Document>, path: PathBuf, cx: &mut App) -> Tas
     let target = path.clone();
     let load = cx.background_spawn(async move {
         let text = std::fs::read_to_string(&target).map_err(|err| err.to_string())?;
-        SceneDocument::from_ron(&text).map_err(|err| err.to_string())
+        SceneDocument::from_qml(&text).map_err(|err| err.to_string())
     });
     cx.spawn(async move |cx| match load.await {
-        Ok(scene) => document.update(cx, |doc, cx| doc.replace_scene(scene, Some(path), cx)),
+        Ok(loaded) => document.update(cx, |doc, cx| {
+            doc.replace_scene(loaded.document, Some(path), cx);
+            // Content kept as text still saves; say so, since it is not editable.
+            if !loaded.warnings.is_empty() {
+                doc.report_error(loaded.warnings.join(" "), cx);
+            }
+        }),
         Err(err) => document.update(cx, |doc, cx| {
             doc.report_error(format!("Could not open {}: {err}", path.display()), cx)
         }),
@@ -291,13 +297,13 @@ mod tests {
         cx.run_until_parked();
         assert!(saved.now_or_never().unwrap());
 
-        let path = dir.0.join("login.scene.ron");
+        let path = dir.0.join("login.qml");
         let on_disk = std::fs::read_to_string(&path).unwrap();
         document.read_with(cx, |doc, _| {
             assert_eq!(doc.path(), Some(path.as_path()));
-            assert_eq!(doc.display_name(), "login.scene.ron");
+            assert_eq!(doc.display_name(), "login.qml");
             assert!(!doc.is_dirty());
-            assert_eq!(SceneDocument::from_ron(&on_disk).unwrap(), *doc.scene());
+            assert_eq!(on_disk, doc.scene().to_qml());
         });
 
         // Undo past the save point is dirty; redo back to it is clean.
@@ -321,7 +327,7 @@ mod tests {
         assert!(saved.now_or_never().unwrap());
         assert!(std::fs::read_to_string(&path)
             .unwrap()
-            .contains("\"headline\""));
+            .contains("id: headline\n"));
         assert!(!dirty(&document, cx));
     }
 
@@ -344,7 +350,7 @@ mod tests {
         let (document, cx) = setup(cx);
 
         // A file on disk with a renamed title.
-        let path = dir.0.join("other.scene.ron");
+        let path = dir.0.join("other.qml");
         let mut other = scene::sample::screen01();
         let title = other.find_by_name("title").unwrap().id;
         other
@@ -353,7 +359,7 @@ mod tests {
                 name: "fromDisk".into(),
             })
             .unwrap();
-        std::fs::write(&path, other.to_ron()).unwrap();
+        std::fs::write(&path, other.to_qml()).unwrap();
 
         rename_title(&document, "heading", cx);
         document.update(cx, |doc, cx| {
@@ -383,7 +389,9 @@ mod tests {
         task.now_or_never().unwrap();
 
         document.read_with(cx, |doc, _| {
-            assert_eq!(*doc.scene(), other);
+            // Opening derives ids from QML ids, so compare the saved text.
+            assert_eq!(doc.scene().to_qml(), other.to_qml());
+            assert!(doc.scene().find_by_name("fromDisk").is_some());
             assert_eq!(doc.path(), Some(path.as_path()));
             assert!(!doc.is_dirty());
             assert_eq!(doc.undo_label(), None, "history starts over");
@@ -399,17 +407,19 @@ mod tests {
         let (document, cx) = setup(cx);
         let before = document.read_with(cx, |doc, _| doc.scene().clone());
 
-        let path = dir.0.join("bad.scene.ron");
-        std::fs::write(&path, "Scene(version: 99)").unwrap();
+        let path = dir.0.join("bad.qml");
+        std::fs::write(&path, "import QtQuick\nRectangle {\n    width: (1\n}\n").unwrap();
         cx.update(|_, cx| open_path(document.clone(), path, cx))
             .detach();
         cx.run_until_parked();
         document.read_with(cx, |doc, _| {
             assert_eq!(*doc.scene(), before);
-            assert!(doc.last_error().unwrap().contains("bad.scene.ron"));
+            let error = doc.last_error().unwrap();
+            assert!(error.contains("bad.qml"), "{error}");
+            assert!(error.contains("line 4, column 1"), "{error}");
         });
 
-        let missing = dir.0.join("missing.scene.ron");
+        let missing = dir.0.join("missing.qml");
         cx.update(|_, cx| open_path(document.clone(), missing, cx))
             .detach();
         cx.run_until_parked();
@@ -429,13 +439,13 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_prompt_answer("Save");
         cx.run_until_parked();
-        let target = dir.0.join("first.scene.ron");
+        let target = dir.0.join("first.qml");
         cx.simulate_new_path_selection(|_| Some(target));
         cx.run_until_parked();
         task.now_or_never().unwrap();
 
-        let saved = std::fs::read_to_string(dir.0.join("first.scene.ron")).unwrap();
-        assert!(saved.contains("\"heading\""));
+        let saved = std::fs::read_to_string(dir.0.join("first.qml")).unwrap();
+        assert!(saved.contains("id: heading\n"));
         document.read_with(cx, |doc, _| {
             assert_eq!(doc.scene().item_count(), 1);
             assert!(doc.path().is_none());
@@ -447,15 +457,15 @@ mod tests {
     fn adds_the_extension_only_when_missing() {
         assert_eq!(
             with_extension("/tmp/login".into()),
-            PathBuf::from("/tmp/login.scene.ron")
+            PathBuf::from("/tmp/login.qml")
         );
         assert_eq!(
-            with_extension("/tmp/login.scene.ron".into()),
-            PathBuf::from("/tmp/login.scene.ron")
+            with_extension("/tmp/login.ui.qml".into()),
+            PathBuf::from("/tmp/login.ui.qml")
         );
         assert_eq!(
-            with_extension("/tmp/login.ron".into()),
-            PathBuf::from("/tmp/login.ron")
+            with_extension("/tmp/login.txt".into()),
+            PathBuf::from("/tmp/login.txt")
         );
     }
 
@@ -463,7 +473,7 @@ mod tests {
     fn atomic_write_replaces_the_file() {
         let dir = std::env::temp_dir().join(format!("studio-write-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("a.scene.ron");
+        let path = dir.join("a.qml");
         write_atomically(&path, "one").unwrap();
         write_atomically(&path, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");

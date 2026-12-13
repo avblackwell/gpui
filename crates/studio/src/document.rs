@@ -113,7 +113,7 @@ impl Document {
     /// half-finished drag is never saved.
     pub fn serialize(&mut self, cx: &mut Context<Self>) -> (String, Position) {
         self.cancel_gesture(cx);
-        (self.scene.to_ron(), self.history.position())
+        (self.scene.to_qml(), self.history.position())
     }
 
     /// Records that the text from [`Document::serialize`] at `position` was written to
