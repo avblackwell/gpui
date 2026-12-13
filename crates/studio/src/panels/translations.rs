@@ -186,7 +186,12 @@ impl TranslationsView {
     }
 
     fn generate(&mut self, cx: &mut Context<Self>) {
-        let message = match self.store.read(cx).generate_ts(cx) {
+        let store = self.store.read(cx);
+        let written = store.generate_ts(cx).and_then(|mut files| {
+            files.extend(store.generate_qm(cx)?);
+            Ok(files)
+        });
+        let message = match written {
             Ok(files) => format!(
                 "Wrote {}",
                 files
@@ -196,7 +201,7 @@ impl TranslationsView {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Err(err) => format!("Could not write .ts files: {err}"),
+            Err(err) => format!("Could not write translation files: {err}"),
         };
         self.say(message, cx);
     }
@@ -359,8 +364,12 @@ impl Render for TranslationsView {
                     .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
             )
             .child(
-                small_button("tr-generate", "Generate .ts files", !t.languages.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
+                small_button(
+                    "tr-generate",
+                    "Generate .ts and .qm",
+                    !t.languages.is_empty(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
             )
             .child(
                 small_button("tr-test", "Run test", !strings.is_empty())

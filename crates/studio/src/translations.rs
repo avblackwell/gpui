@@ -54,6 +54,46 @@ pub struct Translatable {
     pub by_id: bool,
 }
 
+const QM_MAGIC: [u8; 16] = [
+    0x3C, 0xB8, 0x64, 0x18, 0xCA, 0xEF, 0x9C, 0x95, 0xCD, 0x21, 0x1C, 0xBF, 0x60, 0xA1, 0xBD, 0xDD,
+];
+const QM_END: u8 = 1;
+const QM_TRANSLATION: u8 = 3;
+const QM_SOURCE_TEXT: u8 = 6;
+const QM_CONTEXT: u8 = 7;
+const QM_COMMENT: u8 = 8;
+
+/// A tagged field of a `.qm` message: tag, big-endian length, bytes.
+fn qm_tag(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    out.push(tag);
+    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// A section of a `.qm` file: tag, big-endian length, bytes.
+fn qm_section(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    qm_tag(out, tag, bytes);
+}
+
+/// The ELF hash Qt's translator looks messages up by (source text then comment, here
+/// always empty), never 0.
+fn elf_hash(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0;
+    for &b in bytes {
+        h = (h << 4).wrapping_add(u32::from(b));
+        let g = h & 0xf000_0000;
+        if g != 0 {
+            h ^= g >> 24;
+        }
+        h &= !g;
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
 /// How a translatable string fared in a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TestResult {
@@ -308,6 +348,50 @@ impl Translations {
             out.push_str("</context>\n");
         }
         out.push_str("</TS>\n");
+        out
+    }
+
+    /// A compiled Qt translation (`.qm`) for `language`, as `lrelease` writes it from the
+    /// `.ts` file: what the running app loads with `QTranslator`. Untranslated strings are
+    /// left out, so they show in the source language.
+    pub fn qm_file(&self, language: &str, files: &[(String, Vec<Translatable>)]) -> Vec<u8> {
+        // (hash, message bytes), one per translated string and context.
+        let mut messages: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut seen = Vec::new();
+        for (context, strings) in files {
+            for t in strings {
+                let context = if t.by_id { "" } else { context.as_str() };
+                if seen.contains(&(context, &t.key)) {
+                    continue;
+                }
+                let Some(text) = self.get(&t.key, language) else {
+                    continue;
+                };
+                seen.push((context, &t.key));
+                let mut m = Vec::new();
+                let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+                qm_tag(&mut m, QM_TRANSLATION, &utf16);
+                qm_tag(&mut m, QM_SOURCE_TEXT, t.key.as_bytes());
+                qm_tag(&mut m, QM_COMMENT, b"");
+                if !context.is_empty() {
+                    qm_tag(&mut m, QM_CONTEXT, context.as_bytes());
+                }
+                m.push(QM_END);
+                messages.push((elf_hash(t.key.as_bytes()), m));
+            }
+        }
+        messages.sort_by_key(|(hash, _)| *hash);
+        let mut hashes = Vec::new();
+        let mut block = Vec::new();
+        for (hash, m) in &messages {
+            hashes.extend_from_slice(&hash.to_be_bytes());
+            hashes.extend_from_slice(&(block.len() as u32).to_be_bytes());
+            block.extend_from_slice(m);
+        }
+        let mut out = QM_MAGIC.to_vec();
+        qm_section(&mut out, 0xa7, language.as_bytes());
+        qm_section(&mut out, 0x42, &hashes);
+        qm_section(&mut out, 0x69, &block);
         out
     }
 
@@ -580,6 +664,29 @@ impl TranslationStore {
             .collect()
     }
 
+    /// Writes `i18n/qml_<language>.qm` for every language, the compiled translations the
+    /// app loads. Returns the files written.
+    pub fn generate_qm(&self, cx: &gpui::App) -> Result<Vec<PathBuf>, String> {
+        let root = self
+            .root
+            .as_deref()
+            .ok_or("Save the file in a project folder first")?;
+        if self.translations.languages.is_empty() {
+            return Err("Add a language first".into());
+        }
+        let files = self.project_strings(cx);
+        let folder = root.join(FOLDER);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let mut written = Vec::new();
+        for language in &self.translations.languages {
+            let path = folder.join(format!("qml_{language}.qm"));
+            std::fs::write(&path, self.translations.qm_file(language, &files))
+                .map_err(|e| e.to_string())?;
+            written.push(path);
+        }
+        Ok(written)
+    }
+
     /// Writes `i18n/qml_<language>.ts` for every language. Returns the files written.
     pub fn generate_ts(&self, cx: &gpui::App) -> Result<Vec<PathBuf>, String> {
         let root = self
@@ -606,6 +713,55 @@ impl TranslationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qm_files_hold_the_translated_strings_where_qt_looks_them_up() {
+        let mut t = Translations::default();
+        t.add_language("fi");
+        t.set("Hello", "fi", "Hei".into());
+        t.set("translation_password", "fi", "Salasana ✓".into());
+        let files = vec![(
+            "Screen01".to_string(),
+            vec![
+                Translatable {
+                    item: ItemId::from_qml_id("a"),
+                    prop: "text".into(),
+                    key: "Hello".into(),
+                    by_id: false,
+                },
+                Translatable {
+                    item: ItemId::from_qml_id("b"),
+                    prop: "text".into(),
+                    key: "translation_password".into(),
+                    by_id: true,
+                },
+                Translatable {
+                    item: ItemId::from_qml_id("c"),
+                    prop: "text".into(),
+                    key: "Untranslated".into(),
+                    by_id: false,
+                },
+            ],
+        )];
+        let qm = t.qm_file("fi", &files);
+        assert_eq!(&qm[..16], &QM_MAGIC);
+        // Qt's ELF hash, never 0.
+        assert_eq!(elf_hash(b"Hello"), 0x004e_c32f);
+        assert_eq!(elf_hash(b""), 1);
+        // The language section, then two hashes, sorted, then the messages.
+        assert_eq!(&qm[16..23], &[0xa7, 0, 0, 0, 2, b'f', b'i']);
+        assert_eq!(qm[23], 0x42);
+        assert_eq!(u32::from_be_bytes(qm[24..28].try_into().unwrap()), 16);
+        let first = u32::from_be_bytes(qm[28..32].try_into().unwrap());
+        let second = u32::from_be_bytes(qm[36..40].try_into().unwrap());
+        assert!(first < second);
+        let utf16: Vec<u8> = "Hei".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert!(qm.windows(utf16.len()).any(|w| w == utf16.as_slice()));
+        assert!(!qm.windows(12).any(|w| w == b"Untranslated"));
+        if let Some(out) = std::env::var_os("QM_OUT") {
+            std::fs::write(out, &qm).unwrap();
+        }
+    }
 
     const FILE: &str = "import QtQuick\n\nRectangle {\n    id: root\n    width: 400\n    height: 200\n\n    Text {\n        id: title\n        width: 60\n        text: qsTr(\"Hello\")\n        font.pixelSize: 20\n    }\n\n    Text {\n        id: password\n        text: qsTrId(\"translation_password\")\n    }\n\n    Text {\n        id: plain\n        text: \"Not marked\"\n    }\n}\n";
 
