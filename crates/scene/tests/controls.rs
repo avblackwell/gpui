@@ -141,3 +141,19 @@ fn qualified_imports_name_their_types() {
     assert_eq!(button.type_name, "C.Button");
     assert_eq!(doc.to_qml(), text);
 }
+
+/// A template's standard size bindings read the control's own paddings, insets and the
+/// implicit sizes of its background and content item.
+#[test]
+fn template_size_bindings_read_control_properties() {
+    let text = "import QtQuick\nimport QtQuick.Templates as T\n\nT.Button {\n    id: control\n    padding: 6\n    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)\n    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding)\n    background: bg\n    contentItem: label\n    Rectangle {\n        id: bg\n        implicitWidth: 100\n        implicitHeight: 40\n    }\n    Text {\n        id: label\n        text: control.hovered ? \"Hover\" : \"Idle\"\n        width: control.availableWidth\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let eval = scene::Evaluator::new(&doc, None);
+    let root = doc.root();
+    assert_eq!(eval.number(root, "implicitWidth"), Some(100.));
+    assert_eq!(eval.number(root, "implicitHeight"), Some(40.));
+    let label = doc.find_by_name("label").unwrap().id;
+    assert_eq!(eval.text(label, "text").as_deref(), Some("Idle"));
+    assert_eq!(eval.number(root, "availableWidth"), Some(88.));
+    assert!(scene::diagnostics::check(&doc).is_empty(), "{:?}", scene::diagnostics::check(&doc));
+}

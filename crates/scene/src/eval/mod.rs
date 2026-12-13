@@ -596,8 +596,60 @@ impl<'a> Evaluator<'a> {
             "height" => Value::Number(self.axis(id, false).1),
             "implicitWidth" => Value::Number(self.implicit_size(id, None).x),
             "implicitHeight" => Value::Number(self.implicit_size(id, None).y),
-            _ => self.raw(id, prop),
+            _ => match self.raw(id, prop) {
+                Value::Undefined if is_builtin_prop(prop) => self.builtin(id, prop),
+                value => value,
+            },
         }
+    }
+
+    /// What an Item's or a Control's own property reads when the file does not set it,
+    /// as in a template's `implicitWidth: implicitBackgroundWidth + leftInset + rightInset`.
+    fn builtin(&self, id: ItemId, prop: &str) -> Value {
+        let declared = |name: &str| {
+            self.is_declared(id, name)
+                .then(|| self.number(id, name))
+                .flatten()
+        };
+        let [left, top, right, bottom] = self.content_inset(id);
+        let padding = |side: &str, inset: f64| {
+            declared(&format!("{side}Padding"))
+                .or_else(|| declared("padding"))
+                .unwrap_or(inset)
+        };
+        // The child a control names as its `background` or `contentItem`.
+        let slot = |name: &str| {
+            let target = self.doc.file_binding(id, name)?.source.trim().to_string();
+            let child = self.doc.find_by_name(&target)?.id;
+            Some(self.implicit_size(child, None))
+        };
+        Value::Number(match prop {
+            "padding" => declared("padding").unwrap_or(left),
+            "leftPadding" => padding("left", left),
+            "rightPadding" => padding("right", right),
+            "topPadding" => padding("top", top),
+            "bottomPadding" => padding("bottom", bottom),
+            "horizontalPadding" => declared("padding").unwrap_or(left),
+            "verticalPadding" => declared("padding").unwrap_or(top),
+            "availableWidth" => {
+                (self.axis(id, true).1 - padding("left", left) - padding("right", right)).max(0.)
+            }
+            "availableHeight" => {
+                (self.axis(id, false).1 - padding("top", top) - padding("bottom", bottom)).max(0.)
+            }
+            "implicitBackgroundWidth" => slot("background").map_or(0., |s| s.x),
+            "implicitBackgroundHeight" => slot("background").map_or(0., |s| s.y),
+            "implicitContentWidth" => slot("contentItem").map_or(0., |s| s.x),
+            "implicitContentHeight" => slot("contentItem").map_or(0., |s| s.y),
+            "contentWidth" => self.implicit_size(id, None).x,
+            "contentHeight" => self.implicit_size(id, None).y,
+            "hovered" | "pressed" | "down" | "checked" | "highlighted" | "flat"
+            | "visualFocus" | "activeFocus" | "focus" | "checkable" | "mirrored" => {
+                return Value::Bool(false)
+            }
+            "enabled" | "hoverEnabled" | "antialiasing" | "smooth" => return Value::Bool(true),
+            _ => 0.,
+        })
     }
 
     pub fn number(&self, id: ItemId, prop: &str) -> Option<f64> {
@@ -856,7 +908,8 @@ impl<'a> Evaluator<'a> {
         matches!(
             name,
             "x" | "y" | "width" | "height" | "implicitWidth" | "implicitHeight"
-        ) || self
+        ) || is_builtin_prop(name)
+            || self
             .doc
             .type_info(id)
             .is_some_and(|info| info.prop(name).is_some())
@@ -1185,6 +1238,53 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32, a: f32) -> Rgba {
     let v = l + s * l.min(1. - l);
     let sv = if v == 0. { 0. } else { 2. * (1. - l / v) };
     hsv_to_rgb(h, sv, v, a)
+}
+
+/// Properties every Item or Control has that the type registry does not list, read by
+/// templates and hand-written bindings. See [`Evaluator::builtin`].
+fn is_builtin_prop(name: &str) -> bool {
+    matches!(
+        name,
+        "padding"
+            | "leftPadding"
+            | "rightPadding"
+            | "topPadding"
+            | "bottomPadding"
+            | "horizontalPadding"
+            | "verticalPadding"
+            | "inset"
+            | "leftInset"
+            | "rightInset"
+            | "topInset"
+            | "bottomInset"
+            | "availableWidth"
+            | "availableHeight"
+            | "implicitBackgroundWidth"
+            | "implicitBackgroundHeight"
+            | "implicitContentWidth"
+            | "implicitContentHeight"
+            | "implicitIndicatorWidth"
+            | "implicitIndicatorHeight"
+            | "contentWidth"
+            | "contentHeight"
+            | "hovered"
+            | "pressed"
+            | "down"
+            | "checked"
+            | "checkable"
+            | "highlighted"
+            | "flat"
+            | "visualFocus"
+            | "activeFocus"
+            | "focus"
+            | "mirrored"
+            | "enabled"
+            | "hoverEnabled"
+            | "antialiasing"
+            | "smooth"
+            | "baselineOffset"
+            | "childrenRect"
+    )
 }
 
 /// A color role of Qt Quick Controls' Basic style palette.
