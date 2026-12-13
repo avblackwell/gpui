@@ -816,6 +816,7 @@ impl<'a> Evaluator<'a> {
             "this",
             "arguments",
             "console",
+            "palette",
             "qsTr",
             "qsTrId",
             "qsTranslate",
@@ -881,6 +882,8 @@ impl<'a> Evaluator<'a> {
                     Value::Group(target, name.to_string())
                 } else if name == "parent" {
                     self.parent_of(target)
+                } else if name == "palette" {
+                    Value::Namespace("palette".into())
                 } else {
                     Value::Undefined
                 }
@@ -900,6 +903,7 @@ impl<'a> Evaluator<'a> {
                 ("Math", "PI") => Value::Number(std::f64::consts::PI),
                 ("Math", "E") => Value::Number(std::f64::consts::E),
                 ("Math", _) => Value::Undefined,
+                ("palette", role) => palette_color(role).map_or(Value::Undefined, Value::Color),
                 _ => Value::Enum(name.to_string()),
             },
             Value::String(s) if name == "length" => Value::Number(s.chars().count() as f64),
@@ -952,6 +956,8 @@ impl<'a> Evaluator<'a> {
         match name {
             "NaN" => Value::Number(f64::NAN),
             "Infinity" => Value::Number(f64::INFINITY),
+            // Every item has a `palette`; unset, it is the Basic style's.
+            "palette" => Value::Namespace("palette".into()),
             _ if name.starts_with(|c: char| c.is_ascii_uppercase()) => {
                 Value::Namespace(name.to_string())
             }
@@ -1172,6 +1178,29 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32, a: f32) -> Rgba {
     let v = l + s * l.min(1. - l);
     let sv = if v == 0. { 0. } else { 2. * (1. - l / v) };
     hsv_to_rgb(h, sv, v, a)
+}
+
+/// A color role of Qt Quick Controls' Basic style palette.
+fn palette_color(role: &str) -> Option<Rgba> {
+    let rgb = match role {
+        "window" | "base" | "brightText" | "toolTipBase" => 0xffffff,
+        "windowText" | "buttonText" => 0x26282a,
+        "text" | "dark" => 0x353637,
+        "button" | "alternateBase" => 0xe0e0e0,
+        "light" => 0xf6f6f6,
+        "midlight" => 0xe4e4e4,
+        "mid" => 0xbdbdbd,
+        "shadow" => 0x28282a,
+        "highlight" => 0x0066ff,
+        "highlightedText" => 0x090909,
+        "link" => 0x45a7d7,
+        "linkVisited" => 0x7d5fae,
+        "toolTipText" => 0x000000,
+        "placeholderText" => 0x7f7f7f,
+        "accent" => 0x0066ff,
+        _ => return None,
+    };
+    Some(Rgba::rgb(rgb))
 }
 
 fn qt(name: &str, args: &[Value]) -> Value {
