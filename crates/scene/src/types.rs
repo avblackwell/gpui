@@ -173,6 +173,28 @@ impl TypeRegistry {
 
         let mut registry = Self::default();
         registry.register(ty("Item", vec![]));
+        // A window as the root of a file, such as a project's `App.qml`: its content is
+        // drawn on its `color`, at its size.
+        let window_props = || {
+            vec![
+                spec(
+                    "Window",
+                    "color",
+                    "Color",
+                    K::Color,
+                    V::Color(Rgba::rgb(0xffffff)),
+                ),
+                spec(
+                    "Window",
+                    "title",
+                    "Title",
+                    K::String,
+                    V::String(String::new()),
+                ),
+            ]
+        };
+        registry.register(ty_in(QUICK, true, "Window", window_props()));
+        registry.register(ty_in(CONTROLS, true, "ApplicationWindow", window_props()));
         registry.register(ty(
             "Rectangle",
             vec![

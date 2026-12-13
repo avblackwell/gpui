@@ -338,11 +338,60 @@ fn alias_properties_are_part_of_a_component() {
     assert_eq!(room.default, PropValue::String("Living room".into()));
     let size = info.prop("nameSize").expect("a grouped property alias");
     assert_eq!(size.default, PropValue::Int(16));
-    assert!(info.prop("inner").is_none(), "an alias of a whole item is left out");
+    assert!(
+        info.prop("inner").is_none(),
+        "an alias of a whole item is left out"
+    );
 
     let label = file.find_by_name("nameText").unwrap().id;
     assert_eq!(
         scene::components::alias_target(&file, "roomName"),
         Some((label, "text".to_string()))
+    );
+}
+
+/// A screen sized by the project's `Constants` singleton, as in Qt Design Studio's
+/// template, gives its instances (in `App.qml`) that size.
+#[test]
+fn a_component_sized_by_a_singleton_has_that_size() {
+    let dir = TempDir::new("singleton");
+    let root = &dir.0;
+    std::fs::write(
+        root.join("Demo.qmlproject"),
+        "import QmlProject\n\nProject {}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("Demo")).unwrap();
+    std::fs::create_dir_all(root.join("DemoContent")).unwrap();
+    std::fs::write(
+        root.join("Demo/qmldir"),
+        "module Demo\nsingleton Constants 1.0 Constants.qml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("Demo/Constants.qml"),
+        "pragma Singleton\nimport QtQuick\n\nQtObject {\n    readonly property int width: 1920\n    readonly property int height: 1080\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("DemoContent/Screen01.ui.qml"),
+        "import QtQuick\nimport Demo\n\nRectangle {\n    width: Constants.width\n    height: Constants.height\n}\n",
+    )
+    .unwrap();
+    let app = root.join("DemoContent/App.qml");
+    std::fs::write(
+        &app,
+        "import QtQuick\nimport Demo\n\nWindow {\n    Screen01 {}\n}\n",
+    )
+    .unwrap();
+    let types = scene::components::file_types(&app, &TypeRegistry::builtin());
+    let screen = types.get("Screen01").unwrap();
+    assert_eq!(
+        screen.prop("width").unwrap().default,
+        PropValue::Number(1920.)
+    );
+    assert_eq!(
+        screen.prop("height").unwrap().default,
+        PropValue::Number(1080.)
     );
 }

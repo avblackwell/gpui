@@ -427,8 +427,8 @@ fn rejects_bad_files() {
         })
     ));
     assert_eq!(
-        SceneDocument::from_qml("import QtQuick\nWindow {}\n").unwrap_err(),
-        LoadError::UnsupportedRoot("Window".into())
+        SceneDocument::from_qml("import QtQuick\nGizmo {}\n").unwrap_err(),
+        LoadError::UnsupportedRoot("Gizmo".into())
     );
     assert_eq!(
         SceneDocument::from_qml("Item {\n    Item { id: a }\n    Item { id: a }\n}\n").unwrap_err(),
@@ -440,4 +440,22 @@ fn rejects_bad_files() {
     ));
     let err = SceneDocument::from_qml("Item {\n    x: 'open\n}\n").unwrap_err();
     assert_eq!(err.to_string(), "line 2, column 8: unclosed string");
+}
+
+/// A project's `App.qml` and hand-written apps have a window as their root.
+#[test]
+fn windows_open_as_the_root() {
+    let app = "import QtQuick\nimport UntitledProject\n\nWindow {\n    width: 640\n    height: 480\n\n    visible: true\n    title: \"UntitledProject\"\n\n    Rectangle {\n        id: content\n        anchors.fill: parent\n    }\n}\n";
+    let doc = load(app);
+    let root = doc.item(doc.root()).unwrap();
+    assert_eq!(root.type_name, "Window");
+    let eval = scene::Evaluator::new(&doc, None);
+    let content = eval.geometry(doc.find_by_name("content").unwrap().id);
+    assert_eq!((content.size.x, content.size.y), (640., 480.));
+    assert_eq!(doc.to_qml(), app);
+
+    let controls = "import QtQuick\nimport QtQuick.Controls\n\nApplicationWindow {\n    id: window\n    width: 480\n    height: 640\n    color: \"#202020\"\n}\n";
+    let doc = load(controls);
+    assert_eq!(doc.item(doc.root()).unwrap().type_name, "ApplicationWindow");
+    assert_eq!(doc.to_qml(), controls);
 }
