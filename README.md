@@ -6,8 +6,9 @@ The window shows a sample scene from the shared document model:
 
 - **Components** (top left, a tab beside Assets): the library of built-in QML types, grouped like Qt Design Studio
   (Basic, Positioner, Layout, Controls, Containers, Views, Instancers). Type to search. Drag a
-  component onto a navigator row to add it inside that item (or after it, if the item is not a
-  container), or double-click it to add it to the selection. Each add is one undo step, and
+  component onto the canvas to add it inside the topmost container under the pointer, at the
+  drop point; onto a navigator row to add it inside that item (or after it, if the item is not
+  a container); or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
 - **Assets** (top left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
