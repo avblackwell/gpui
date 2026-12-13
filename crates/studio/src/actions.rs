@@ -52,6 +52,8 @@ actions!(
         ToggleMenuBar,
         /// Open Qt Design Studio's manual in the browser.
         OpenManual,
+        /// Walk through the parts of the window, one at a time.
+        StartUiTour,
         /// List the keyboard shortcuts.
         OpenShortcuts,
         /// Show what this editor is.

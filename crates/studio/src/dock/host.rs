@@ -90,6 +90,8 @@ pub struct DockHost {
     /// The Workspace Manager, with the row picked and the name field.
     manager: Option<(usize, Entity<TextField>, Option<String>)>,
     area_bounds: HashMap<Area, Rc<Cell<Bounds<Pixels>>>>,
+    /// Where each docked view's group was last drawn, for the UI tour to point at.
+    view_bounds: Rc<std::cell::RefCell<HashMap<ViewId, Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,8 +105,17 @@ impl DockHost {
             menu: None,
             manager: None,
             area_bounds: Area::ALL.iter().map(|a| (*a, Rc::default())).collect(),
+            view_bounds: Rc::default(),
             _subscriptions: Vec::new(),
         }
+    }
+
+    /// Where `view` was last drawn, if it is docked and shown.
+    pub fn view_bounds(&self, view: ViewId) -> Option<Bounds<Pixels>> {
+        self.layout()
+            .is_shown(view)
+            .then(|| self.view_bounds.borrow().get(&view).copied())
+            .flatten()
     }
 
     pub fn layout(&self) -> &Layout {
@@ -448,6 +459,7 @@ impl DockHost {
                 b.child(self.drop_zones(area, index, cx))
             });
         let mut el = div()
+            .relative()
             .flex()
             .flex_col()
             .min_w_0()
@@ -457,7 +469,20 @@ impl DockHost {
         style.flex_grow = Some(group.weight);
         style.flex_shrink = Some(1.);
         style.flex_basis = Some(relative(0.).into());
-        el.child(strip).child(body)
+        let record = active.map(|view| {
+            let bounds = self.view_bounds.clone();
+            gpui::canvas(
+                move |b, _, _| {
+                    bounds.borrow_mut().insert(view, b);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
+        el.child(strip).child(body).children(record)
     }
 
     /// While a view is dragged, the parts of a group's body that dock it beside the

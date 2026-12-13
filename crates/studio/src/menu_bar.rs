@@ -136,6 +136,7 @@ pub fn menus() -> Vec<MenuSpec> {
             entries: vec![
                 cmd("Context Help", Some("f1"), ContextHelp),
                 cmd("Qt Design Studio Manual", None, OpenManual),
+                cmd("UI Tour", None, StartUiTour),
                 cmd("Keyboard Shortcuts", None, OpenShortcuts),
                 Separator,
                 cmd("About Design Studio", None, ShowAbout),
