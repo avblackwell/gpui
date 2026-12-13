@@ -40,6 +40,7 @@ mod run;
 mod selection;
 mod settings;
 mod shape_paint;
+mod simulation;
 mod snap;
 mod state_commands;
 mod templates;

@@ -12,6 +12,11 @@ use scene::list_model::ListElement;
 use scene::placeholder::{qmldir_singletons, read_context_file, read_object_file};
 use scene::PropValue;
 
+use crate::simulation::{Simulation, Source as SimSource};
+
+/// How often running simulated data moves on.
+const FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+
 /// The folder placeholder data is kept in, beside the files that use it.
 pub const DUMMY_FOLDER: &str = "dummydata";
 
@@ -22,6 +27,8 @@ pub struct Placeholders {
     pub models: HashMap<String, Vec<ListElement>>,
     /// The files read, for showing where values come from.
     pub sources: Vec<PathBuf>,
+    /// The objects that run as simulated data: their published name and file.
+    pub scripts: Vec<(String, PathBuf)>,
 }
 
 fn qml_files(dir: &Path) -> Vec<PathBuf> {
@@ -86,6 +93,8 @@ pub fn load(file: &Path) -> Placeholders {
             };
             if let Some(model) = data.model {
                 out.models.insert(name.clone(), model);
+            } else {
+                out.scripts.push((name.clone(), path.clone()));
             }
             for (prop, value) in data.values {
                 out.values.insert(format!("{name}.{prop}"), value);
@@ -127,10 +136,27 @@ pub fn load(file: &Path) -> Placeholders {
             for (prop, value) in data.values {
                 out.values.insert(format!("{name}.{prop}"), value);
             }
+            out.scripts.push((name, path.clone()));
             out.sources.push(path);
         }
     }
     out
+}
+
+/// Starts the simulated data objects `data` lists, reading them again from disk.
+fn simulate(data: &Placeholders) -> Option<Simulation> {
+    let sources: Vec<SimSource> = data
+        .scripts
+        .iter()
+        .filter_map(|(name, path)| {
+            Some(SimSource {
+                name: name.clone(),
+                text: std::fs::read_to_string(path).ok()?,
+                dir: path.parent()?.to_path_buf(),
+            })
+        })
+        .collect();
+    Simulation::new(&sources)
 }
 
 /// Keeps the open file's placeholder data on the canvas.
@@ -139,6 +165,13 @@ pub struct PlaceholderStore {
     /// The file, its serial and whether it had unsaved changes, when last loaded.
     seen: Option<(Option<PathBuf>, u64, bool)>,
     data: Placeholders,
+    /// The singletons and placeholder objects, running.
+    simulation: Option<Simulation>,
+    /// Whether their timers run, moving the values on in the 2D view.
+    playing: bool,
+    ticker: Option<gpui::Task<()>>,
+    /// Where what the simulation prints goes.
+    output: Option<crate::output::Sink>,
 }
 
 impl PlaceholderStore {
@@ -152,6 +185,10 @@ impl PlaceholderStore {
             document,
             seen: None,
             data: Placeholders::default(),
+            simulation: None,
+            playing: false,
+            ticker: None,
+            output: None,
         };
         store.follow_document(cx);
         store
@@ -180,17 +217,91 @@ impl PlaceholderStore {
         }
         let data = seen.0.as_deref().map(load).unwrap_or_default();
         self.seen = Some(seen);
-        if data == self.data {
+        // Scripts may have changed though the values did not, so the objects restart.
+        self.simulation = simulate(&data);
+        self.data = data;
+        let models = Arc::new(self.data.models.clone());
+        self.document
+            .update(cx, |doc, cx| doc.set_models(models, cx));
+        self.publish(cx);
+        self.follow_playing(cx);
+        cx.notify();
+    }
+
+    /// Sends what the simulation printed to the output log.
+    pub fn set_output(&mut self, sink: crate::output::Sink) {
+        self.output = Some(sink);
+    }
+
+    /// The values the file sees: the placeholder files' as read, with the running
+    /// objects' current values over them.
+    fn publish(&mut self, cx: &mut gpui::Context<Self>) {
+        let mut values = self.data.values.clone();
+        if let Some(simulation) = &mut self.simulation {
+            values.extend(simulation.values());
+            let messages = simulation.take_messages();
+            if let Some(sink) = self.output.as_ref().filter(|_| !messages.is_empty()) {
+                sink.lock()
+                    .unwrap()
+                    .extend(messages.into_iter().map(|text| crate::output::Line {
+                        source: crate::output::Source::Preview,
+                        error: text.starts_with("error:"),
+                        text: format!("Simulated data: {text}"),
+                    }));
+            }
+        }
+        self.document
+            .update(cx, |doc, cx| doc.set_globals("placeholder", values, cx));
+    }
+
+    /// Whether the simulated data has timers to run.
+    pub fn has_timers(&self) -> bool {
+        self.simulation.as_ref().is_some_and(Simulation::has_timers)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Runs or pauses the simulated data's timers.
+    pub fn set_playing(&mut self, playing: bool, cx: &mut gpui::Context<Self>) {
+        self.playing = playing;
+        self.follow_playing(cx);
+        cx.notify();
+    }
+
+    /// Moves the simulated data on by `ms` milliseconds and shows the new values.
+    pub fn advance(&mut self, ms: f64, cx: &mut gpui::Context<Self>) {
+        let Some(simulation) = &mut self.simulation else {
+            return;
+        };
+        simulation.advance(ms);
+        self.publish(cx);
+    }
+
+    fn follow_playing(&mut self, cx: &mut gpui::Context<Self>) {
+        if !(self.playing && self.has_timers()) {
+            self.ticker = None;
             return;
         }
-        self.data = data;
-        let values = self.data.values.clone();
-        let models = Arc::new(self.data.models.clone());
-        self.document.update(cx, |doc, cx| {
-            doc.set_models(models, cx);
-            doc.set_globals("placeholder", values, cx);
-        });
-        cx.notify();
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            let mut last = std::time::Instant::now();
+            loop {
+                cx.background_executor().timer(FRAME).await;
+                let now = std::time::Instant::now();
+                // At least a frame, so a slow clock (or a test's) still moves on, and at
+                // most a second, so a stall does not fire a burst.
+                let ms = (now.duration_since(last).as_secs_f64() * 1000.)
+                    .clamp(FRAME.as_secs_f64() * 1000., 1000.);
+                last = now;
+                if this.update(cx, |store, cx| store.advance(ms, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 }
 

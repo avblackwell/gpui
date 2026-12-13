@@ -490,8 +490,10 @@ impl<'a> Parser<'a> {
                 }
                 b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
                 _ => {
+                    // `count++` and `count--` end a statement; a lone `+` or `-` does not.
+                    let postfix = matches!(c, b'+' | b'-') && end == self.pos && last == Some(c);
                     self.pos += 1;
-                    last = Some(c);
+                    last = Some(if postfix { b'"' } else { c });
                     end = self.pos;
                 }
             }
@@ -635,6 +637,21 @@ mod tests {
             MemberKind::Property { value: Value::Array(nodes), .. } if nodes.len() == 2
         ));
         assert!(matches!(file.root.nodes[3], Node::Blank));
+    }
+
+    #[test]
+    fn postfix_increments_end_a_line() {
+        let file =
+            parse("QtObject {\n    onA: count++\n    onB: count--\n    x: 1 +\n        2\n}\n")
+                .unwrap();
+        let names: Vec<&str> = members(&file.root)
+            .iter()
+            .map(|m| match &m.kind {
+                MemberKind::Property { name, .. } => *name,
+                _ => "",
+            })
+            .collect();
+        assert_eq!(names, ["onA", "onB", "x"]);
     }
 
     #[test]

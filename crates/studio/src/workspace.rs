@@ -18,7 +18,7 @@ use scene::sample;
 use crate::actions::{
     Cancel, CloseFile, DeleteSelection, EditAnnotation, EditFileAnnotation, EditListModel,
     IsolateSelection, JumpToCode, NewFile, NewFileFromTemplate, NewProject, OpenFile, Redo, Save,
-    SaveAs, ShowAll, ShowDesign, ShowWelcome, TogglePreview, Undo,
+    SaveAs, ShowAll, ShowDesign, ShowWelcome, TogglePreview, ToggleSimulatedData, Undo,
 };
 use crate::annotation_editor::{AnnotationEditor, AnnotationTarget};
 use crate::code::view::CodeView;
@@ -68,7 +68,7 @@ pub struct Workspace {
     annotation_editor: Entity<AnnotationEditor>,
     list_model_editor: Entity<ListModelEditor>,
     /// Keeps the open file's placeholder data on the canvas.
-    _placeholders: Entity<crate::placeholder::PlaceholderStore>,
+    placeholders: Entity<crate::placeholder::PlaceholderStore>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
     connections: Entity<ConnectionsView>,
@@ -244,6 +244,11 @@ impl Workspace {
             cx.new(|cx| TranslationsView::new(translations.clone(), document.clone(), window, cx));
         let output = cx.new(crate::output::OutputLog::new);
         code.update(cx, |code, cx| code.set_output(output.read(cx).sink()));
+        let sink = output.read(cx).sink();
+        placeholders.update(cx, |store, _| store.set_output(sink));
+        canvas.update(cx, |canvas, cx| {
+            canvas.set_placeholders(placeholders.clone(), cx)
+        });
         // Every status bar message goes to the output log too.
         let mut reported = 0;
         cx.observe(&document, move |this, document, cx| {
@@ -339,7 +344,7 @@ impl Workspace {
             easing_editor,
             annotation_editor,
             list_model_editor,
-            _placeholders: placeholders,
+            placeholders,
             states,
             transitions,
             connections,
@@ -670,6 +675,18 @@ impl Workspace {
                 .document
                 .update(cx, |doc, cx| doc.report_error(err, cx)),
         }
+    }
+
+    fn toggle_simulated_data(
+        &mut self,
+        _: &ToggleSimulatedData,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholders.update(cx, |store, cx| {
+            let playing = store.is_playing();
+            store.set_playing(!playing, cx);
+        });
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
@@ -1329,6 +1346,7 @@ impl Render for Workspace {
                 crate::navigator_commands::show_all(&this.document, cx)
             }))
             .on_action(cx.listener(Self::toggle_preview))
+            .on_action(cx.listener(Self::toggle_simulated_data))
             .on_action(cx.listener(Self::toggle_recording))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(
@@ -1455,6 +1473,76 @@ mod tests {
         // Ctrl+Tab cycles to the next open file.
         workspace.update(cx, |ws, cx| ws.next_file(cx));
         assert_eq!(shown(cx).as_deref(), Some(second.as_path()));
+    }
+
+    #[gpui::test]
+    fn simulated_data_timers_run_from_the_canvas_header(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content")).unwrap();
+        std::fs::create_dir_all(root.join("imports/Data")).unwrap();
+        std::fs::write(
+            root.join("Demo.qmlproject"),
+            "import QmlProject\n\nProject {\n    importPaths: [ \"imports\" ]\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("imports/Data/qmldir"),
+            "module Data\nsingleton Values 1.0 Values.qml\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("imports/Data/simulation.js"),
+            "function speedTimer() {\n    Values.speed = (Values.speed + 1) % 200\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("imports/Data/Values.qml"),
+            "pragma Singleton\nimport QtQuick\nimport \"simulation.js\" as JS\n\nQtObject {\n    id: values\n    property real speed: 0\n    property string label: speed + \" km/h\"\n    property Timer speedTimer: Timer {\n        running: true\n        repeat: true\n        interval: 10\n        onTriggered: JS.speedTimer()\n    }\n}\n",
+        )
+        .unwrap();
+        let file = root.join("content/Screen01.ui.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\nimport Data\n\nRectangle {\n    width: 400\n    height: 300\n\n    Text {\n        id: readout\n        text: Values.label\n    }\n}\n",
+        )
+        .unwrap();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |ws, _| ws.document.clone());
+        let readout = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, _| {
+                let scene = doc.scene();
+                let id = scene.find_by_name("readout").unwrap().id;
+                scene::Evaluator::new(scene, None).text(id, "text").unwrap()
+            })
+        };
+        assert_eq!(readout(cx), "0 km/h");
+        // Paused, the clock does not move the values.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(readout(cx), "0 km/h");
+        let at = cx.debug_bounds("canvas-simulate").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(workspace.read_with(cx, |ws, cx| ws.placeholders.read(cx).is_playing()));
+        // Three frames of 33 ms: the 10 ms timer fires 9 times.
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(33));
+            cx.run_until_parked();
+        }
+        assert_eq!(readout(cx), "9 km/h");
+        // The menu command pauses it again.
+        workspace.update_in(cx, |ws, window, cx| {
+            ws.toggle_simulated_data(&ToggleSimulatedData, window, cx)
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert_eq!(readout(cx), "9 km/h");
     }
 
     #[gpui::test]

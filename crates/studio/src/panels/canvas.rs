@@ -156,6 +156,8 @@ pub struct Canvas {
     /// Snapping also anchors a moved item to what it snapped to.
     snap_anchors: bool,
     show_bounds: bool,
+    /// The simulated data, whose timers the header can run.
+    placeholders: Option<Entity<crate::placeholder::PlaceholderStore>>,
     /// Lines snapped to during the current drag: `(vertical, position in scene units)`.
     guides: Vec<(bool, f64)>,
     /// The size the root is previewed at, if set, without changing the file.
@@ -211,6 +213,27 @@ fn union(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
 }
 
 impl Canvas {
+    /// Shows a run button for the simulated data in the header.
+    pub fn set_placeholders(
+        &mut self,
+        placeholders: Entity<crate::placeholder::PlaceholderStore>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.observe(&placeholders, |_, _, cx| cx.notify()).detach();
+        self.placeholders = Some(placeholders);
+        cx.notify();
+    }
+
+    /// Runs or pauses the simulated data's timers.
+    pub fn toggle_simulation(&mut self, cx: &mut Context<Self>) {
+        if let Some(placeholders) = &self.placeholders {
+            placeholders.update(cx, |store, cx| {
+                let playing = store.is_playing();
+                store.set_playing(!playing, cx);
+            });
+        }
+    }
+
     pub fn new(
         document: Entity<Document>,
         selection: Entity<Selection>,
@@ -229,6 +252,7 @@ impl Canvas {
             snapping: true,
             snap_anchors: false,
             show_bounds: false,
+            placeholders: None,
             guides: Vec::new(),
             override_size: None,
             size_fields: None,
@@ -1034,6 +1058,20 @@ impl Canvas {
                         cx.notify();
                     },
                 )),
+            )
+            .children(
+                self.placeholders
+                    .as_ref()
+                    .filter(|p| p.read(cx).has_timers())
+                    .map(|placeholders| {
+                        let playing = placeholders.read(cx).is_playing();
+                        toggle(
+                            "canvas-simulate",
+                            if playing { "❚❚ Data" } else { "▶ Data" },
+                            playing,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_simulation(cx)))
+                    }),
             )
             .child(
                 toggle("canvas-bounds", "Bounds", self.show_bounds).on_click(cx.listener(
