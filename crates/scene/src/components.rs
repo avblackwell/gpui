@@ -242,7 +242,7 @@ pub fn project_root(dir: &Path) -> PathBuf {
 /// so a component sized by them has its size. Read without running any code.
 pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, PropValue>> {
     let root = project_root(dir);
-    let mut out = std::collections::HashMap::new();
+    let mut files: Vec<(String, String)> = Vec::new();
     let mut stack = vec![(root, 0)];
     while let Some((folder, depth)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -259,16 +259,25 @@ pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, P
             } else if name == "qmldir" {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 for (singleton, file) in crate::placeholder::qmldir_singletons(&text) {
-                    let Some(data) = std::fs::read_to_string(folder.join(file))
-                        .ok()
-                        .and_then(|t| crate::placeholder::read_object_file(&t))
-                    else {
-                        continue;
-                    };
-                    for (prop, value) in data.values {
-                        out.insert(format!("{singleton}.{prop}"), value);
+                    if let Ok(data) = std::fs::read_to_string(folder.join(file)) {
+                        files.push((singleton, data));
                     }
                 }
+            }
+        }
+    }
+    files.sort();
+    // Twice, so a singleton can read another, such as `AppSettings.isDarkTheme`.
+    let mut out = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let outside = out.clone();
+        for (singleton, text) in &files {
+            let Some(values) = crate::placeholder::read_singleton_file(text, singleton, &outside)
+            else {
+                continue;
+            };
+            for (prop, value) in values {
+                out.insert(format!("{singleton}.{prop}"), value);
             }
         }
     }
