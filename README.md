@@ -189,7 +189,8 @@ The window shows a sample scene from the shared document model:
   there is what a view's `model: <name>` shows; another object's properties read as
   `<name>.prop`), `dummydata/context/<file>.qml` (a `DummyContextObject` whose `parent`
   gives the root's `parent.width` and `parent.height`), and every QML singleton a project
-  `qmldir` lists (`Values.speed`). It reloads on opening a file and after each save. New
+  `qmldir` lists (`Values.speed`, and its enums as `Constants.Layout.Desktop`; a
+  singleton's properties may read later ones and other singletons). It reloads on opening a file and after each save. New
   File offers Placeholder Data and Data Singleton templates; the singleton is added to
   its folder's `qmldir`.
 - **Logic helpers** (Components › Logic Helpers, from `QtQuick.Studio.LogicHelper`): And,

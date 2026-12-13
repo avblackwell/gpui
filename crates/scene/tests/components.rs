@@ -483,3 +483,38 @@ fn cmake_modules_are_found_by_their_uri() {
     assert_eq!(doc.to_qml(), text);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Singletons' enums read as numbers, properties may read ones declared after them, and
+/// one singleton may read another.
+#[test]
+fn singletons_read_enums_later_properties_and_each_other() {
+    let dir = std::env::temp_dir().join(format!("singletons-{}", std::process::id()));
+    let module = dir.join("App");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(dir.join("App.qmlproject"), "import QmlProject\nProject {}\n").unwrap();
+    std::fs::write(
+        module.join("qmldir"),
+        "module App\nsingleton Constants 1.0 Constants.qml\nsingleton Settings 1.0 Settings.qml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("Constants.qml"),
+        "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property bool isMobile: layout === Constants.Layout.Mobile\n    property bool isDesktop: layout === Constants.Layout.Desktop\n    enum Layout { Desktop, SmallDesktop, Mobile = 5 }\n    property int layout: Constants.Layout.Desktop\n    readonly property color accent: Settings.dark ? \"#002125\" : \"#ffffff\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("Settings.qml"),
+        "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property bool dark: false\n}\n",
+    )
+    .unwrap();
+    let globals = scene::components::project_singletons(&dir);
+    use scene::PropValue;
+    assert_eq!(globals.get("Constants.Layout.Mobile"), Some(&PropValue::Int(5)));
+    assert_eq!(globals.get("Constants.isMobile"), Some(&PropValue::Bool(false)));
+    assert_eq!(globals.get("Constants.isDesktop"), Some(&PropValue::Bool(true)));
+    assert_eq!(
+        globals.get("Constants.accent"),
+        Some(&PropValue::Color(scene::Rgba::rgb(0xffffff)))
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
