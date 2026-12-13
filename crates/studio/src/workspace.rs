@@ -1,17 +1,17 @@
-//! The root view: toolbar on top, the panels in the middle (the Components and Assets
-//! library above the Navigator on the left), status bar at the bottom.
+//! The root view: toolbar on top, the four panels in the middle, status bar at the bottom.
 //!
 //! The workspace creates the shared `Document` and `Selection` entities and hands each
 //! panel a handle. It handles the editor-wide actions, such as undo and redo, and new,
 //! open and save.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Task,
-    Window,
+    div, prelude::*, px, AnyView, App, Context, Entity, FocusHandle, Focusable, IntoElement,
+    Render, SharedString, Task, Window,
 };
 use scene::sample;
 
@@ -20,6 +20,12 @@ use crate::actions::{
 };
 use crate::code::view::CodeView;
 use crate::commands;
+use crate::dock::{
+    self,
+    host::{DockEvent, DockHost, TitleFn},
+    layout::ViewId,
+    workspaces::Workspaces,
+};
 use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
@@ -31,49 +37,19 @@ use crate::panels::{
 use crate::selection::Selection;
 use crate::theme;
 
-/// The library above the navigator, as in Qt Design Studio: Components or Assets.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LibraryTab {
-    Components,
-    Assets,
-}
-
-/// What the middle of the window shows: the canvas, the code, or both side by side.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CenterMode {
-    Design,
-    Code,
-    Split,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BottomTab {
-    States,
-    Transitions,
-    Timeline,
-    Curves,
-    Connections,
-}
-
 pub struct Workspace {
     document: Entity<Document>,
     focus_handle: FocusHandle,
-    components: Entity<Components>,
-    navigator: Entity<Navigator>,
-    assets: Entity<AssetsView>,
-    canvas: Entity<Canvas>,
     properties: Entity<Properties>,
     timeline: Entity<Timeline>,
-    curves: Entity<CurvesView>,
     easing_editor: Entity<EasingEditor>,
     states: Entity<StatesView>,
     transitions: Entity<TransitionsView>,
-    /// Which view the dock below the canvas shows.
-    bottom_tab: BottomTab,
-    library_tab: LibraryTab,
     connections: Entity<ConnectionsView>,
     code: Entity<CodeView>,
-    center: CenterMode,
+    #[cfg_attr(not(test), allow(dead_code))]
+    components: Entity<Components>,
+    dock: Entity<DockHost>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -137,23 +113,50 @@ impl Workspace {
             }
         });
 
+        let navigator = cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx));
+        let assets = cx.new(|cx| AssetsView::new(document.clone(), cx));
+        let components = cx.new(|cx| Components::new(document.clone(), window, cx));
+        let canvas = cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx));
+        let views: HashMap<ViewId, AnyView> = [
+            (ViewId::Navigator, AnyView::from(navigator.clone())),
+            (ViewId::Components, components.clone().into()),
+            (ViewId::Assets, assets.clone().into()),
+            (ViewId::Canvas, canvas.clone().into()),
+            (ViewId::Code, code.clone().into()),
+            (ViewId::Properties, properties.clone().into()),
+            (ViewId::States, states.clone().into()),
+            (ViewId::Transitions, transitions.clone().into()),
+            (ViewId::Timeline, timeline.clone().into()),
+            (ViewId::Curves, curves.clone().into()),
+            (ViewId::Connections, connections.clone().into()),
+        ]
+        .into_iter()
+        .collect();
+        let workspaces = if cfg!(test) {
+            Workspaces::builtin()
+        } else {
+            Workspaces::load(dock::workspaces::default_path())
+        };
+        let title_doc = document.clone();
+        let title: TitleFn = Box::new(move |view, cx| view_title(view, &title_doc, cx));
+        let dock = cx.new(|_| DockHost::new(workspaces, views, title));
+        cx.subscribe(&dock, |this, _, _: &DockEvent, cx| this.layout_changed(cx))
+            .detach();
+        cx.observe(&dock, |_, _, cx| cx.notify()).detach();
+        let shown = dock.read(cx).layout().is_shown(ViewId::Code);
+        code.update(cx, |code, cx| code.set_visible(shown, cx));
+
         Self {
             focus_handle: cx.focus_handle(),
-            components: cx.new(|cx| Components::new(document.clone(), window, cx)),
-            navigator: cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx)),
-            assets: cx.new(|cx| AssetsView::new(document.clone(), cx)),
-            canvas: cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx)),
             properties,
             timeline,
-            curves,
             easing_editor,
             states,
             transitions,
-            bottom_tab: BottomTab::States,
-            library_tab: LibraryTab::Components,
             connections,
             code,
-            center: CenterMode::Design,
+            components,
+            dock,
             document,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -241,18 +244,17 @@ impl Workspace {
         self.document.update(cx, |doc, cx| doc.cancel_gesture(cx));
     }
 
-    fn set_center(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
-        self.center = mode;
-        let visible = mode != CenterMode::Design;
-        self.code
-            .update(cx, |code, cx| code.set_visible(visible, cx));
+    /// Keeps views that only work while visible in step with the layout.
+    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        let shown = self.dock.read(cx).layout().is_shown(ViewId::Code);
+        self.code.update(cx, |code, cx| code.set_visible(shown, cx));
         cx.notify();
     }
 
     fn jump_to_code(&mut self, _: &JumpToCode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.center == CenterMode::Design {
-            self.set_center(CenterMode::Code, cx);
-        }
+        self.dock
+            .update(cx, |dock, cx| dock.activate(ViewId::Code, cx));
+        self.layout_changed(cx);
         let primary = self.document.read(cx).selection().read(cx).primary();
         let id = primary.unwrap_or_else(|| self.document.read(cx).scene().root());
         self.code.update(cx, |code, cx| code.reveal(id, window, cx));
@@ -266,43 +268,6 @@ impl Workspace {
                 .update(cx, |doc, cx| doc.report_error(err, cx));
         }
         cx.notify();
-    }
-
-    /// The Design, Code and Split switch above the canvas.
-    fn center_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab =
-            |id: &'static str, label: &'static str, mode: CenterMode, cx: &mut Context<Self>| {
-                let active = self.center == mode;
-                div()
-                    .id(id)
-                    .h_full()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_color(if active {
-                        theme::text()
-                    } else {
-                        theme::text_muted()
-                    })
-                    .when(active, |t| t.bg(theme::panel_bg()))
-                    .hover(|s| s.text_color(theme::text()))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_center(mode, cx)))
-            };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(theme::PANEL_HEADER_HEIGHT)
-            .bg(theme::header_bg())
-            .border_b_1()
-            .border_color(theme::border())
-            .text_xs()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(tab("center-design", "Design", CenterMode::Design, cx))
-            .child(tab("center-code", "Code", CenterMode::Code, cx))
-            .child(tab("center-split", "Split", CenterMode::Split, cx))
     }
 
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -412,6 +377,8 @@ impl Workspace {
                 })),
             )
             .child(div().flex_1())
+            .child(DockHost::controls(&self.dock, cx))
+            .child(div().w(px(12.)))
             .child(
                 div()
                     .text_xs()
@@ -419,137 +386,6 @@ impl Workspace {
                     .child("State"),
             )
             .children(states)
-    }
-
-    /// The tabs that pick the library shown above the navigator.
-    fn library_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab =
-            |id: &'static str, label: &'static str, tab: LibraryTab, cx: &mut Context<Self>| {
-                let active = self.library_tab == tab;
-                div()
-                    .id(id)
-                    .h_full()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .text_color(if active {
-                        theme::text()
-                    } else {
-                        theme::text_muted()
-                    })
-                    .when(active, |t| t.bg(theme::panel_bg()))
-                    .hover(|s| s.text_color(theme::text()))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.library_tab = tab;
-                        cx.notify();
-                    }))
-            };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(theme::PANEL_HEADER_HEIGHT)
-            .bg(theme::header_bg())
-            .border_b_1()
-            .border_color(theme::border())
-            .text_xs()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(tab(
-                "tab-components",
-                "Components",
-                LibraryTab::Components,
-                cx,
-            ))
-            .child(tab("tab-assets", "Assets", LibraryTab::Assets, cx))
-    }
-
-    /// The dock below the canvas: States, Transitions and Timeline as tabs.
-    fn bottom_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let doc = self.document.read(cx);
-        let tab = |id: &'static str, label: String, tab: BottomTab, cx: &mut Context<Self>| {
-            let active = self.bottom_tab == tab;
-            div()
-                .id(id)
-                .h_full()
-                .px_3()
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .text_color(if active {
-                    theme::text()
-                } else {
-                    theme::text_muted()
-                })
-                .when(active, |t| t.bg(theme::panel_bg()))
-                .hover(|s| s.text_color(theme::text()))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.bottom_tab = tab;
-                    cx.notify();
-                }))
-        };
-        let states_label = format!("States ({})", doc.scene().states().len() + 1);
-        let timeline_label = match doc.scene().timelines().len() {
-            0 => "Timeline".to_string(),
-            n => format!("Timeline ({n})"),
-        };
-        let connections_label = match doc.scene().connections().len() {
-            0 => "Connections".to_string(),
-            n => format!("Connections ({n})"),
-        };
-        let transitions_label = format!("Transitions ({})", doc.scene().transitions().len());
-        let editing = match doc.active_state().and_then(|s| doc.scene().state(s)) {
-            Some(state) => format!("Editing state \"{}\"", state.name),
-            None => "Editing base state".into(),
-        };
-        let strip = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(theme::PANEL_HEADER_HEIGHT)
-            .bg(theme::header_bg())
-            .border_b_1()
-            .border_color(theme::border())
-            .text_xs()
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(tab("tab-states", states_label, BottomTab::States, cx))
-            .child(tab(
-                "tab-transitions",
-                transitions_label,
-                BottomTab::Transitions,
-                cx,
-            ))
-            .child(tab("tab-timeline", timeline_label, BottomTab::Timeline, cx))
-            .child(tab("tab-curves", "Curves".into(), BottomTab::Curves, cx))
-            .child(tab(
-                "tab-connections",
-                connections_label,
-                BottomTab::Connections,
-                cx,
-            ))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px_2()
-                    .text_color(theme::text_muted())
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .child(editing),
-            );
-        let body = match self.bottom_tab {
-            BottomTab::States => self.states.clone().into_any_element(),
-            BottomTab::Transitions => self.transitions.clone().into_any_element(),
-            BottomTab::Timeline => self.timeline.clone().into_any_element(),
-            BottomTab::Curves => self.curves.clone().into_any_element(),
-            BottomTab::Connections => self.connections.clone().into_any_element(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(strip)
-            .child(div().flex_1().min_h_0().child(body))
     }
 
     fn status_bar(&self, cx: &App) -> impl IntoElement {
@@ -598,75 +434,7 @@ impl Render for Workspace {
             self.window_title = title;
         }
 
-        let center = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .child(self.center_strip(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.center != CenterMode::Code, |el| {
-                        el.child(div().flex_1().min_w_0().child(self.canvas.clone()))
-                    })
-                    .when(self.center != CenterMode::Design, |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .border_l_1()
-                                .border_color(theme::border())
-                                .child(self.code.clone()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .h(theme::TIMELINE_HEIGHT)
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .child(self.bottom_dock(cx)),
-            );
-
-        let main = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .w(theme::NAVIGATOR_WIDTH)
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .border_r_1()
-                    .border_color(theme::border())
-                    .child(self.library_tabs(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .border_b_1()
-                            .border_color(theme::border())
-                            .map(|pane| match self.library_tab {
-                                LibraryTab::Components => pane.child(self.components.clone()),
-                                LibraryTab::Assets => pane.child(self.assets.clone()),
-                            }),
-                    )
-                    .child(div().flex_1().min_h_0().child(self.navigator.clone())),
-            )
-            .child(center)
-            .child(
-                div()
-                    .w(theme::PROPERTIES_WIDTH)
-                    .flex_none()
-                    .border_l_1()
-                    .border_color(theme::border())
-                    .child(self.properties.clone()),
-            );
+        let main = div().flex().flex_1().min_h_0().child(self.dock.clone());
 
         div()
             .key_context("Workspace")
@@ -692,5 +460,39 @@ impl Render for Workspace {
             .when(self.easing_editor.read(cx).is_open(), |el| {
                 el.child(self.easing_editor.clone())
             })
+    }
+}
+
+/// A view's tab title, with a count where it helps, such as "States (3)".
+fn view_title(view: ViewId, document: &Entity<Document>, cx: &App) -> SharedString {
+    let scene = document.read(cx).scene();
+    let count = match view {
+        ViewId::States => Some(scene.states().len() + 1),
+        ViewId::Transitions => Some(scene.transitions().len()),
+        ViewId::Timeline => Some(scene.timelines().len()).filter(|n| *n > 0),
+        ViewId::Connections => Some(scene.connections().len()).filter(|n| *n > 0),
+        _ => None,
+    };
+    match count {
+        Some(n) => format!("{} ({n})", view.title()).into(),
+        None => view.title().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn jump_to_code_shows_the_code_view(cx: &mut TestAppContext) {
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |ws, window, cx| {
+            assert!(!ws.dock.read(cx).layout().is_shown(ViewId::Code));
+            ws.jump_to_code(&JumpToCode, window, cx);
+            assert!(ws.dock.read(cx).layout().is_shown(ViewId::Code));
+            assert!(!ws.code.read(cx).has_unapplied_edits(cx));
+        });
     }
 }

@@ -132,7 +132,7 @@ impl Navigator {
 impl Render for Navigator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let has_selection = self.selection.read(cx).primary().is_some();
-        let header = panel_header("Navigator").justify_between().child(
+        let header = panel_header("").justify_end().child(
             div()
                 .flex()
                 .gap_1()

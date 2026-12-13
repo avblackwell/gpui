@@ -9,7 +9,7 @@ use gpui::{
 };
 use scene::{ItemId, Op, PropKind, PropSpec, PropValue};
 
-use super::{panel_header, track_drag};
+use super::track_drag;
 use crate::document::{DocEvent, Document};
 use crate::selection::Selection;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -488,12 +488,7 @@ impl Render for Properties {
             }
         }
 
-        let root = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(theme::panel_bg())
-            .child(panel_header("Properties"));
+        let root = div().flex().flex_col().size_full().bg(theme::panel_bg());
         let (Some(id), Some(fields)) = (primary, self.fields.as_ref()) else {
             return root.child(
                 div()

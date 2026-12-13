@@ -59,6 +59,3 @@ pub const TOOLBAR_HEIGHT: Pixels = px(36.);
 pub const STATUS_BAR_HEIGHT: Pixels = px(22.);
 pub const PANEL_HEADER_HEIGHT: Pixels = px(26.);
 pub const ROW_HEIGHT: Pixels = px(22.);
-pub const NAVIGATOR_WIDTH: Pixels = px(260.);
-pub const PROPERTIES_WIDTH: Pixels = px(300.);
-pub const TIMELINE_HEIGHT: Pixels = px(240.);

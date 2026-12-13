@@ -4,14 +4,14 @@ A Qt Design Studio-style editor built on [GPUI](https://crates.io/crates/gpui) 0
 
 The window shows a sample scene from the shared document model:
 
-- **Components** (top left, a tab beside Assets): the library of built-in QML types, grouped like Qt Design Studio
+- **Components** (left, a tab beside Assets below the Navigator): the library of built-in QML types, grouped like Qt Design Studio
   (Basic, Positioner, Layout, Controls, Containers, Views, Instancers). Type to search. Drag a
   component onto the canvas to add it inside the topmost container under the pointer, at the
   drop point; onto a navigator row to add it inside that item (or after it, if the item is not
   a container); or double-click it to add it to the selection. Each add is one undo step, and
   adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
-- **Assets** (top left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
+- **Assets** (left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
   files in the open file's folder and its subfolders, grouped by folder (click a folder to
   fold it) with thumbnails, image sizes and font family names. Type in Filter to narrow the
   list. Drag an image onto the canvas or onto a Navigator row to make an Image there
@@ -79,7 +79,7 @@ The window shows a sample scene from the shared document model:
   as anchors, are listed read-only. **Properties** adds, renames, retypes and sets the
   selected item's custom properties (`property real speed: 1.5`). Bound values update live
   on the canvas.
-- **Code** (the Design / Code / Split switch above the canvas): the scene as QML, kept in step
+- **Code** (a tab beside 2D; drag it beside the canvas for a split view): the scene as QML, kept in step
   with the design both ways. Design edits rewrite the text; typing in the code applies to the
   design once it parses, as one undoable "Edit code" step, and keeps your formatting and
   comments. A syntax error is marked in the text (red bar, wavy underline) and named above
@@ -99,8 +99,25 @@ The window shows a sample scene from the shared document model:
   to a hidden `.<name>.preview.qml` beside the file so relative images and imports resolve.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
-- **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
+- **Toolbar**: new, open and save, undo and redo, add and delete items, Live preview, the
+  workspace picker, Views and Lock, and pick the state being edited (base or a
   named state such as `pressed`).
+
+## Docking and workspaces
+
+Every view (Navigator, Assets, 2D, Code, Properties, States, Transitions, Timeline, Curves,
+Connections) sits in a tab of a dock group. Drag a tab onto another group's tabs to join
+them, onto the middle of a group to add it as a tab, or onto the edge of a group to dock it
+beside it; while dragging, empty areas show a "Dock left / right / below" strip. ↗ floats a
+view above the window (drag its title bar to move it, the corner to resize it, Dock to put it
+back), ✕ closes it, and **Views ▾** in the toolbar opens and closes views. Drag the lines
+between areas and groups to resize them.
+
+**Workspace ▾** switches between layouts: Design, Animation, Code and Basic are built in, and
+Manage… opens the Workspace Manager to create, clone, rename, delete, reset, import and export
+your own (as JSON). Layout changes are saved into the current workspace as you make them, and
+the last workspace opens at the next start. **Lock** keeps every view in place. Workspaces
+are kept in `~/.config/design-studio/workspaces.json`.
 
 Every edit is undoable (ctrl/cmd-Z, ctrl/cmd-shift-Z). While a property field has focus, undo
 first undoes your typing in that field.
@@ -212,6 +229,9 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
+  dock/            docking: the layout model (layout.rs), saved workspaces (workspaces.rs) and
+                   the dock host with tabs, drag and drop, splitters, floating views and the
+                   Workspace Manager (host.rs)
   code/            the Code view: text buffer, QML highlighting, the editor element, completion,
                    UI file rules, live preview, and syncing with the design (view.rs)
   panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,

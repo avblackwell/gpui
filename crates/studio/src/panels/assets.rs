@@ -342,7 +342,7 @@ impl Render for AssetsView {
         let filter_field = self.ensure_filter(window, cx);
         let filter = filter_field.read(cx).text().to_string();
         let has_root = self.root.is_some();
-        let header = panel_header("Assets").justify_between().child(
+        let header = panel_header("").justify_end().child(
             div()
                 .flex()
                 .gap_1()
