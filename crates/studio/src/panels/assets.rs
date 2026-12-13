@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use gpui::{
     div, img, prelude::*, px, App, Context, Entity, ExternalPaths, FontWeight, IntoElement,
-    MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render,
-    SharedString, Task, Window,
+    MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, SharedString,
+    Task, Window,
 };
 
 use super::{panel_header, small_button};
@@ -76,7 +76,9 @@ impl AssetsView {
                 None => Vec::new(),
             };
             if this
-                .update(cx, |this, cx| this.set_assets(target.map(|(r, _)| r), found, cx))
+                .update(cx, |this, cx| {
+                    this.set_assets(target.map(|(r, _)| r), found, cx)
+                })
                 .is_err()
             {
                 break;
@@ -178,7 +180,8 @@ impl AssetsView {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = prompt.await {
-                this.update(cx, |this, cx| this.import(&root, &paths, cx)).ok();
+                this.update(cx, |this, cx| this.import(&root, &paths, cx))
+                    .ok();
             }
         })
         .detach();
@@ -419,7 +422,11 @@ impl Render for AssetsView {
             }
         }
 
-        let selected = self.selected.as_deref().and_then(|r| self.asset(r)).cloned();
+        let selected = self
+            .selected
+            .as_deref()
+            .and_then(|r| self.asset(r))
+            .cloned();
         let footer = div()
             .flex()
             .flex_none()

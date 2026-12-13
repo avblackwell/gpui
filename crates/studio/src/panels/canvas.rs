@@ -1,5 +1,13 @@
 //! 2D canvas: the design surface. Draws the scene as QtQuick would (see [`crate::render`]),
-//! selects by clicking and moves the selection by dragging.
+//! selects by clicking and moves the selection by dragging. The selected item shows
+//! markers: drag one to resize (Alt from the center, Shift keeping the aspect ratio), or
+//! drag just outside a corner to rotate (Shift snaps to 5°, Alt to 45°). Moves and
+//! resizes snap to the parent and siblings and show the lines they snap to.
+//!
+//! The header zooms (buttons, a list of percentages, fit all, fit selection; Ctrl with
+//! the wheel zooms at the pointer, the wheel or the middle button pans), toggles
+//! snapping and outlines of every item, previews the root at another size without
+//! changing the file, and picks the working area's color.
 //!
 //! Hit testing uses the evaluated geometry from the last render, not GPUI hitboxes, and
 //! respects clipping and z-order.
@@ -11,28 +19,108 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    canvas, div, prelude::*, px, Context, Div, Entity, FocusHandle, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Window,
+    actions, canvas, deferred, div, point, prelude::*, px, App, Bounds, Context, CursorStyle, Div,
+    Entity, FocusHandle, Hsla, IntoElement, KeyBinding, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, ScrollEvent, SharedString, Window,
 };
-use scene::{Evaluator, ItemId, Op, PropValue};
+use scene::{Evaluator, ItemId, Op, PropValue, Rect, Vec2};
 
-use super::components::DraggedComponent;
 use super::assets::AssetDrag;
-use super::{panel_header, track_drag};
+use super::components::DraggedComponent;
+use super::{panel_header, small_button, track_drag};
+use crate::actions::secondary;
 use crate::commands;
 use crate::document::Document;
+use crate::graph::{capture_bounds, polyline};
 use crate::render::{GpuiMeasure, ItemBox, SceneRenderer};
 use crate::selection::Selection;
+use crate::snap::{self, Handle, ResizeMode, Targets};
+use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme;
+
+actions!(
+    canvas,
+    [
+        /// Zoom the canvas in one step.
+        ZoomIn,
+        /// Zoom the canvas out one step.
+        ZoomOut,
+        /// Zoom so the whole design fits.
+        ZoomFitAll,
+        /// Zoom so the selected items fit.
+        ZoomFitSelection,
+        /// Show the design at 100%.
+        ZoomActual,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new(secondary!("="), ZoomIn, Some("Canvas")),
+        KeyBinding::new(secondary!("+"), ZoomIn, Some("Canvas")),
+        KeyBinding::new(secondary!("-"), ZoomOut, Some("Canvas")),
+        KeyBinding::new(secondary!("0"), ZoomFitAll, Some("Canvas")),
+        KeyBinding::new(secondary!("1"), ZoomActual, Some("Canvas")),
+        KeyBinding::new(secondary!("2"), ZoomFitSelection, Some("Canvas")),
+    ]);
+}
 
 /// Pixels the pointer must travel before a press becomes a drag.
 const DRAG_THRESHOLD: f32 = 3.;
+/// The zoom levels the list offers and the buttons step through.
+pub const ZOOM_LEVELS: [f64; 13] = [0.1, 0.25, 0.5, 0.75, 1., 1.25, 1.5, 2., 3., 4., 6., 8., 16.];
+const MIN_ZOOM: f64 = 0.05;
+const MAX_ZOOM: f64 = 16.;
+const MARKER: f32 = 7.;
+/// The ring outside each corner that rotates instead of resizing.
+const ROTATE_ZONE: f32 = 14.;
 
-struct Drag {
-    start: Point<Pixels>,
-    /// Each moved item with its `x` and `y` when the drag began.
-    items: Vec<(ItemId, f64, f64)>,
-    moved: bool,
+/// Working-area colors to pick from; the first is the theme's.
+fn canvas_colors() -> [Hsla; 4] {
+    [
+        theme::canvas_bg(),
+        gpui::rgb(0xf0f0f0).into(),
+        gpui::rgb(0x808080).into(),
+        gpui::rgb(0x000000).into(),
+    ]
+}
+
+fn guide_color() -> Hsla {
+    gpui::rgb(0xff3dc0).into()
+}
+
+enum Gesture {
+    Move {
+        start: Point<Pixels>,
+        /// Each moved item with its `x` and `y` when the drag began.
+        items: Vec<(ItemId, f64, f64)>,
+        /// The moved items' bounds in scene units, for snapping.
+        bounds: Rect,
+        targets: Targets,
+        moved: bool,
+    },
+    Resize {
+        start: Point<Pixels>,
+        id: ItemId,
+        handle: Handle,
+        /// `x`, `y`, `width` and `height` in the parent when the drag began.
+        local: Rect,
+        /// The parent's top-left in scene units, to snap in scene coordinates.
+        parent_origin: Vec2,
+        targets: Targets,
+        moved: bool,
+    },
+    Rotate {
+        id: ItemId,
+        /// The item's center in window pixels.
+        center: Point<Pixels>,
+        start_angle: f64,
+        start_rotation: f64,
+    },
+    Pan {
+        start: Point<Pixels>,
+        start_pan: Point<f32>,
+    },
 }
 
 pub struct Canvas {
@@ -42,7 +130,22 @@ pub struct Canvas {
     boxes: Vec<ItemBox>,
     /// Window position of the scene's top-left corner, captured during prepaint.
     origin: Rc<Cell<Point<Pixels>>>,
-    drag: Option<Drag>,
+    /// The working area's bounds in the window, for fitting and zooming at the pointer.
+    surface: Rc<Cell<Bounds<Pixels>>>,
+    gesture: Option<Gesture>,
+    zoom: f64,
+    /// Offset of the design from the center of the working area, in pixels.
+    pan: Point<f32>,
+    snapping: bool,
+    show_bounds: bool,
+    /// Lines snapped to during the current drag: `(vertical, position in scene units)`.
+    guides: Vec<(bool, f64)>,
+    /// The size the root is previewed at, if set, without changing the file.
+    override_size: Option<(f64, f64)>,
+    size_fields: Option<(Entity<TextField>, Entity<TextField>)>,
+    show_size: bool,
+    zoom_menu: bool,
+    color: usize,
     /// Clicking the canvas focuses it, which commits any property field being edited and
     /// sends Escape to the workspace (to cancel a drag) rather than to that field.
     focus_handle: FocusHandle,
@@ -53,6 +156,22 @@ fn number(document: &Document, id: ItemId, prop: &str) -> f64 {
         .resolve(id, prop)
         .and_then(|v| v.as_f64())
         .unwrap_or(0.)
+}
+
+fn union(rects: impl IntoIterator<Item = Rect>) -> Option<Rect> {
+    rects.into_iter().reduce(|a, b| {
+        let l = a.origin.x.min(b.origin.x);
+        let t = a.origin.y.min(b.origin.y);
+        let r = (a.origin.x + a.size.x).max(b.origin.x + b.size.x);
+        let bt = (a.origin.y + a.size.y).max(b.origin.y + b.size.y);
+        Rect {
+            origin: Vec2 { x: l, y: t },
+            size: Vec2 {
+                x: r - l,
+                y: bt - t,
+            },
+        }
+    })
 }
 
 impl Canvas {
@@ -66,46 +185,142 @@ impl Canvas {
             selection,
             boxes: Vec::new(),
             origin: Rc::new(Cell::new(Point::default())),
-            drag: None,
+            surface: Rc::new(Cell::new(Bounds::default())),
+            gesture: None,
+            zoom: 1.,
+            pan: point(0., 0.),
+            snapping: true,
+            show_bounds: false,
+            guides: Vec::new(),
+            override_size: None,
+            size_fields: None,
+            show_size: false,
+            zoom_menu: false,
+            color: 0,
             focus_handle: cx.focus_handle(),
         }
     }
 
-    /// Adds the item for an asset dropped at the pointer: inside the topmost Item or
-    /// Rectangle under it (else the root), placed where it was dropped.
-    fn on_asset_drop(&mut self, drag: &AssetDrag, window: &mut Window, cx: &mut Context<Self>) {
-        let position = window.mouse_position();
+    /// A window position in scene units.
+    fn to_scene(&self, position: Point<Pixels>) -> (f64, f64) {
         let origin = self.origin.get();
-        let local = (
-            f64::from(f32::from(position.x - origin.x)),
-            f64::from(f32::from(position.y - origin.y)),
-        );
-        let doc = self.document.read(cx);
-        let scene = doc.scene();
-        let target = self
-            .boxes
-            .iter()
-            .rev()
-            .filter(|b| b.contains(local))
-            .find(|b| {
-                scene
-                    .item(b.id)
-                    .is_some_and(|item| matches!(item.type_name.as_str(), "Item" | "Rectangle"))
-            });
-        let (parent, x, y) = match target {
-            Some(b) => (b.id, local.0 - b.rect.origin.x, local.1 - b.rect.origin.y),
-            None => (scene.root(), local.0, local.1),
-        };
-        window.focus(&self.focus_handle, cx);
-        commands::add_asset_item(&self.document, &drag.0, Some(parent), Some((x, y)), cx);
+        (
+            f64::from(f32::from(position.x - origin.x)) / self.zoom,
+            f64::from(f32::from(position.y - origin.y)) / self.zoom,
+        )
     }
 
-    fn hit_test(&self, position: Point<Pixels>) -> Option<ItemId> {
-        let origin = self.origin.get();
-        let local = (
-            f64::from(f32::from(position.x - origin.x)),
-            f64::from(f32::from(position.y - origin.y)),
+    fn box_of(&self, id: ItemId) -> Option<&ItemBox> {
+        self.boxes.iter().find(|b| b.id == id)
+    }
+
+    // Zoom and pan.
+
+    /// Sets the zoom, keeping the scene point under `anchor` (a window position) in place,
+    /// or the view's center when there is none.
+    pub fn set_zoom(&mut self, zoom: f64, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let surface = self.surface.get();
+        let anchor = anchor.unwrap_or(surface.center());
+        // The design is centered in the surface, then offset by the pan, so a scene point p
+        // is at center - root * zoom / 2 + pan + p * zoom.
+        let (px_, py_) = self.to_scene(anchor);
+        let root = self.root_size(cx);
+        let center = surface.center();
+        let pan_x = f32::from(anchor.x - center.x) as f64 - px_ * zoom + root.x * zoom / 2.;
+        let pan_y = f32::from(anchor.y - center.y) as f64 - py_ * zoom + root.y * zoom / 2.;
+        if surface.size.width > px(0.) {
+            self.pan = point(pan_x as f32, pan_y as f32);
+        }
+        self.zoom = zoom;
+        self.zoom_menu = false;
+        cx.notify();
+    }
+
+    fn step_zoom(&mut self, up: bool, cx: &mut Context<Self>) {
+        let next = if up {
+            ZOOM_LEVELS.iter().copied().find(|z| *z > self.zoom + 1e-6)
+        } else {
+            ZOOM_LEVELS
+                .iter()
+                .rev()
+                .copied()
+                .find(|z| *z < self.zoom - 1e-6)
+        };
+        if let Some(zoom) = next {
+            self.set_zoom(zoom, None, cx);
+        }
+    }
+
+    fn root_size(&self, cx: &App) -> Vec2 {
+        let doc = self.document.read(cx);
+        self.box_of(doc.scene().root())
+            .map(|b| b.rect.size)
+            .unwrap_or_default()
+    }
+
+    /// Zooms so `rect` (scene units) fills most of the view, centered.
+    fn fit(&mut self, rect: Rect, cx: &mut Context<Self>) {
+        let surface = self.surface.get();
+        let (w, h) = (
+            f64::from(f32::from(surface.size.width)),
+            f64::from(f32::from(surface.size.height)),
         );
+        if w <= 0. || h <= 0. || rect.size.x <= 0. || rect.size.y <= 0. {
+            return;
+        }
+        let zoom = ((w / rect.size.x).min(h / rect.size.y) * 0.9).clamp(MIN_ZOOM, MAX_ZOOM);
+        let root = self.root_size(cx);
+        let cx_ = rect.origin.x + rect.size.x / 2.;
+        let cy_ = rect.origin.y + rect.size.y / 2.;
+        self.pan = point(
+            ((root.x / 2. - cx_) * zoom) as f32,
+            ((root.y / 2. - cy_) * zoom) as f32,
+        );
+        self.zoom = zoom;
+        self.zoom_menu = false;
+        cx.notify();
+    }
+
+    fn fit_all(&mut self, cx: &mut Context<Self>) {
+        let root = self.root_size(cx);
+        self.fit(
+            Rect {
+                origin: Vec2::default(),
+                size: root,
+            },
+            cx,
+        );
+    }
+
+    fn fit_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selection.read(cx).items().to_vec();
+        let rects = selected
+            .iter()
+            .filter_map(|id| self.box_of(*id).map(|b| b.rect));
+        match union(rects) {
+            Some(rect) => self.fit(rect, cx),
+            None => self.fit_all(cx),
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.));
+        if event.modifiers.secondary(cx) || event.modifiers.control {
+            let factor = (f64::from(f32::from(delta.y)) * 0.005).exp();
+            self.set_zoom(self.zoom * factor, Some(event.position), cx);
+        } else {
+            self.pan.x += f32::from(delta.x);
+            self.pan.y += f32::from(delta.y);
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    // Selecting and dragging.
+
+    fn hit_test(&self, position: Point<Pixels>) -> Option<ItemId> {
+        let local = self.to_scene(position);
         self.boxes
             .iter()
             .rev()
@@ -116,11 +331,7 @@ impl Canvas {
     /// Where a component dropped at `position` goes: the topmost item under the pointer
     /// that is a container, or the root, and the drop point in that item's coordinates.
     fn drop_target(&self, position: Point<Pixels>, cx: &gpui::App) -> (ItemId, Point<f64>) {
-        let origin = self.origin.get();
-        let local = (
-            f64::from(f32::from(position.x - origin.x)),
-            f64::from(f32::from(position.y - origin.y)),
-        );
+        let local = self.to_scene(position);
         let scene = self.document.read(cx).scene();
         let mut target = self.hit_test(position).unwrap_or(scene.root());
         while target != scene.root() && !scene.type_info(target).is_some_and(|info| info.container)
@@ -156,6 +367,27 @@ impl Canvas {
         commands::insert_component(&self.document, dragged.type_name, parent, index, at, cx);
     }
 
+    /// Lines to snap to for items inside `parent`, leaving out those being edited.
+    fn targets(&self, parent: Option<ItemId>, moving: &[ItemId], cx: &App) -> Targets {
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let Some(parent) = parent else {
+            return Targets::default();
+        };
+        let Some(parent_box) = self.box_of(parent) else {
+            return Targets::default();
+        };
+        let siblings: Vec<Rect> = scene
+            .item(parent)
+            .map(|item| item.children.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| !moving.contains(id))
+            .filter_map(|id| self.box_of(id).map(|b| b.rect))
+            .collect();
+        Targets::new(parent_box.rect, &siblings)
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -163,6 +395,15 @@ impl Canvas {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        self.zoom_menu = false;
+        if event.button == MouseButton::Middle {
+            self.gesture = Some(Gesture::Pan {
+                start: event.position,
+                start_pan: self.pan,
+            });
+            cx.notify();
+            return;
+        }
         let hit = self.hit_test(event.position);
         let toggle = event.modifiers.shift || event.modifiers.secondary(cx);
         self.selection.update(cx, |selection, cx| match hit {
@@ -191,7 +432,7 @@ impl Canvas {
             })
             .map(|id| {
                 // Start from where the item is drawn, which may come from a binding.
-                match self.boxes.iter().find(|b| b.id == id) {
+                match self.box_of(id) {
                     Some(b) => (id, b.local.x, b.local.y),
                     None => (id, number(document, id, "x"), number(document, id, "y")),
                 }
@@ -207,65 +448,570 @@ impl Canvas {
             ),
             _ => format!("Move {} items", items.len()),
         };
+        let moving: Vec<ItemId> = items.iter().map(|(id, ..)| *id).collect();
+        let parent = scene.item(moving[0]).and_then(|item| item.parent);
+        let bounds = union(
+            moving
+                .iter()
+                .filter_map(|id| self.box_of(*id).map(|b| b.rect)),
+        )
+        .unwrap_or_default();
+        let targets = self.targets(parent, &moving, cx);
         self.document
             .update(cx, |doc, cx| doc.begin_gesture(label, cx));
-        self.drag = Some(Drag {
+        self.gesture = Some(Gesture::Move {
             start: event.position,
             items,
+            bounds,
+            targets,
             moved: false,
         });
         cx.notify();
     }
 
-    fn on_drag_move(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.document.read(cx).gesture_active() {
-            // Cancelled with Escape, or ended by another edit.
-            self.drag = None;
+    fn begin_resize(
+        &mut self,
+        id: ItemId,
+        handle: Handle,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some(b) = self.box_of(id).copied() else {
+            return;
+        };
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let parent = scene.item(id).and_then(|item| item.parent);
+        let parent_origin = parent
+            .and_then(|p| self.box_of(p))
+            .map(|p| p.rect.origin)
+            .unwrap_or_default();
+        let name = scene.item(id).map_or("item".into(), |i| i.name.clone());
+        let targets = self.targets(parent, &[id], cx);
+        self.document.update(cx, |doc, cx| {
+            doc.begin_gesture(format!("Resize {name}"), cx)
+        });
+        self.gesture = Some(Gesture::Resize {
+            start: position,
+            id,
+            handle,
+            local: Rect {
+                origin: b.local,
+                size: b.rect.size,
+            },
+            parent_origin,
+            targets,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    fn begin_rotate(&mut self, id: ItemId, position: Point<Pixels>, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let Some(b) = self.box_of(id).copied() else {
+            return;
+        };
+        let origin = self.origin.get();
+        let center = point(
+            origin.x + px(((b.rect.origin.x + b.rect.size.x / 2.) * self.zoom) as f32),
+            origin.y + px(((b.rect.origin.y + b.rect.size.y / 2.) * self.zoom) as f32),
+        );
+        let doc = self.document.read(cx);
+        let start_rotation = number(doc, id, "rotation");
+        let name = doc
+            .scene()
+            .item(id)
+            .map_or("item".into(), |i| i.name.clone());
+        self.document.update(cx, |doc, cx| {
+            doc.begin_gesture(format!("Rotate {name}"), cx)
+        });
+        self.gesture = Some(Gesture::Rotate {
+            id,
+            center,
+            start_angle: angle(center, position),
+            start_rotation,
+        });
+        cx.notify();
+    }
+
+    fn on_drag_move(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Gesture::Pan { start, start_pan }) = &self.gesture {
+            self.pan = point(
+                start_pan.x + f32::from(position.x - start.x),
+                start_pan.y + f32::from(position.y - start.y),
+            );
             cx.notify();
             return;
         }
-        let Some(drag) = self.drag.as_mut() else {
-            return;
-        };
-        let dx = f32::from(position.x - drag.start.x);
-        let dy = f32::from(position.y - drag.start.y);
-        if !drag.moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+        if !self.document.read(cx).gesture_active() {
+            // Cancelled with Escape, or ended by another edit.
+            self.gesture = None;
+            self.guides.clear();
+            cx.notify();
             return;
         }
-        drag.moved = true;
+        let modifiers = window.modifiers();
+        let zoom = self.zoom;
+        let threshold = if self.snapping && !modifiers.secondary(cx) {
+            snap::THRESHOLD_PX / zoom
+        } else {
+            -1.
+        };
         let state = self.document.read(cx).active_state();
-        let set = |id, prop: &str, value: f64| Op::SetProp {
+        let set = |id, prop: &str, value: f64, round: bool| Op::SetProp {
             id,
             state,
             prop: prop.into(),
-            value: Some(PropValue::Number(value.round())),
+            value: Some(PropValue::Number(if round { value.round() } else { value })),
         };
-        let ops = drag
-            .items
-            .iter()
-            .flat_map(|&(id, x, y)| [set(id, "x", x + dx as f64), set(id, "y", y + dy as f64)])
-            .collect();
+        let mut guides = Vec::new();
+        let ops: Vec<Op> = match self.gesture.as_mut() {
+            Some(Gesture::Move {
+                start,
+                items,
+                bounds,
+                targets,
+                moved,
+            }) => {
+                let dx = f32::from(position.x - start.x);
+                let dy = f32::from(position.y - start.y);
+                if !*moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+                    return;
+                }
+                *moved = true;
+                let (dx, dy, gx, gy) = snap::snap_move(
+                    *bounds,
+                    (f64::from(dx) / zoom).round(),
+                    (f64::from(dy) / zoom).round(),
+                    targets,
+                    threshold,
+                );
+                guides.extend(gx.map(|x| (true, x)));
+                guides.extend(gy.map(|y| (false, y)));
+                items
+                    .iter()
+                    .flat_map(|&(id, x, y)| {
+                        [set(id, "x", x + dx, true), set(id, "y", y + dy, true)]
+                    })
+                    .collect()
+            }
+            Some(Gesture::Resize {
+                start,
+                id,
+                handle,
+                local,
+                parent_origin,
+                targets,
+                moved,
+            }) => {
+                let dx = f32::from(position.x - start.x);
+                let dy = f32::from(position.y - start.y);
+                if !*moved && dx.abs().max(dy.abs()) < DRAG_THRESHOLD {
+                    return;
+                }
+                *moved = true;
+                let mode = ResizeMode {
+                    from_center: modifiers.alt,
+                    keep_aspect: modifiers.shift,
+                };
+                let origin = *parent_origin;
+                let rect = snap::resize(
+                    *local,
+                    *handle,
+                    (f64::from(dx) / zoom).round(),
+                    (f64::from(dy) / zoom).round(),
+                    mode,
+                    |horizontal, v| {
+                        let (lines, base) = if horizontal {
+                            (&targets.xs, origin.x)
+                        } else {
+                            (&targets.ys, origin.y)
+                        };
+                        match snap::nearest(&[base + v], lines, threshold) {
+                            Some((offset, line)) => {
+                                guides.push((horizontal, line));
+                                v + offset
+                            }
+                            None => v,
+                        }
+                    },
+                );
+                let id = *id;
+                let mut ops = vec![
+                    set(id, "width", rect.size.x, true),
+                    set(id, "height", rect.size.y, true),
+                ];
+                if rect.origin.x != local.origin.x {
+                    ops.push(set(id, "x", rect.origin.x, true));
+                }
+                if rect.origin.y != local.origin.y {
+                    ops.push(set(id, "y", rect.origin.y, true));
+                }
+                ops
+            }
+            Some(Gesture::Rotate {
+                id,
+                center,
+                start_angle,
+                start_rotation,
+            }) => {
+                let r = snap::rotation(
+                    *start_rotation,
+                    *start_angle,
+                    angle(*center, position),
+                    modifiers.shift,
+                    modifiers.alt,
+                );
+                vec![set(*id, "rotation", r, false)]
+            }
+            _ => return,
+        };
+        self.guides = guides;
         let _ = self.document.update(cx, |doc, cx| doc.preview(ops, cx));
+        cx.notify();
     }
 
     fn on_drag_end(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
-            self.document.update(cx, |doc, cx| doc.commit_gesture(cx));
-            cx.notify();
+        self.guides.clear();
+        match self.gesture.take() {
+            Some(Gesture::Pan { .. }) => cx.notify(),
+            Some(_) => {
+                self.document.update(cx, |doc, cx| doc.commit_gesture(cx));
+                cx.notify();
+            }
+            None => {}
         }
     }
+
+    /// Adds the item for an asset dropped at the pointer: inside the topmost Item or
+    /// Rectangle under it (else the root), placed where it was dropped.
+    fn on_asset_drop(&mut self, drag: &AssetDrag, window: &mut Window, cx: &mut Context<Self>) {
+        let local = self.to_scene(window.mouse_position());
+        let doc = self.document.read(cx);
+        let scene = doc.scene();
+        let target = self
+            .boxes
+            .iter()
+            .rev()
+            .filter(|b| b.contains(local))
+            .find(|b| {
+                scene
+                    .item(b.id)
+                    .is_some_and(|item| matches!(item.type_name.as_str(), "Item" | "Rectangle"))
+            });
+        let (parent, x, y) = match target {
+            Some(b) => (b.id, local.0 - b.rect.origin.x, local.1 - b.rect.origin.y),
+            None => (scene.root(), local.0, local.1),
+        };
+        window.focus(&self.focus_handle, cx);
+        commands::add_asset_item(&self.document, &drag.0, Some(parent), Some((x, y)), cx);
+    }
+
+    // The header's tools.
+
+    fn ensure_size_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.size_fields.is_some() {
+            return;
+        }
+        let root = self.root_size(cx);
+        let mut make = |value: f64, cx: &mut Context<Self>| {
+            let field = cx.new(|cx| TextField::new(format!("{value}"), window, cx));
+            cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| {
+                let TextFieldEvent::Commit(_) = event;
+                this.apply_size_fields(cx);
+            })
+            .detach();
+            field
+        };
+        let w = make(root.x, cx);
+        let h = make(root.y, cx);
+        self.size_fields = Some((w, h));
+    }
+
+    fn apply_size_fields(&mut self, cx: &mut Context<Self>) {
+        let Some((w, h)) = &self.size_fields else {
+            return;
+        };
+        let parse = |field: &Entity<TextField>| {
+            field
+                .read(cx)
+                .text()
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| *v > 0.)
+        };
+        if let (Some(w), Some(h)) = (parse(w), parse(h)) {
+            self.override_size = Some((w, h));
+        }
+        cx.notify();
+    }
+
+    fn toggle_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_size = !self.show_size;
+        if self.show_size {
+            self.size_fields = None;
+            self.ensure_size_fields(window, cx);
+        } else {
+            self.override_size = None;
+        }
+        cx.notify();
+    }
+
+    fn toolbar(&mut self, title: String, cx: &mut Context<Self>) -> Div {
+        let zoom_menu = self
+            .zoom_menu
+            .then(|| deferred(self.zoom_menu(cx)).with_priority(1));
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            small_button(id, label, true).when(on, |b| b.bg(theme::selection()))
+        };
+        let swatches = canvas_colors()
+            .into_iter()
+            .enumerate()
+            .map(|(index, color)| {
+                div()
+                    .id(("canvas-color", index))
+                    .size(px(12.))
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if index == self.color {
+                        theme::accent()
+                    } else {
+                        theme::border()
+                    })
+                    .bg(color)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.color = index;
+                        cx.notify();
+                    }))
+            });
+        let size_fields = self
+            .show_size
+            .then(|| self.size_fields.clone())
+            .flatten()
+            .map(|(w, h)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(44.)).child(w))
+                    .child("×")
+                    .child(div().w(px(44.)).child(h))
+            });
+        panel_header("")
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(title),
+            )
+            .child(
+                toggle("canvas-snap", "Snap", self.snapping).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.snapping = !this.snapping;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                toggle("canvas-bounds", "Bounds", self.show_bounds).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.show_bounds = !this.show_bounds;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                toggle("canvas-size", "Size", self.show_size)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_size(window, cx))),
+            )
+            .children(size_fields)
+            .child(div().flex().gap_1().children(swatches))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small_button("zoom-out", "−", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_zoom(false, cx))),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                small_button(
+                                    "zoom-level",
+                                    format!("{}% ▾", (self.zoom * 100.).round()),
+                                    true,
+                                )
+                                .min_w(px(56.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.zoom_menu = !this.zoom_menu;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .children(zoom_menu),
+                    )
+                    .child(
+                        small_button("zoom-in", "+", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.step_zoom(true, cx))),
+                    )
+                    .child(
+                        small_button("zoom-fit", "Fit", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit_all(cx))),
+                    )
+                    .child(
+                        small_button("zoom-fit-selection", "Fit selection", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.fit_selection(cx))),
+                    ),
+            )
+    }
+
+    fn zoom_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .top(px(22.))
+            .left_0()
+            .flex()
+            .flex_col()
+            .py_1()
+            .bg(theme::header_bg())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_sm()
+            .shadow_lg()
+            .text_xs()
+            .whitespace_nowrap()
+            .children(ZOOM_LEVELS.iter().map(|&zoom| {
+                let on = (zoom - self.zoom).abs() < 1e-6;
+                div()
+                    .id(SharedString::from(format!("zoom-{zoom}")))
+                    .px_3()
+                    .py(px(2.))
+                    .cursor_pointer()
+                    .text_color(theme::text())
+                    .when(on, |el| el.bg(theme::selection()))
+                    .hover(|el| el.bg(theme::selection()))
+                    .child(format!("{}%", zoom * 100.))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_zoom(zoom, None, cx)))
+            }))
+    }
+
+    /// Markers on the selected item's edges and corners, and the rotation zones outside its
+    /// corners, positioned in the design's pixels.
+    fn markers(&self, id: ItemId, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(b) = self.box_of(id) else {
+            return Vec::new();
+        };
+        let z = self.zoom;
+        let (l, t) = (b.rect.origin.x * z, b.rect.origin.y * z);
+        let (w, h) = (b.rect.size.x * z, b.rect.size.y * z);
+        let mut out = Vec::new();
+        for handle in Handle::ALL.into_iter().filter(|h| h.is_corner()) {
+            let x = l + w * f64::from(handle.x + 1) / 2.;
+            let y = t + h * f64::from(handle.y + 1) / 2.;
+            // The zone sits diagonally outside the corner.
+            let zx = x as f32 + if handle.x < 0 { -ROTATE_ZONE } else { 0. };
+            let zy = y as f32 + if handle.y < 0 { -ROTATE_ZONE } else { 0. };
+            out.push(
+                div()
+                    .id(SharedString::from(format!(
+                        "rotate-{}-{}",
+                        handle.x, handle.y
+                    )))
+                    .absolute()
+                    .left(px(zx))
+                    .top(px(zy))
+                    .size(px(ROTATE_ZONE))
+                    .cursor(CursorStyle::Crosshair)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.begin_rotate(id, event.position, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        for handle in Handle::ALL {
+            let x = l + w * f64::from(handle.x + 1) / 2.;
+            let y = t + h * f64::from(handle.y + 1) / 2.;
+            let cursor = match (handle.x, handle.y) {
+                (0, _) => CursorStyle::ResizeUpDown,
+                (_, 0) => CursorStyle::ResizeLeftRight,
+                (a, b) if a == b => CursorStyle::ResizeUpLeftDownRight,
+                _ => CursorStyle::ResizeUpRightDownLeft,
+            };
+            out.push(
+                div()
+                    .id(SharedString::from(format!(
+                        "marker-{}-{}",
+                        handle.x, handle.y
+                    )))
+                    .absolute()
+                    .left(px(x as f32 - MARKER / 2.))
+                    .top(px(y as f32 - MARKER / 2.))
+                    .size(px(MARKER))
+                    .bg(gpui::white())
+                    .border_1()
+                    .border_color(theme::accent())
+                    .cursor(cursor)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus_handle, cx);
+                            this.begin_resize(id, handle, event.position, cx);
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}
+
+/// The angle in degrees from `center` to `p`, clockwise from the x axis as in Qt.
+fn angle(center: Point<Pixels>, p: Point<Pixels>) -> f64 {
+    let dx = f64::from(f32::from(p.x - center.x));
+    let dy = f64::from(f32::from(p.y - center.y));
+    dy.atan2(dx).to_degrees()
 }
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.show_size {
+            self.ensure_size_fields(window, cx);
+        }
+        let zoom = self.zoom;
         let document = self.document.read(cx);
         let measure = GpuiMeasure {
             text_system: window.text_system(),
             default_font: window.text_style().font(),
         };
+        let root_id = document.scene().root();
         // An enabled timeline's values at the playhead win, as in Document::resolve.
-        let eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure)
+        let mut eval = Evaluator::with_measure(document.scene(), document.active_state(), &measure)
             .with_timeline(document.timeline(), document.frame());
+        if let Some((w, h)) = self.override_size {
+            eval = eval
+                .with_override(root_id, "width", PropValue::Number(w))
+                .with_override(root_id, "height", PropValue::Number(h));
+        }
         let mut renderer = SceneRenderer {
             eval: &eval,
             base_dir: document
@@ -273,33 +1019,95 @@ impl Render for Canvas {
                 .and_then(|path| path.parent())
                 .map(|dir| dir.to_path_buf()),
             boxes: Vec::new(),
+            scale: zoom,
         };
         let scene = renderer.render_root();
         self.boxes = renderer.boxes;
         let selection = self.selection.read(cx);
+        let selected: Vec<ItemId> = selection.items().to_vec();
 
-        let root_size = eval.geometry(document.scene().root()).size;
-        let (width, height) = (root_size.x as f32, root_size.y as f32);
+        let root_size = eval.geometry(root_id).size;
+        let (width, height) = ((root_size.x * zoom) as f32, (root_size.y * zoom) as f32);
+        let outline = |b: &ItemBox, color: Hsla, thick: bool| {
+            let r = b.rect;
+            let inset = if thick { 1. } else { 0. };
+            div()
+                .absolute()
+                .left(px((r.origin.x * zoom) as f32 - inset))
+                .top(px((r.origin.y * zoom) as f32 - inset))
+                .w(px((r.size.x * zoom) as f32 + 2. * inset))
+                .h(px((r.size.y * zoom) as f32 + 2. * inset))
+                .when(thick, |el| el.border_2())
+                .when(!thick, |el| el.border_1())
+                .border_color(color)
+        };
+        let bounds_outlines: Vec<Div> = if self.show_bounds {
+            let color = theme::accent().opacity(0.5);
+            self.boxes
+                .iter()
+                .map(|b| outline(b, color, false))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let outlines: Vec<Div> = self
             .boxes
             .iter()
-            .filter(|b| selection.contains(b.id))
-            .map(|b| {
-                let r = b.rect;
-                div()
-                    .absolute()
-                    .left(px(r.origin.x as f32 - 1.))
-                    .top(px(r.origin.y as f32 - 1.))
-                    .w(px(r.size.x as f32 + 2.))
-                    .h(px(r.size.y as f32 + 2.))
-                    .border_2()
-                    .border_color(theme::accent())
+            .filter(|b| selected.contains(&b.id))
+            .map(|b| outline(b, theme::accent(), true))
+            .collect();
+        // GPUI can't rotate the drawn content, so a rotated item shows its rotated frame.
+        let rotated: Vec<gpui::AnyElement> = self
+            .boxes
+            .iter()
+            .filter(|b| selected.contains(&b.id))
+            .filter_map(|b| {
+                let r = eval.number(b.id, "rotation").unwrap_or(0.);
+                (r.abs() > 0.01).then(|| {
+                    let (cxp, cyp) = (
+                        (b.rect.origin.x + b.rect.size.x / 2.) * zoom,
+                        (b.rect.origin.y + b.rect.size.y / 2.) * zoom,
+                    );
+                    let (hw, hh) = (b.rect.size.x * zoom / 2., b.rect.size.y * zoom / 2.);
+                    let (s, c) = r.to_radians().sin_cos();
+                    let corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh)];
+                    let points = corners
+                        .iter()
+                        .map(|(x, y)| {
+                            point(
+                                px((cxp + x * c - y * s) as f32),
+                                px((cyp + x * s + y * c) as f32),
+                            )
+                        })
+                        .collect();
+                    polyline(points, guide_color(), 1.5).into_any_element()
+                })
             })
             .collect();
+        let guides: Vec<gpui::AnyElement> = self
+            .guides
+            .iter()
+            .map(|&(vertical, at)| {
+                let at = (at * zoom) as f32;
+                let el = div().absolute().bg(guide_color());
+                if vertical {
+                    el.left(px(at)).top(px(-4000.)).w(px(1.)).h(px(8000.))
+                } else {
+                    el.top(px(at)).left(px(-4000.)).h(px(1.)).w(px(8000.))
+                }
+                .into_any_element()
+            })
+            .collect();
+        let markers = match (selected.as_slice(), &self.gesture) {
+            ([id], None | Some(Gesture::Resize { .. })) => self.markers(*id, cx),
+            _ => Vec::new(),
+        };
 
         let origin = self.origin.clone();
         let screen = div()
             .relative()
+            .left(px(self.pan.x))
+            .top(px(self.pan.y))
             .flex_none()
             .w(px(width))
             .h(px(height))
@@ -313,11 +1121,16 @@ impl Render for Canvas {
                 .size_full(),
             )
             .children(scene)
-            .children(outlines);
+            .children(bounds_outlines)
+            .children(outlines)
+            .children(rotated)
+            .children(guides)
+            .children(markers);
 
+        let document = self.document.read(cx);
         let root_name = document
             .scene()
-            .item(document.scene().root())
+            .item(root_id)
             .map(|item| item.name.clone())
             .unwrap_or_default();
         let state_name = document
@@ -326,34 +1139,58 @@ impl Render for Canvas {
             .map_or("base state".to_string(), |state| {
                 format!("state: {}", state.name)
             });
+        let preview = match self.override_size {
+            Some((w, h)) => format!("  ·  previewing {w} × {h}"),
+            None => String::new(),
+        };
+        let title = format!("2D  ·  {root_name}  ·  {state_name}{preview}");
+        let gesture_active = self.gesture.is_some();
+        let toolbar = self.toolbar(title, cx);
 
         div()
+            .key_context("Canvas")
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.step_zoom(true, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.step_zoom(false, cx)))
+            .on_action(cx.listener(|this, _: &ZoomFitAll, _, cx| this.fit_all(cx)))
+            .on_action(cx.listener(|this, _: &ZoomFitSelection, _, cx| this.fit_selection(cx)))
+            .on_action(cx.listener(|this, _: &ZoomActual, _, cx| this.set_zoom(1., None, cx)))
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(theme::panel_bg())
-            .child(panel_header(format!(
-                "2D  ·  {root_name}  ·  {state_name}  ·  100%"
-            )))
+            .child(toolbar)
             .child(
                 div()
                     .id("canvas-surface")
                     .track_focus(&self.focus_handle)
+                    .relative()
                     .flex()
                     .flex_1()
                     .justify_center()
                     .items_center()
                     .overflow_hidden()
-                    .bg(theme::canvas_bg())
+                    .bg(canvas_colors()[self.color])
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .drag_over::<DraggedComponent>(|surface, _, _, _| {
                         surface.border_2().border_color(theme::accent())
                     })
                     .on_drop(cx.listener(Self::drop_component))
                     .debug_selector(|| "canvas-surface".into())
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.on_drag_end(window, cx)),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Middle,
+                        cx.listener(|this, _, window, cx| this.on_drag_end(window, cx)),
+                    )
+                    .on_scroll(cx.listener(Self::on_scroll))
                     .on_drop(cx.listener(Self::on_asset_drop))
+                    .child(capture_bounds(self.surface.clone()))
                     .child(screen)
-                    .when(self.drag.is_some(), |el| {
+                    .when(gesture_active, |el| {
                         el.child(track_drag(
                             cx.entity(),
                             Self::on_drag_move,

@@ -134,7 +134,9 @@ fn walk(root: &Path, dir: &Path, depth: usize, exclude: Option<&Path>, out: &mut
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             if !skipped(&name) {
                 walk(root, &path, depth + 1, exclude, out);
@@ -310,7 +312,12 @@ mod tests {
         let names: Vec<_> = assets.iter().map(|a| a.relative.as_str()).collect();
         assert_eq!(
             names,
-            ["Button.qml", "click.wav", "images/logo.png", "images/icons/b.svg"]
+            [
+                "Button.qml",
+                "click.wav",
+                "images/logo.png",
+                "images/icons/b.svg"
+            ]
         );
         assert_eq!(assets[2].kind, AssetKind::Image);
         assert_eq!(assets[2].size, Some((3, 2)));
@@ -320,7 +327,10 @@ mod tests {
         assert_eq!(assets[0].kind, AssetKind::Qml);
 
         let groups = by_folder(&assets);
-        assert_eq!(groups.keys().copied().collect::<Vec<_>>(), ["", "images", "images/icons"]);
+        assert_eq!(
+            groups.keys().copied().collect::<Vec<_>>(),
+            ["", "images", "images/icons"]
+        );
 
         assert!(matches(&assets[2], "LOGO"));
         assert!(matches(&assets[2], "images png"));
@@ -350,7 +360,10 @@ mod tests {
         let inside = project.path().join("images/logo.png");
         let again = import(project.path(), &[inside]).unwrap();
         assert_eq!(again[0].relative, "images/logo.png");
-        assert_eq!(fs::read_dir(project.path().join("images")).unwrap().count(), 2);
+        assert_eq!(
+            fs::read_dir(project.path().join("images")).unwrap().count(),
+            2
+        );
     }
 
     #[test]

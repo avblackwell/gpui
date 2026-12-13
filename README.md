@@ -21,7 +21,17 @@ The window shows a sample scene from the shared document model:
   the view. The list follows changes on disk. Project fonts are loaded so the canvas shows
   them; to use them when running the QML on its own, load them with a `FontLoader`.
 - **2D canvas** (center): the design surface, drawn as Qt would show it (see below). Click to
-  select, drag to move, Escape cancels a drag.
+  select, drag to move, Escape cancels a drag. The selected item shows markers: drag one to
+  resize (Alt resizes from the center, Shift keeps the aspect ratio), or drag just outside
+  a corner to rotate (Shift snaps to 5°, Alt to 45°; GPUI can't rotate the drawing, so a
+  rotated item shows its rotated frame). With **Snap** on, moves and resizes snap to the
+  parent's edges, center and 10 px padding and to the siblings' edges, centers and 10 px
+  spacing, and show the lines they snap to; hold Ctrl/Cmd to drag without snapping.
+  **Bounds** outlines every item. **Size** previews the root at another width and height
+  without changing the file. The swatches set the working area's color. Zoom with − and +,
+  the percentage list, **Fit** and **Fit selection**, Ctrl/Cmd with the wheel (at the
+  pointer) or Ctrl/Cmd = − 0 (fit) 1 (100%) 2 (fit selection); the wheel or the middle
+  button pans.
 - **States** (bottom of center): a card for the base state and each named state. Click a
   card to edit in that state; edits are stored as that state's changes. Each card renames
   the state, sets its `when` condition, picks the state it extends (it inherits that
@@ -58,6 +68,35 @@ The window shows a sample scene from the shared document model:
   add a point, Delete point and Smooth point. Save a curve by name to reuse it (saved in
   `~/.config/design-studio/easing-curves.txt`), paste or copy it as text (`Easing.OutBack`
   or a `bezierCurve` list), and ▶ Preview it at a chosen duration before you apply it.
+- **Connections** (next tab): what the design does, in three tabs. **Connections** lists every
+  signal connection (`Connections` objects) as target, signal and action; + Connection adds
+  one on the selected item. Select one to pick its target and signal and build its action:
+  Call Function, Assign, Change State, Set Property or Print Message, optionally under a
+  condition (AND/OR of EQUAL, NOT EQUAL, GREATER, LESS comparisons) with an else. Handlers
+  with more than that are edited as code (⏎ marks a new line). **Bindings** lists the
+  selected item's bound properties: type an expression or pick "From item" to bind to
+  another item's property; ✕ removes the binding. Bindings the editor keeps as text, such
+  as anchors, are listed read-only. **Properties** adds, renames, retypes and sets the
+  selected item's custom properties (`property real speed: 1.5`). Bound values update live
+  on the canvas.
+- **Code** (the Design / Code / Split switch above the canvas): the scene as QML, kept in step
+  with the design both ways. Design edits rewrite the text; typing in the code applies to the
+  design once it parses, as one undoable "Edit code" step, and keeps your formatting and
+  comments. A syntax error is marked in the text (red bar, wavy underline) and named above
+  it, and the design stays as it was until the code is fixed; if the design changes in the
+  meantime, "Use design" drops the code edits. The editor has line numbers, QML
+  highlighting, auto-indent, Tab / Shift-Tab, ctrl/cmd-/ comments, ctrl-Space completion
+  (types, the properties and signal handlers of the object you are in, ids and their
+  properties after a dot, `Qt.` functions, snippets), Find (ctrl/cmd-F, F3), Replace
+  (ctrl/cmd-H), Rename (F2: renames a name everywhere outside strings and comments) and
+  Reformat (ctrl/cmd-shift-I). Moving the cursor into an object selects its item; **F4**
+  (Jump to Code) shows the selected item's code. For `.ui.qml` files, the UI file rules
+  are checked as you type (no functions, JavaScript blocks, signal handlers or `.js`
+  imports, and states only on the root) and listed below the code; click one to go there.
+- **Live preview** (toolbar, Alt-P): runs the scene in Qt's QML runtime in its own window and
+  restarts it whenever the design or the code changes. It uses `$QML_RUNTIME` if set, else
+  the first of `qml6`, `qml`, `qmlscene6` and `qmlscene` on the `PATH`; the scene is written
+  to a hidden `.<name>.preview.qml` beside the file so relative images and imports resolve.
 - **Properties** (right): properties of the selected item, generated from its type. Type a value
   and press Enter, drag a number's label to scrub it, ↺ resets a value.
 - **Toolbar**: new, open and save, undo and redo, add and delete items, and pick the state being edited (base or a
@@ -145,6 +184,7 @@ crates/scene/src/          the document model, no GPUI dependency
   document.rs      SceneDocument, Item, State, resolve()
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
+  logic.rs         custom properties, connections, and the actions and conditions of handlers
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
@@ -161,6 +201,8 @@ crates/studio/src/
   selection.rs     the shared Selection entity
   commands.rs      add, delete and reorder items; add the item an asset makes
   assets.rs        scanning the project's assets, image sizes, font names, importing files
+  logic_commands.rs  edit connections, bindings and custom properties
+  snap.rs          snapping lines, resizing from markers and rotation angles for the canvas
   state_commands.rs  add, clone, edit and delete states; add and edit transitions
   timeline_commands.rs  add and edit timelines, insert, copy and paste keyframes
   files.rs         new, open, save and save as, and the "save changes?" prompt
@@ -170,7 +212,10 @@ crates/studio/src/
   theme.rs         shared colors and sizes
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
-  panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves
+  code/            the Code view: text buffer, QML highlighting, the editor element, completion,
+                   UI file rules, live preview, and syncing with the design (view.rs)
+  panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,
+                   connections
 ```
 
 ## Tests

@@ -15,15 +15,18 @@ use gpui::{
 };
 use scene::sample;
 
-use crate::actions::{Cancel, DeleteSelection, NewFile, OpenFile, Redo, Save, SaveAs, Undo};
+use crate::actions::{
+    Cancel, DeleteSelection, JumpToCode, NewFile, OpenFile, Redo, Save, SaveAs, TogglePreview, Undo,
+};
+use crate::code::view::CodeView;
 use crate::commands;
 use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    assets::AssetsView, canvas::Canvas, components::Components, curves::CurvesView,
-    navigator::Navigator, properties::Properties, small_button, states::StatesView,
-    timeline::Timeline, transitions::TransitionsView,
+    assets::AssetsView, canvas::Canvas, components::Components, connections::ConnectionsView,
+    curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
+    states::StatesView, timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -35,12 +38,21 @@ enum LibraryTab {
     Assets,
 }
 
+/// What the middle of the window shows: the canvas, the code, or both side by side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CenterMode {
+    Design,
+    Code,
+    Split,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BottomTab {
     States,
     Transitions,
     Timeline,
     Curves,
+    Connections,
 }
 
 pub struct Workspace {
@@ -59,6 +71,9 @@ pub struct Workspace {
     /// Which view the dock below the canvas shows.
     bottom_tab: BottomTab,
     library_tab: LibraryTab,
+    connections: Entity<ConnectionsView>,
+    code: Entity<CodeView>,
+    center: CenterMode,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
     file_busy: Rc<Cell<bool>>,
@@ -78,6 +93,9 @@ impl Workspace {
         let curves = cx.new(|cx| CurvesView::new(document.clone(), easing_editor.clone(), cx));
         let transitions =
             cx.new(|cx| TransitionsView::new(document.clone(), easing_editor.clone(), cx));
+        let connections =
+            cx.new(|cx| ConnectionsView::new(document.clone(), selection.clone(), cx));
+        let code = cx.new(|cx| CodeView::new(document.clone(), window, cx));
         if let Some(path) = path {
             files::open_path(document.clone(), path, cx).detach();
         }
@@ -90,6 +108,8 @@ impl Workspace {
             let states = states.clone();
             let transitions = transitions.clone();
             let timeline = timeline.clone();
+            let connections = connections.clone();
+            let code = code.clone();
             move |window, cx| {
                 if closing.get() {
                     return true;
@@ -98,6 +118,8 @@ impl Workspace {
                 states.update(cx, |states, cx| states.commit_drafts(cx));
                 transitions.update(cx, |transitions, cx| transitions.commit_drafts(cx));
                 timeline.update(cx, |timeline, cx| timeline.commit_drafts(cx));
+                connections.update(cx, |connections, cx| connections.commit_drafts(cx));
+                code.update(cx, |code, cx| code.commit_drafts(cx));
                 if !document.read(cx).is_dirty() {
                     return true;
                 }
@@ -129,6 +151,9 @@ impl Workspace {
             transitions,
             bottom_tab: BottomTab::States,
             library_tab: LibraryTab::Components,
+            connections,
+            code,
+            center: CenterMode::Design,
             document,
             file_busy: Rc::new(Cell::new(false)),
             window_title: String::new(),
@@ -165,6 +190,9 @@ impl Workspace {
             .update(cx, |transitions, cx| transitions.commit_drafts(cx));
         self.timeline
             .update(cx, |timeline, cx| timeline.commit_drafts(cx));
+        self.connections
+            .update(cx, |connections, cx| connections.commit_drafts(cx));
+        self.code.update(cx, |code, cx| code.commit_drafts(cx));
         self.file_busy.set(true);
         let task = flow(self.document.clone(), window, cx);
         let busy = self.file_busy.clone();
@@ -211,6 +239,70 @@ impl Workspace {
             return;
         }
         self.document.update(cx, |doc, cx| doc.cancel_gesture(cx));
+    }
+
+    fn set_center(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
+        self.center = mode;
+        let visible = mode != CenterMode::Design;
+        self.code
+            .update(cx, |code, cx| code.set_visible(visible, cx));
+        cx.notify();
+    }
+
+    fn jump_to_code(&mut self, _: &JumpToCode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.center == CenterMode::Design {
+            self.set_center(CenterMode::Code, cx);
+        }
+        let primary = self.document.read(cx).selection().read(cx).primary();
+        let id = primary.unwrap_or_else(|| self.document.read(cx).scene().root());
+        self.code.update(cx, |code, cx| code.reveal(id, window, cx));
+    }
+
+    fn toggle_preview(&mut self, _: &TogglePreview, _: &mut Window, cx: &mut Context<Self>) {
+        self.code.update(cx, |code, cx| code.commit_drafts(cx));
+        let result = self.code.update(cx, |code, cx| code.toggle_preview(cx));
+        if let Err(err) = result {
+            self.document
+                .update(cx, |doc, cx| doc.report_error(err, cx));
+        }
+        cx.notify();
+    }
+
+    /// The Design, Code and Split switch above the canvas.
+    fn center_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab =
+            |id: &'static str, label: &'static str, mode: CenterMode, cx: &mut Context<Self>| {
+                let active = self.center == mode;
+                div()
+                    .id(id)
+                    .h_full()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(if active {
+                        theme::text()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .when(active, |t| t.bg(theme::panel_bg()))
+                    .hover(|s| s.text_color(theme::text()))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_center(mode, cx)))
+            };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(theme::PANEL_HEADER_HEIGHT)
+            .bg(theme::header_bg())
+            .border_b_1()
+            .border_color(theme::border())
+            .text_xs()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(tab("center-design", "Design", CenterMode::Design, cx))
+            .child(tab("center-code", "Code", CenterMode::Code, cx))
+            .child(tab("center-split", "Split", CenterMode::Split, cx))
     }
 
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -304,6 +396,21 @@ impl Workspace {
             .child(small_button("delete", "Delete", has_selection).on_click(
                 cx.listener(|this, _, _, cx| commands::delete_selection(&this.document, cx)),
             ))
+            .child(div().w(px(12.)))
+            .child(
+                small_button(
+                    "live-preview",
+                    if self.code.read(cx).preview_on() {
+                        "■ Stop preview"
+                    } else {
+                        "▶ Live preview"
+                    },
+                    true,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_preview(&TogglePreview, window, cx)
+                })),
+            )
             .child(div().flex_1())
             .child(
                 div()
@@ -388,6 +495,10 @@ impl Workspace {
             0 => "Timeline".to_string(),
             n => format!("Timeline ({n})"),
         };
+        let connections_label = match doc.scene().connections().len() {
+            0 => "Connections".to_string(),
+            n => format!("Connections ({n})"),
+        };
         let transitions_label = format!("Transitions ({})", doc.scene().transitions().len());
         let editing = match doc.active_state().and_then(|s| doc.scene().state(s)) {
             Some(state) => format!("Editing state \"{}\"", state.name),
@@ -412,6 +523,12 @@ impl Workspace {
             ))
             .child(tab("tab-timeline", timeline_label, BottomTab::Timeline, cx))
             .child(tab("tab-curves", "Curves".into(), BottomTab::Curves, cx))
+            .child(tab(
+                "tab-connections",
+                connections_label,
+                BottomTab::Connections,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 div()
@@ -425,6 +542,7 @@ impl Workspace {
             BottomTab::Transitions => self.transitions.clone().into_any_element(),
             BottomTab::Timeline => self.timeline.clone().into_any_element(),
             BottomTab::Curves => self.curves.clone().into_any_element(),
+            BottomTab::Connections => self.connections.clone().into_any_element(),
         };
         div()
             .flex()
@@ -485,7 +603,26 @@ impl Render for Workspace {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(div().flex_1().min_h_0().child(self.canvas.clone()))
+            .child(self.center_strip(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.center != CenterMode::Code, |el| {
+                        el.child(div().flex_1().min_w_0().child(self.canvas.clone()))
+                    })
+                    .when(self.center != CenterMode::Design, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .border_l_1()
+                                .border_color(theme::border())
+                                .child(self.code.clone()),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .h(theme::TIMELINE_HEIGHT)
@@ -542,6 +679,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::save_as))
+            .on_action(cx.listener(Self::jump_to_code))
+            .on_action(cx.listener(Self::toggle_preview))
             .relative()
             .flex()
             .flex_col()

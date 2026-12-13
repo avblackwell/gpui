@@ -129,6 +129,7 @@ impl Document {
                 transitions_changed: true,
                 timelines_changed: true,
                 imports_changed: true,
+                logic_changed: true,
             },
             cx,
         );

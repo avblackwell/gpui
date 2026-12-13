@@ -2,14 +2,17 @@
 
 mod actions;
 mod assets;
+mod code;
 mod commands;
 mod document;
 mod easing_editor;
 mod files;
 mod graph;
+mod logic_commands;
 mod panels;
 mod render;
 mod selection;
+mod snap;
 mod state_commands;
 mod text_field;
 mod theme;
