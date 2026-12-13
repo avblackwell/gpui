@@ -72,6 +72,8 @@ pub fn menus() -> Vec<MenuSpec> {
                 cmd("Edit List Model...", None, EditListModel),
                 Separator,
                 cmd("Jump to Code", Some("f4"), JumpToCode),
+                Separator,
+                cmd("Preferences...", Some("ctrl-,"), OpenPreferences),
             ],
         },
         MenuSpec {

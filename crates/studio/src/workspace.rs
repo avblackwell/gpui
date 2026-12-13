@@ -79,7 +79,7 @@ pub struct Workspace {
     /// Whether the Welcome page shows instead of the editor.
     show_welcome: bool,
     menu_bar: Entity<crate::menu_bar::MenuBar>,
-    show_menu_bar: bool,
+    preferences: Entity<crate::preferences::Preferences>,
     canvas: Entity<Canvas>,
     /// An information dialog: About, or the keyboard shortcuts.
     info: Option<Info>,
@@ -121,7 +121,16 @@ impl Workspace {
     /// Opens `path` if given; otherwise starts with the sample scene.
     pub fn new(path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The Welcome page greets a start without a file.
-        let show_welcome = path.is_none() && !cfg!(test);
+        let preferences = cx.new(|_| {
+            crate::preferences::Preferences::new(if cfg!(test) {
+                None
+            } else {
+                crate::settings::Settings::default_path()
+            })
+        });
+        cx.observe(&preferences, |_, _, cx| cx.notify()).detach();
+        let show_welcome =
+            path.is_none() && !cfg!(test) && preferences.read(cx).settings().show_welcome;
         let selection = cx.new(|_| Selection::default());
         let document = cx.new(|_| Document::new(sample::screen01(), selection.clone()));
         let tokens = cx.new(|cx| TokenStore::new(document.clone(), cx));
@@ -271,7 +280,7 @@ impl Workspace {
             welcome,
             show_welcome,
             menu_bar: cx.new(|_| crate::menu_bar::MenuBar::new()),
-            show_menu_bar: true,
+            preferences,
             canvas: canvas.clone(),
             info: None,
             file_busy: Rc::new(Cell::new(false)),
@@ -715,6 +724,13 @@ impl Render for Workspace {
             self.window_title = title;
         }
 
+        let settings = self.preferences.read(cx).settings();
+        let show_menu_bar = settings.show_menu_bar;
+        let rem = px(16. * settings.ui_scale);
+        if window.rem_size() != rem {
+            window.set_rem_size(rem);
+        }
+
         let main = div().flex().flex_1().min_h_0().map(|main| {
             if self.show_welcome {
                 main.child(self.welcome.clone())
@@ -756,8 +772,14 @@ impl Render for Workspace {
             }))
             .on_action(
                 cx.listener(|this, _: &crate::actions::ToggleMenuBar, _, cx| {
-                    this.show_menu_bar = !this.show_menu_bar;
-                    cx.notify();
+                    this.preferences.update(cx, |p, cx| {
+                        p.update(cx, |s| s.show_menu_bar = !s.show_menu_bar)
+                    });
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::OpenPreferences, _, cx| {
+                    this.preferences.update(cx, |p, cx| p.open(cx))
                 }),
             )
             .on_action(cx.listener(|_, _: &crate::actions::OpenManual, _, cx| {
@@ -823,7 +845,7 @@ impl Render for Workspace {
             .flex_col()
             .size_full()
             .bg(theme::app_bg())
-            .when(self.show_menu_bar, |el| el.child(self.menu_bar.clone()))
+            .when(show_menu_bar, |el| el.child(self.menu_bar.clone()))
             .child(self.toolbar(cx))
             .child(main)
             .child(self.status_bar(cx))
@@ -839,6 +861,9 @@ impl Render for Workspace {
             .children(self.info.map(|info| self.info_dialog(info, cx)))
             .when(self.new_dialog.read(cx).is_open(), |el| {
                 el.child(self.new_dialog.clone())
+            })
+            .when(self.preferences.read(cx).is_open(), |el| {
+                el.child(self.preferences.clone())
             })
     }
 }
