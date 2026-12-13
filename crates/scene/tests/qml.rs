@@ -459,3 +459,38 @@ fn windows_open_as_the_root() {
     assert_eq!(doc.item(doc.root()).unwrap().type_name, "ApplicationWindow");
     assert_eq!(doc.to_qml(), controls);
 }
+
+/// A window's and a page's `header` and `footer` are drawn as bars, and the content fills
+/// the space between them.
+#[test]
+fn window_bars_hold_the_content_between_them() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nApplicationWindow {\n    id: window\n    width: 480\n    height: 640\n    title: qsTr(\"Settings\")\n\n    header: ToolBar {\n        Label {\n            text: window.title\n        }\n    }\n    footer: Rectangle { height: 30 }\n\n    Rectangle {\n        id: content\n        anchors.fill: parent\n    }\n}\n";
+    let doc = load(text);
+    let root = doc.root();
+    let header = scene::Evaluator::new(&doc, None)
+        .bar_document(root, "header")
+        .unwrap();
+    assert_eq!(header.item(header.root()).unwrap().type_name, "ToolBar");
+    let label = header.items().find(|i| i.type_name == "Label").unwrap().id;
+    let eval = scene::Evaluator::new(&header, None);
+    assert_eq!(eval.text(label, "text").as_deref(), Some("Settings"));
+
+    let eval = scene::Evaluator::new(&doc, None);
+    assert_eq!(eval.bars(root), [0., 40., 30.]);
+    let content = eval.geometry(doc.find_by_name("content").unwrap().id);
+    // Children are placed in the content area, which starts below the header.
+    assert_eq!(eval.content_offset(root).y, 40.);
+    assert_eq!(
+        (content.origin.y, content.size.x, content.size.y),
+        (0., 480., 570.)
+    );
+    assert_eq!(doc.to_qml(), text);
+
+    let page = "import QtQuick\nimport QtQuick.Controls\n\nPage {\n    width: 300\n    height: 200\n    header: Label {\n        text: \"Title\"\n        height: 24\n    }\n\n    Rectangle {\n        id: body\n        anchors.fill: parent\n    }\n}\n";
+    let doc = load(page);
+    let eval = scene::Evaluator::new(&doc, None);
+    let body = eval.geometry(doc.find_by_name("body").unwrap().id);
+    assert_eq!(eval.content_offset(doc.root()).y, 24.);
+    assert_eq!((body.origin.y, body.size.y), (0., 176.));
+    assert_eq!(doc.to_qml(), page);
+}

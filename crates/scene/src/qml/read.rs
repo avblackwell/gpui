@@ -34,6 +34,8 @@ struct Draft<'a> {
     view_path: Option<crate::view_path::ViewPath>,
     elements: Vec<crate::list_model::ListElement>,
     delegate: Option<String>,
+    /// An ApplicationWindow's or Page's `header`, `footer` and `menuBar` objects.
+    slots: Vec<(String, String)>,
     inline_model: Option<Vec<crate::list_model::ListElement>>,
     default_state: Option<&'a Member<'a>>,
     transitions: Option<&'a Member<'a>>,
@@ -713,6 +715,7 @@ fn layout(
             .then(|| draft.elements.clone()),
         elements_read: draft.elements.clone(),
         delegate: draft.delegate.clone(),
+        slots: draft.slots.clone(),
         inline_model: draft.inline_model.clone(),
     }
 }
@@ -750,6 +753,7 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
         view_path: None,
         elements: Vec::new(),
         delegate: None,
+        slots: Vec::new(),
         inline_model: None,
         default_state: None,
         transitions: None,
@@ -921,6 +925,25 @@ fn draft<'a>(object: &'a Object<'a>, types: &TypeRegistry, is_root: bool) -> Dra
                     text: format!("{}{}", member.text, member.trailing),
                     column: member.column,
                 }));
+            }
+            // A window's or page's `header: ToolBar { ... }` and the like are kept as text
+            // and drawn on the canvas in the bars they stand for.
+            MemberKind::Property {
+                name: name @ ("header" | "footer" | "menuBar"),
+                value: Value::Object(_),
+            } if matches!(
+                draft.type_name.rsplit('.').next(),
+                Some("ApplicationWindow" | "Page")
+            ) =>
+            {
+                let source = member
+                    .text
+                    .split_once(':')
+                    .map_or("", |(_, rest)| rest.trim_start());
+                draft
+                    .slots
+                    .push((name.to_string(), dedent(source, member.column)));
+                draft.entries.push(text_entry(member));
             }
             // A Loader's `sourceComponent: Type { ... }` is kept like a view's delegate: a
             // document of its own that the canvas draws, written back as it was.

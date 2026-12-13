@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{AnchorLine, Evaluator, Value};
-use crate::{ItemId, Rect, Vec2};
+use crate::{ItemId, Rect, SceneDocument, Vec2};
 
 /// A Text item's font.
 #[derive(Clone, Debug, PartialEq)]
@@ -620,6 +620,10 @@ impl Evaluator<'_> {
         let default = match item.type_name.as_str() {
             "Frame" | "Pane" | "GroupBox" => 12.,
             "Page" | "ScrollView" | "Control" => 0.,
+            "ApplicationWindow" => {
+                let [menu, header, footer] = self.bars(id);
+                return [0., menu + header, 0., footer];
+            }
             _ => return [0.; 4],
         };
         let padding = self.num(id, "padding").unwrap_or(default);
@@ -630,6 +634,12 @@ impl Evaluator<'_> {
                 .unwrap_or(padding)
         };
         let mut top = side("topPadding");
+        let mut bottom = side("bottomPadding");
+        if item.type_name == "Page" {
+            let [_, header, footer] = self.bars(id);
+            top += header;
+            bottom += footer;
+        }
         if item.type_name == "GroupBox"
             && !self.is_declared(id, "topPadding")
             && !self.raw(id, "title").to_text().is_empty()
@@ -640,8 +650,49 @@ impl Evaluator<'_> {
             side("leftPadding"),
             top,
             side("rightPadding"),
-            side("bottomPadding"),
+            bottom,
         ]
+    }
+
+    /// A window's or page's `menuBar`, `header` or `footer` as a document of its own,
+    /// which sees the values of this file's named items, such as `window.title`.
+    pub fn bar_document(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
+        let mut bar = self.doc.slot_document(id, name)?;
+        let mut globals = (**self.doc.globals()).clone();
+        for item in self.doc.items().filter(|item| !item.name.is_empty()) {
+            let Some(info) = self.doc.type_info(item.id) else {
+                continue;
+            };
+            for spec in &info.props {
+                if !self.is_declared(item.id, spec.name) {
+                    continue;
+                }
+                if let Some(value) =
+                    super::to_prop_value(spec.kind, self.value(item.id, spec.name))
+                {
+                    globals.insert(format!("{}.{}", item.name, spec.name), value);
+                }
+            }
+        }
+        bar.set_globals(std::sync::Arc::new(globals));
+        Some(bar)
+    }
+
+    /// The heights of a window's or page's `menuBar`, `header` and `footer`: each its own
+    /// height, or what its contents need, and 0 when it has none.
+    pub fn bars(&self, id: ItemId) -> [f64; 3] {
+        if let Some(bars) = self.bars.borrow().get(&id) {
+            return *bars;
+        }
+        let height = |name: &str| {
+            self.bar_document(id, name).map_or(0., |bar| {
+                let eval = Evaluator::with_measure(&bar, None, self.measure);
+                eval.geometry(bar.root()).size.y.max(0.)
+            })
+        };
+        let bars = [height("menuBar"), height("header"), height("footer")];
+        self.bars.borrow_mut().insert(id, bars);
+        bars
     }
 
     /// How far an item's children are moved from where they are placed: a Flickable
