@@ -1,63 +1,64 @@
 //! Structural edits shared by the toolbar, the navigator and key bindings. Each one is a
 //! single undoable transaction.
 
-use gpui::{App, Entity};
-use scene::{Item, ItemId, Op, PropValue, Subtree};
+use gpui::{App, Entity, Point};
+use scene::{catalog, Item, ItemId, Op, PropValue, Subtree};
 
 use crate::assets::Asset;
-
 use crate::document::Document;
 
-/// Adds a new item of `type_name` inside the primary selection if it is a container-like
-/// item, else next to it, else in the root, and selects it.
+/// Adds a new item from the Components library inside the primary selection if it is a
+/// container, else right after it, else in the root, and selects it. Used by the toolbar
+/// and by double-clicking a component.
 pub fn add_item(document: &Entity<Document>, type_name: &str, cx: &mut App) {
-    document.update(cx, |doc, cx| {
+    let target = {
+        let doc = document.read(cx);
         let scene = doc.scene();
         let primary = doc
             .selection()
             .read(cx)
             .primary()
             .filter(|id| scene.contains(*id));
-        let (parent, index) = match primary {
-            Some(id)
-                if id == scene.root()
-                    || scene.item(id).is_some_and(|item| !item.children.is_empty()) =>
-            {
-                (id, scene.item(id).map_or(0, |item| item.children.len()))
-            }
-            Some(id) => {
-                let parent = scene
-                    .item(id)
-                    .and_then(|item| item.parent)
-                    .unwrap_or(scene.root());
-                (parent, scene.index_in_parent(id).map_or(0, |ix| ix + 1))
-            }
-            None => (
-                scene.root(),
-                scene
-                    .item(scene.root())
-                    .map_or(0, |item| item.children.len()),
-            ),
-        };
-        let mut item = Item::new(type_name, scene.unique_name(type_name))
-            .with_prop("x", PropValue::Number(20.))
-            .with_prop("y", PropValue::Number(20.));
-        // Text sizes itself to its content; everything else starts at 100 × 100, as new
-        // items do in Qt Design Studio.
-        if type_name != "Text" {
-            item = item
-                .with_prop("width", PropValue::Number(100.))
-                .with_prop("height", PropValue::Number(100.));
-        }
-        let id = item.id;
-        let _ = doc.transact(format!("Add {type_name}"), Some(vec![id]), cx, |tx| {
-            tx.apply(Op::InsertItem {
-                subtree: Subtree::single(item),
-                parent,
-                index,
-            })
-        });
-    });
+        catalog::drop_target(scene, primary.unwrap_or(scene.root()))
+    };
+    if let Some((parent, index)) = target {
+        insert_component(document, type_name, parent, index, Point::new(20., 20.), cx);
+    }
+}
+
+/// Adds an item dropped from the Components library onto `target` in the navigator:
+/// inside it if it is a container (or the root), else right after it.
+pub fn drop_on_item(document: &Entity<Document>, type_name: &str, target: ItemId, cx: &mut App) {
+    let target = catalog::drop_target(document.read(cx).scene(), target);
+    if let Some((parent, index)) = target {
+        insert_component(document, type_name, parent, index, Point::new(20., 20.), cx);
+    }
+}
+
+/// Adds a new `type_name` item from the Components library as `parent`'s child at
+/// `index`, at `position` in the parent's coordinates, and selects it. The item and any
+/// import its module needs are one undo step. Returns the new item, or `None` if
+/// `type_name` is not in the library or the edit failed (the error is reported).
+pub fn insert_component(
+    document: &Entity<Document>,
+    type_name: &str,
+    parent: ItemId,
+    index: usize,
+    position: Point<f64>,
+    cx: &mut App,
+) -> Option<ItemId> {
+    let component = catalog::component(type_name)?;
+    document.update(cx, |doc, cx| {
+        let (id, ops) = component.insert_ops(doc.scene(), parent, index, position.x, position.y);
+        doc.transact(
+            format!("Add {}", component.label),
+            Some(vec![id]),
+            cx,
+            |tx| ops.into_iter().try_for_each(|op| tx.apply(op)),
+        )
+        .ok()
+        .map(|()| id)
+    })
 }
 
 /// Deletes the selected items (and their children). The root cannot be deleted.

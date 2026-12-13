@@ -4,8 +4,14 @@ A Qt Design Studio-style editor built on [GPUI](https://crates.io/crates/gpui) 0
 
 The window shows a sample scene from the shared document model:
 
+- **Components** (left, a tab beside Assets below the Navigator): the library of built-in QML types, grouped like Qt Design Studio
+  (Basic, Positioner, Layout, Controls, Containers, Views, Instancers). Type to search. Drag a
+  component onto the canvas to add it inside the topmost container under the pointer, at the
+  drop point; onto a navigator row to add it inside that item (or after it, if the item is not
+  a container); or double-click it to add it to the selection. Each add is one undo step, and
+  adds the module's `import` line (such as `import QtQuick.Layouts`) if the file lacks it.
 - **Navigator** (left): the item tree. Click to select (shift or ctrl/cmd to add), ↑ ↓ to reorder.
-- **Assets** (left, below the Navigator): the images, fonts, sounds, videos, shaders and other
+- **Assets** (left, the tab next to Components): the images, fonts, sounds, videos, shaders and other
   files in the open file's folder and its subfolders, grouped by folder (click a folder to
   fold it) with thumbnails, image sizes and font family names. Type in Filter to narrow the
   list. Drag an image onto the canvas or onto a Navigator row to make an Image there
@@ -123,8 +129,8 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
 
 - **New** (ctrl/cmd-N), **Open** (ctrl/cmd-O), **Save** (ctrl/cmd-S), **Save As**
   (ctrl/cmd-shift-S). `cargo run -p studio -- path/to/file.qml` opens a file at start.
-- The editor edits items of its built-in types (`Item`, `Rectangle`, `Text`, `Image`, `Row`,
-  `Column`, `TextField`, `Button`), their `id`, literal property values, bindings as text,
+- The editor edits items of the types in the Components library (from QtQuick, Qt Quick
+  Layouts and Qt Quick Controls), their `id`, literal property values, bindings as text,
   the root's `states` (with `when` and `extend`), default `state` and `transitions`, and its
   `Timeline` objects (QtQuick.Timeline: keyframe groups, timeline animations and the
   `PropertyChanges` that bind them to states).
@@ -228,7 +234,7 @@ crates/studio/src/
                    Workspace Manager (host.rs)
   code/            the Code view: text buffer, QML highlighting, the editor element, completion,
                    UI file rules, live preview, and syncing with the design (view.rs)
-  panels/          navigator, assets, canvas, properties, states, transitions, timeline, curves,
+  panels/          components, navigator, assets, canvas, properties, states, transitions, timeline, curves,
                    connections
 ```
 

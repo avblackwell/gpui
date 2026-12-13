@@ -1,4 +1,6 @@
-//! Navigator: the tree of items in the document.
+//! Navigator: the tree of items in the document. Dropping a component from the library
+//! onto a row adds it inside that item if it is a container, else right after it; dropping
+//! below the rows adds it to the root.
 
 use gpui::{
     div, prelude::*, px, uniform_list, Context, Entity, FocusHandle, IntoElement, MouseButton,
@@ -7,6 +9,7 @@ use gpui::{
 use scene::ItemId;
 
 use super::assets::AssetDrag;
+use super::components::DraggedComponent;
 use super::{panel_header, small_button};
 use crate::commands;
 use crate::document::{DocEvent, Document};
@@ -68,6 +71,7 @@ impl Navigator {
                 Some(
                     div()
                         .id(("navigator-row", ix))
+                        .debug_selector(|| format!("navigator-{}", item.name))
                         .flex()
                         .w_full()
                         .items_center()
@@ -78,6 +82,14 @@ impl Navigator {
                         .text_xs()
                         .when(selected, |row| row.bg(theme::selection()))
                         .when(!selected, |row| row.hover(|row| row.bg(theme::header_bg())))
+                        .drag_over::<DraggedComponent>(|row, _, _, _| {
+                            row.bg(theme::selection())
+                                .border_1()
+                                .border_color(theme::accent())
+                        })
+                        .on_drop(cx.listener(move |this, dragged: &DraggedComponent, _, cx| {
+                            commands::drop_on_item(&this.document, dragged.type_name, id, cx);
+                        }))
                         .drag_over::<AssetDrag>(|row, _, _, _| row.bg(theme::selection()))
                         .on_drop(cx.listener(move |this, drag: &AssetDrag, _, cx| {
                             commands::add_asset_item(&this.document, &drag.0, Some(id), None, cx);
@@ -152,5 +164,9 @@ impl Render for Navigator {
                 .flex_1()
                 .py_1(),
             )
+            .on_drop(cx.listener(|this, dragged: &DraggedComponent, _, cx| {
+                let root = this.document.read(cx).scene().root();
+                commands::drop_on_item(&this.document, dragged.type_name, root, cx);
+            }))
     }
 }

@@ -96,6 +96,9 @@ pub struct SceneDocument {
     pub(crate) revision: u64,
     /// How the file it was loaded from was laid out, so saving can write it back in place.
     pub(crate) qml: Arc<QmlSource>,
+    /// Modules imported by edits since loading, such as `QtQuick.Layouts` when a layout is
+    /// added. Written after the file's own imports.
+    pub(crate) imports: Vec<String>,
 }
 
 /// Documents are equal when their content is: the type registry, revision and file
@@ -108,6 +111,7 @@ impl PartialEq for SceneDocument {
             && self.default_state == other.default_state
             && self.transitions == other.transitions
             && self.timelines == other.timelines
+            && self.imports == other.imports
     }
 }
 
@@ -140,6 +144,7 @@ impl SceneDocument {
             types,
             revision: 0,
             qml: Arc::default(),
+            imports: Vec::new(),
         }
     }
 

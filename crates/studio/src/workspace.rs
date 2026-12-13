@@ -30,9 +30,9 @@ use crate::document::Document;
 use crate::easing_editor::EasingEditor;
 use crate::files;
 use crate::panels::{
-    assets::AssetsView, canvas::Canvas, connections::ConnectionsView, curves::CurvesView,
-    navigator::Navigator, properties::Properties, small_button, states::StatesView,
-    timeline::Timeline, transitions::TransitionsView,
+    assets::AssetsView, canvas::Canvas, components::Components, connections::ConnectionsView,
+    curves::CurvesView, navigator::Navigator, properties::Properties, small_button,
+    states::StatesView, timeline::Timeline, transitions::TransitionsView,
 };
 use crate::selection::Selection;
 use crate::theme;
@@ -47,6 +47,8 @@ pub struct Workspace {
     transitions: Entity<TransitionsView>,
     connections: Entity<ConnectionsView>,
     code: Entity<CodeView>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    components: Entity<Components>,
     dock: Entity<DockHost>,
     /// Set while a new, open or save flow is waiting on a dialog or the disk, so pressing
     /// the shortcut again does not stack a second dialog on top.
@@ -113,9 +115,11 @@ impl Workspace {
 
         let navigator = cx.new(|cx| Navigator::new(document.clone(), selection.clone(), cx));
         let assets = cx.new(|cx| AssetsView::new(document.clone(), cx));
+        let components = cx.new(|cx| Components::new(document.clone(), window, cx));
         let canvas = cx.new(|cx| Canvas::new(document.clone(), selection.clone(), cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
+            (ViewId::Components, components.clone().into()),
             (ViewId::Assets, assets.clone().into()),
             (ViewId::Canvas, canvas.clone().into()),
             (ViewId::Code, code.clone().into()),
@@ -151,6 +155,7 @@ impl Workspace {
             transitions,
             connections,
             code,
+            components,
             dock,
             document,
             file_busy: Rc::new(Cell::new(false)),
@@ -161,6 +166,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn document(&self) -> &Entity<Document> {
         &self.document
+    }
+
+    #[cfg(test)]
+    pub fn components(&self) -> &Entity<Components> {
+        &self.components
     }
 
     /// Runs a new, open or save flow, unless one is already running. Text typed into a

@@ -18,6 +18,12 @@ pub struct PropSpec {
 #[derive(Clone, Debug)]
 pub struct TypeInfo {
     pub name: &'static str,
+    /// The QML module that provides the type, such as `QtQuick.Controls`.
+    pub module: &'static str,
+    /// Whether the type is meant to hold child items, like `Rectangle` or `Row`. Items
+    /// dropped onto a container go inside it; dropped onto anything else, they go next
+    /// to it.
+    pub container: bool,
     /// Inherited properties first, then the type's own.
     pub props: Vec<PropSpec>,
 }
@@ -106,10 +112,24 @@ impl TypeRegistry {
                 spec("Visibility", "clip", "Clip", K::Bool, V::Bool(false)),
             ]
         };
+        let ty_in =
+            |module: &'static str, container: bool, name: &'static str, own: Vec<PropSpec>| {
+                let mut props = item_props();
+                props.extend(own);
+                TypeInfo {
+                    name,
+                    module,
+                    container,
+                    props,
+                }
+            };
         let ty = |name: &'static str, own: Vec<PropSpec>| {
-            let mut props = item_props();
-            props.extend(own);
-            TypeInfo { name, props }
+            let container = matches!(name, "Item" | "Rectangle" | "Row" | "Column");
+            let module = match name {
+                "TextField" | "Button" => CONTROLS,
+                _ => QUICK,
+            };
+            ty_in(module, container, name, own)
         };
         const H_ALIGN: &[&str] = &["AlignLeft", "AlignHCenter", "AlignRight", "AlignJustify"];
         const V_ALIGN: &[&str] = &["AlignTop", "AlignVCenter", "AlignBottom"];
@@ -300,6 +320,409 @@ impl TypeRegistry {
                 spec("Button", "enabled", "Enabled", K::Bool, V::Bool(true)),
             ],
         ));
+        register_more(&mut registry, ty_in);
         registry
+    }
+}
+
+const QUICK: &str = "QtQuick";
+const CONTROLS: &str = "QtQuick.Controls";
+const LAYOUTS: &str = "QtQuick.Layouts";
+
+/// The rest of the types the Components library offers: more of QtQuick, the positioners,
+/// Qt Quick Layouts, views, instancers and Qt Quick Controls. Each lists the handful of
+/// properties a designer sets most; anything else in a file is kept as text.
+fn register_more(
+    registry: &mut TypeRegistry,
+    ty: impl Fn(&'static str, bool, &'static str, Vec<PropSpec>) -> TypeInfo,
+) {
+    use PropKind as K;
+    use PropValue as V;
+    let p = |group: &'static str,
+             name: &'static str,
+             label: &'static str,
+             kind: PropKind,
+             default: PropValue| PropSpec {
+        name,
+        label,
+        group,
+        kind,
+        default,
+    };
+    let num =
+        |group, name, label, default: f64| p(group, name, label, K::Number, V::Number(default));
+    let int = |group, name, label, default: i64| p(group, name, label, K::Int, V::Int(default));
+    let flag = |group, name, label, default: bool| p(group, name, label, K::Bool, V::Bool(default));
+    let string = |group, name, label, default: &str| {
+        p(group, name, label, K::String, V::String(default.into()))
+    };
+    let black = || V::Color(Rgba::rgb(0x000000));
+    const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
+    const ORIENTATION: &[&str] = &["Vertical", "Horizontal"];
+
+    let text_props = |group: &'static str| {
+        vec![
+            string(group, "text", "Text", ""),
+            p(group, "color", "Color", K::Color, black()),
+            int("Font", "font.pixelSize", "Size", 14),
+            flag("Font", "font.bold", "Bold", false),
+        ]
+    };
+    let range = |group: &'static str, to: f64, value: f64| {
+        vec![
+            num(group, "from", "From", 0.),
+            num(group, "to", "To", to),
+            num(group, "value", "Value", value),
+        ]
+    };
+    let labelled = |group: &'static str, checked: bool| {
+        let mut props = vec![string(group, "text", "Text", "")];
+        if checked {
+            props.push(flag(group, "checked", "Checked", false));
+        }
+        props.push(flag(group, "enabled", "Enabled", true));
+        props
+    };
+
+    let types = [
+        // QtQuick basics.
+        ty(
+            QUICK,
+            false,
+            "BorderImage",
+            vec![
+                p(
+                    "Border Image",
+                    "source",
+                    "Source",
+                    K::Url,
+                    V::Url(String::new()),
+                ),
+                int("Border Image", "border.left", "Border left", 0),
+                int("Border Image", "border.right", "Border right", 0),
+                int("Border Image", "border.top", "Border top", 0),
+                int("Border Image", "border.bottom", "Border bottom", 0),
+            ],
+        ),
+        ty(
+            QUICK,
+            false,
+            "AnimatedImage",
+            vec![
+                p(
+                    "Animated Image",
+                    "source",
+                    "Source",
+                    K::Url,
+                    V::Url(String::new()),
+                ),
+                p(
+                    "Animated Image",
+                    "fillMode",
+                    "Fill mode",
+                    K::Enum(FILL_MODE),
+                    V::Enum("Stretch".into()),
+                ),
+                flag("Animated Image", "playing", "Playing", true),
+            ],
+        ),
+        ty(QUICK, false, "TextEdit", text_props("Text Edit")),
+        ty(QUICK, false, "TextInput", text_props("Text Input")),
+        ty(
+            QUICK,
+            true,
+            "MouseArea",
+            vec![
+                flag("Mouse Area", "enabled", "Enabled", true),
+                flag("Mouse Area", "hoverEnabled", "Hover enabled", false),
+            ],
+        ),
+        ty(
+            QUICK,
+            true,
+            "FocusScope",
+            vec![flag("Focus Scope", "focus", "Focus", false)],
+        ),
+        ty(
+            QUICK,
+            true,
+            "Flickable",
+            vec![
+                num("Flickable", "contentWidth", "Content width", -1.),
+                num("Flickable", "contentHeight", "Content height", -1.),
+                flag("Flickable", "interactive", "Interactive", true),
+            ],
+        ),
+        // Positioners (Row and Column are registered above).
+        ty(
+            QUICK,
+            true,
+            "Grid",
+            vec![
+                int("Layout", "columns", "Columns", 4),
+                num("Layout", "spacing", "Spacing", 0.),
+            ],
+        ),
+        ty(
+            QUICK,
+            true,
+            "Flow",
+            vec![num("Layout", "spacing", "Spacing", 0.)],
+        ),
+        // Qt Quick Layouts.
+        ty(
+            LAYOUTS,
+            true,
+            "RowLayout",
+            vec![num("Layout", "spacing", "Spacing", 5.)],
+        ),
+        ty(
+            LAYOUTS,
+            true,
+            "ColumnLayout",
+            vec![num("Layout", "spacing", "Spacing", 5.)],
+        ),
+        ty(
+            LAYOUTS,
+            true,
+            "GridLayout",
+            vec![
+                int("Layout", "columns", "Columns", -1),
+                num("Layout", "rowSpacing", "Row spacing", 5.),
+                num("Layout", "columnSpacing", "Column spacing", 5.),
+            ],
+        ),
+        ty(
+            LAYOUTS,
+            true,
+            "StackLayout",
+            vec![int("Layout", "currentIndex", "Current index", -1)],
+        ),
+        // Views and instancers.
+        ty(
+            QUICK,
+            false,
+            "ListView",
+            vec![
+                num("List View", "spacing", "Spacing", 0.),
+                p(
+                    "List View",
+                    "orientation",
+                    "Orientation",
+                    K::Enum(ORIENTATION),
+                    V::Enum("Vertical".into()),
+                ),
+            ],
+        ),
+        ty(
+            QUICK,
+            false,
+            "GridView",
+            vec![
+                num("Grid View", "cellWidth", "Cell width", 100.),
+                num("Grid View", "cellHeight", "Cell height", 100.),
+            ],
+        ),
+        ty(
+            QUICK,
+            false,
+            "PathView",
+            vec![flag("Path View", "interactive", "Interactive", true)],
+        ),
+        ty(
+            QUICK,
+            false,
+            "Repeater",
+            vec![int("Repeater", "model", "Model", 0)],
+        ),
+        ty(
+            QUICK,
+            false,
+            "Loader",
+            vec![
+                p("Loader", "source", "Source", K::Url, V::Url(String::new())),
+                flag("Loader", "active", "Active", true),
+            ],
+        ),
+        // Qt Quick Controls.
+        ty(CONTROLS, false, "Label", text_props("Label")),
+        ty(CONTROLS, false, "CheckBox", labelled("Check Box", true)),
+        ty(
+            CONTROLS,
+            false,
+            "RadioButton",
+            labelled("Radio Button", true),
+        ),
+        ty(CONTROLS, false, "Switch", labelled("Switch", true)),
+        ty(
+            CONTROLS,
+            false,
+            "RoundButton",
+            labelled("Round Button", false),
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "ToolButton",
+            labelled("Tool Button", false),
+        ),
+        ty(CONTROLS, false, "DelayButton", {
+            let mut props = labelled("Delay Button", false);
+            props.push(int("Delay Button", "delay", "Delay (ms)", 300));
+            props
+        }),
+        ty(CONTROLS, false, "TabButton", labelled("Tab Button", false)),
+        ty(
+            CONTROLS,
+            false,
+            "ItemDelegate",
+            labelled("Item Delegate", false),
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "CheckDelegate",
+            labelled("Check Delegate", true),
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "RadioDelegate",
+            labelled("Radio Delegate", true),
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "SwitchDelegate",
+            labelled("Switch Delegate", true),
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "SwipeDelegate",
+            labelled("Swipe Delegate", false),
+        ),
+        ty(CONTROLS, false, "Slider", {
+            let mut props = range("Slider", 1., 0.5);
+            props.push(p(
+                "Slider",
+                "orientation",
+                "Orientation",
+                K::Enum(&["Horizontal", "Vertical"]),
+                V::Enum("Horizontal".into()),
+            ));
+            props
+        }),
+        ty(
+            CONTROLS,
+            false,
+            "RangeSlider",
+            vec![
+                num("Range Slider", "from", "From", 0.),
+                num("Range Slider", "to", "To", 1.),
+                num("Range Slider", "first.value", "First value", 0.),
+                num("Range Slider", "second.value", "Second value", 1.),
+            ],
+        ),
+        ty(CONTROLS, false, "Dial", range("Dial", 1., 0.)),
+        ty(CONTROLS, false, "ProgressBar", {
+            let mut props = range("Progress Bar", 1., 0.);
+            props.push(flag(
+                "Progress Bar",
+                "indeterminate",
+                "Indeterminate",
+                false,
+            ));
+            props
+        }),
+        ty(
+            CONTROLS,
+            false,
+            "SpinBox",
+            vec![
+                int("Spin Box", "from", "From", 0),
+                int("Spin Box", "to", "To", 99),
+                int("Spin Box", "value", "Value", 0),
+                flag("Spin Box", "editable", "Editable", false),
+            ],
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "BusyIndicator",
+            vec![flag("Busy Indicator", "running", "Running", true)],
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "ComboBox",
+            vec![
+                int("Combo Box", "currentIndex", "Current index", -1),
+                flag("Combo Box", "editable", "Editable", false),
+            ],
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "TextArea",
+            vec![
+                string("Text Area", "text", "Text", ""),
+                string("Text Area", "placeholderText", "Placeholder", ""),
+            ],
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "Tumbler",
+            vec![int("Tumbler", "visibleItemCount", "Visible items", 5)],
+        ),
+        ty(
+            CONTROLS,
+            false,
+            "PageIndicator",
+            vec![
+                int("Page Indicator", "count", "Count", 0),
+                int("Page Indicator", "currentIndex", "Current index", 0),
+            ],
+        ),
+        ty(
+            CONTROLS,
+            true,
+            "TabBar",
+            vec![int("Tab Bar", "currentIndex", "Current index", 0)],
+        ),
+        ty(CONTROLS, true, "ToolBar", vec![]),
+        ty(CONTROLS, false, "ToolSeparator", vec![]),
+        ty(CONTROLS, true, "Frame", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "GroupBox",
+            vec![string("Group Box", "title", "Title", "")],
+        ),
+        ty(CONTROLS, true, "Pane", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "Page",
+            vec![string("Page", "title", "Title", "")],
+        ),
+        ty(CONTROLS, true, "ScrollView", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "SwipeView",
+            vec![int("Swipe View", "currentIndex", "Current index", 0)],
+        ),
+        ty(CONTROLS, false, "StackView", vec![]),
+        ty(
+            CONTROLS,
+            true,
+            "Control",
+            vec![num("Control", "padding", "Padding", 0.)],
+        ),
+    ];
+    for info in types {
+        registry.register(info);
     }
 }

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ViewId {
     Navigator,
+    Components,
     Assets,
     Canvas,
     Code,
@@ -22,8 +23,9 @@ pub enum ViewId {
 }
 
 impl ViewId {
-    pub const ALL: [ViewId; 10] = [
+    pub const ALL: [ViewId; 11] = [
         ViewId::Navigator,
+        ViewId::Components,
         ViewId::Assets,
         ViewId::Canvas,
         ViewId::Code,
@@ -38,6 +40,7 @@ impl ViewId {
     pub fn title(self) -> &'static str {
         match self {
             ViewId::Navigator => "Navigator",
+            ViewId::Components => "Components",
             ViewId::Assets => "Assets",
             ViewId::Canvas => "2D",
             ViewId::Code => "Code",
@@ -53,7 +56,7 @@ impl ViewId {
     /// The area a closed view returns to when opened again.
     pub fn home(self) -> Area {
         match self {
-            ViewId::Navigator | ViewId::Assets => Area::Left,
+            ViewId::Navigator | ViewId::Components | ViewId::Assets => Area::Left,
             ViewId::Canvas | ViewId::Code => Area::Center,
             ViewId::Properties => Area::Right,
             _ => Area::Bottom,
@@ -410,21 +413,21 @@ pub fn preset(name: &str) -> Option<Layout> {
     let g = Group::new;
     Some(match name {
         "Design" => layout(
-            vec![g(&[Navigator]), g(&[Assets])],
+            vec![g(&[Navigator]), g(&[Components, Assets])],
             vec![g(&[Canvas, Code])],
             vec![g(&[Properties])],
             vec![g(&[States, Transitions, Timeline, Curves, Connections])],
             240.,
         ),
         "Animation" => layout(
-            vec![g(&[Navigator, Assets])],
+            vec![g(&[Navigator, Components, Assets])],
             vec![g(&[Canvas, Code])],
             vec![g(&[Properties])],
             vec![g(&[Timeline, Curves]), g(&[States, Transitions])],
             320.,
         ),
         "Code" => layout(
-            vec![g(&[Navigator, Assets])],
+            vec![g(&[Navigator, Components, Assets])],
             vec![g(&[Canvas]), g(&[Code])],
             vec![g(&[Properties])],
             vec![g(&[Connections, States, Transitions, Timeline, Curves])],
@@ -469,7 +472,7 @@ mod tests {
     #[test]
     fn moving_closing_and_opening_views() {
         let mut l = preset("Design").unwrap();
-        // Navigator joins Assets as a tab; its own group goes away.
+        // Navigator joins Components and Assets as a tab; its own group goes away.
         l.move_view(
             Navigator,
             Target::Tab {
@@ -478,8 +481,11 @@ mod tests {
                 tab: None,
             },
         );
-        assert_eq!(views(&l, Area::Left), vec![vec![Assets, Navigator]]);
-        assert!(l.is_shown(Navigator) && !l.is_shown(Assets));
+        assert_eq!(
+            views(&l, Area::Left),
+            vec![vec![Components, Assets, Navigator]]
+        );
+        assert!(l.is_shown(Navigator) && !l.is_shown(Assets) && !l.is_shown(Components));
 
         // Code splits off to the right of the canvas.
         l.move_view(
@@ -538,7 +544,10 @@ mod tests {
                 index: 2,
             },
         );
-        assert_eq!(views(&l, Area::Left), vec![vec![Assets], vec![Navigator]]);
+        assert_eq!(
+            views(&l, Area::Left),
+            vec![vec![Components, Assets], vec![Navigator]]
+        );
         let mut l = preset("Code").unwrap();
         l.move_view(
             Canvas,

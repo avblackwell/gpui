@@ -22,7 +22,7 @@ struct Step {
 
 fn step() -> impl Strategy<Value = Step> {
     (
-        0u8..15,
+        0u8..17,
         any::<usize>(),
         any::<usize>(),
         any::<usize>(),
@@ -207,6 +207,21 @@ fn op_for(doc: &SceneDocument, step: &Step) -> Option<Op> {
                 animation.delay = step.c as u32 % 500;
             }
             Op::SetTransition { transition }
+        }
+        // A few module names, some already imported, so both ops sometimes fail.
+        15 | 16 => {
+            const MODULES: [&str; 4] = [
+                "QtQuick",
+                "QtQuick.Layouts",
+                "Qt5Compat.GraphicalEffects",
+                "QtQuick.Shapes",
+            ];
+            let module = MODULES[step.a % MODULES.len()].to_string();
+            if step.kind == 15 {
+                Op::AddImport { module }
+            } else {
+                Op::RemoveImport { module }
+            }
         }
         _ => return None,
     })
