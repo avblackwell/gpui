@@ -18,6 +18,8 @@ actions!(
         NewFile,
         /// Open a scene file.
         OpenFile,
+        /// Close the file being edited, offering to save it first.
+        CloseFile,
         /// Save the scene, asking for a file name the first time.
         Save,
         /// Save the scene to a new file.
@@ -58,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(secondary!("n"), NewFile, None),
         KeyBinding::new(secondary!("o"), OpenFile, None),
         KeyBinding::new(secondary!("s"), Save, None),
+        KeyBinding::new(secondary!("w"), CloseFile, None),
         KeyBinding::new(secondary!("shift-s"), SaveAs, None),
         KeyBinding::new("f4", JumpToCode, None),
         KeyBinding::new("alt-p", TogglePreview, None),

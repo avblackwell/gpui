@@ -31,6 +31,28 @@ pub enum DocEvent {
 /// What undo entries store alongside the ops: the selection before and after.
 type SelectionSnapshot = Vec<ItemId>;
 
+/// An open file that is not the one being edited, with everything needed to go back to
+/// it as it was: its undo history, editing context and selection.
+struct Parked {
+    scene: SceneDocument,
+    history: History<SelectionSnapshot>,
+    path: Option<PathBuf>,
+    active_state: Option<StateId>,
+    timeline: Option<TimelineId>,
+    frame: f64,
+    isolated: Option<Vec<ItemId>>,
+    selection: Vec<ItemId>,
+}
+
+/// One of the open files, as the Open Documents view lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenFile {
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub current: bool,
+}
+
 pub struct Document {
     scene: SceneDocument,
     history: History<SelectionSnapshot>,
@@ -52,9 +74,36 @@ pub struct Document {
     /// Isolate Selection: only these items (with their children and the items around
     /// them) show on the canvas. Editor state, not saved.
     isolated: Option<Vec<ItemId>>,
+    /// The open files in order. The one being edited is `None` here; its content is in
+    /// the fields above.
+    open: Vec<Option<Parked>>,
+    current: usize,
 }
 
 impl EventEmitter<DocEvent> for Document {}
+
+/// The file name, or "Untitled" for a file never saved.
+fn display_name(path: Option<&Path>) -> String {
+    path.and_then(Path::file_name)
+        .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into())
+}
+
+impl Parked {
+    /// A file as just opened: no history, base state, its first timeline.
+    fn fresh(scene: SceneDocument, path: Option<PathBuf>) -> Self {
+        let first = scene.timelines().first();
+        Self {
+            timeline: first.map(|t| t.id),
+            frame: first.map_or(0., |t| t.start_frame),
+            scene,
+            history: History::new(),
+            path,
+            active_state: None,
+            isolated: None,
+            selection: Vec::new(),
+        }
+    }
+}
 
 impl Document {
     pub fn new(scene: SceneDocument, selection: Entity<Selection>) -> Self {
@@ -70,6 +119,8 @@ impl Document {
             frame: 0.,
             recording: false,
             isolated: None,
+            open: vec![None],
+            current: 0,
         }
         .with_first_timeline()
     }
@@ -90,10 +141,7 @@ impl Document {
 
     /// The file name, or "Untitled" before the first save.
     pub fn display_name(&self) -> String {
-        self.path
-            .as_deref()
-            .and_then(Path::file_name)
-            .map_or_else(|| "Untitled".into(), |name| name.to_string_lossy().into())
+        display_name(self.path.as_deref())
     }
 
     /// Whether the document has changed since it was opened or last saved. Undoing back to
@@ -103,29 +151,152 @@ impl Document {
         self.history.is_dirty()
     }
 
-    /// Replaces the whole scene, as when opening a file or starting a new one. Undo
-    /// history starts over, the selection is cleared and editing returns to base.
-    pub fn replace_scene(
+    /// The open files in order.
+    pub fn open_files(&self) -> Vec<OpenFile> {
+        self.open
+            .iter()
+            .enumerate()
+            .map(|(index, parked)| match parked {
+                Some(parked) => OpenFile {
+                    name: display_name(parked.path.as_deref()),
+                    path: parked.path.clone(),
+                    dirty: parked.history.is_dirty(),
+                    current: false,
+                },
+                None => OpenFile {
+                    name: self.display_name(),
+                    path: self.path.clone(),
+                    dirty: self.is_dirty(),
+                    current: index == self.current,
+                },
+            })
+            .collect()
+    }
+
+    /// The index of the open file being edited.
+    #[cfg(test)]
+    pub fn current_index(&self) -> usize {
+        self.current
+    }
+
+    /// The index of the open file saved at `path`, if any.
+    pub fn find_open(&self, path: &Path) -> Option<usize> {
+        let same = |p: &Path| {
+            p == path
+                || std::fs::canonicalize(p).ok().as_deref()
+                    == std::fs::canonicalize(path).ok().as_deref()
+                    && path.exists()
+        };
+        self.open_files()
+            .iter()
+            .position(|file| file.path.as_deref().is_some_and(same))
+    }
+
+    /// Opens `scene` as another open file and edits it. An untitled file nobody has
+    /// changed is replaced instead, so the start-up scene does not linger.
+    pub fn open_scene(
         &mut self,
         scene: SceneDocument,
         path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         self.cancel_gesture(cx);
+        let replace = self.path.is_none()
+            && !self.is_dirty()
+            && !self.history.can_undo()
+            && !self.history.can_redo();
+        let parked = Parked::fresh(scene, path);
+        if replace {
+            self.swap(parked, cx);
+            return;
+        }
+        let old = self.swap(parked, cx);
+        self.open[self.current] = Some(old);
+        self.open.push(None);
+        self.current = self.open.len() - 1;
+        cx.notify();
+    }
+
+    /// Edits open file `index`, keeping the current one as it is.
+    pub fn switch_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index == self.current || index >= self.open.len() {
+            return;
+        }
+        self.cancel_gesture(cx);
+        let Some(next) = self.open[index].take() else {
+            return;
+        };
+        let old = self.swap(next, cx);
+        self.open[self.current] = Some(old);
+        self.current = index;
+        cx.notify();
+    }
+
+    /// Closes the current file without asking, and edits its neighbor. Closing the last
+    /// file leaves a new untitled one.
+    pub fn close_current(&mut self, blank: SceneDocument, cx: &mut Context<Self>) {
+        self.cancel_gesture(cx);
+        if self.open.len() == 1 {
+            self.swap(Parked::fresh(blank, None), cx);
+            return;
+        }
+        let index = self.current;
+        let next_index = if index + 1 < self.open.len() {
+            index + 1
+        } else {
+            index - 1
+        };
+        let next = self.open[next_index]
+            .take()
+            .expect("another file is parked");
+        self.swap(next, cx);
+        self.open.remove(index);
+        self.current = if next_index > index {
+            next_index - 1
+        } else {
+            next_index
+        };
+        self.open[self.current] = None;
+        cx.notify();
+    }
+
+    /// Indices of the open files with unsaved changes.
+    pub fn dirty_files(&self) -> Vec<usize> {
+        self.open_files()
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.dirty)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Puts `parked` in place of the current file's content and returns the old content.
+    fn swap(&mut self, parked: Parked, cx: &mut Context<Self>) -> Parked {
+        let Parked {
+            scene,
+            history,
+            path,
+            active_state,
+            timeline,
+            frame,
+            isolated,
+            selection,
+        } = parked;
         let mut touched: BTreeSet<ItemId> = self.scene.items().map(|item| item.id).collect();
         touched.extend(scene.items().map(|item| item.id));
-        self.scene = scene;
-        self.history = History::new();
-        self.active_state = None;
-        let first = self.scene.timelines().first();
-        self.timeline = first.map(|t| t.id);
-        self.frame = first.map_or(0., |t| t.start_frame);
+        let old = Parked {
+            scene: std::mem::replace(&mut self.scene, scene),
+            history: std::mem::replace(&mut self.history, history),
+            path: std::mem::replace(&mut self.path, path),
+            active_state: std::mem::replace(&mut self.active_state, active_state),
+            timeline: std::mem::replace(&mut self.timeline, timeline),
+            frame: std::mem::replace(&mut self.frame, frame),
+            isolated: std::mem::replace(&mut self.isolated, isolated),
+            selection: self.selection.read(cx).items().to_vec(),
+        };
         self.recording = false;
-        self.isolated = None;
         self.last_error = None;
-        self.path = path;
-        self.selection
-            .update(cx, |selection, cx| selection.set(Vec::new(), cx));
+        self.selection.update(cx, |s, cx| s.set(selection, cx));
         self.emit_changed(
             Changes {
                 touched,
@@ -139,6 +310,7 @@ impl Document {
             },
             cx,
         );
+        old
     }
 
     /// The document as file text, and the history position it captures, for
