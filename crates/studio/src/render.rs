@@ -691,14 +691,24 @@ impl SceneRenderer<'_> {
             {
                 continue;
             }
-            if let Some(value) = to_prop(spec.kind, eval.value(id, spec.name)) {
+            if let Some(value) = scene::eval::to_prop_value(spec.kind, eval.value(id, spec.name)) {
                 passed.push((spec.name, value));
             }
         }
+        // A value for a `property alias` goes to the property it stands for.
+        let passed: Vec<(ItemId, String, scene::PropValue)> = passed
+            .into_iter()
+            .map(
+                |(name, value)| match scene::components::alias_target(&file, name) {
+                    Some((target, prop)) => (target, prop, value),
+                    None => (root, name.to_string(), value),
+                },
+            )
+            .collect();
         let evaluator = |state| {
             passed.iter().fold(
                 Evaluator::with_measure(&file, state, eval.measure()),
-                |inner, (name, value)| inner.with_override(root, name, value.clone()),
+                |inner, (target, name, value)| inner.with_override(*target, name, value.clone()),
             )
         };
         // The component runs: the first of its states whose `when` holds is the one shown.
@@ -1151,21 +1161,6 @@ impl SceneRenderer<'_> {
         };
         Some((picture, draws, mirror, frame))
     }
-}
-
-/// The value an instance passes to its component's root, in the kind the property holds.
-fn to_prop(kind: scene::PropKind, value: scene::Value) -> Option<scene::PropValue> {
-    use scene::{PropKind as K, PropValue as P, Value as V};
-    Some(match (kind, value) {
-        (K::Number, V::Number(n)) => P::Number(n),
-        (K::Int, V::Number(n)) => P::Int(n as i64),
-        (K::Bool, V::Bool(b)) => P::Bool(b),
-        (K::String, value) if !value.is_undefined() => P::String(value.to_text()),
-        (K::Url, value) if !value.is_undefined() => P::Url(value.to_text()),
-        (K::Color, value) => P::Color(value.to_color()?),
-        (K::Enum(_), V::Enum(name)) => P::Enum(name),
-        _ => return None,
-    })
 }
 
 /// Component `name` from `dir`, read again when its file changes.

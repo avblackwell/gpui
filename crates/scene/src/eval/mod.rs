@@ -1261,6 +1261,23 @@ fn collect_roots(ast: &Ast, out: &mut Vec<String>) {
     }
 }
 
+/// `value` as a property value of `kind`, such as what an instance passes to its
+/// component. `None` when it does not fit.
+pub fn to_prop_value(kind: crate::PropKind, value: Value) -> Option<crate::PropValue> {
+    use crate::{PropKind as K, PropValue as P};
+    use Value as V;
+    Some(match (kind, value) {
+        (K::Number, V::Number(n)) => P::Number(n),
+        (K::Int, V::Number(n)) => P::Int(n as i64),
+        (K::Bool, V::Bool(b)) => P::Bool(b),
+        (K::String, value) if !value.is_undefined() => P::String(value.to_text()),
+        (K::Url, value) if !value.is_undefined() => P::Url(value.to_text()),
+        (K::Color, value) => P::Color(value.to_color()?),
+        (K::Enum(_), V::Enum(name)) => P::Enum(name),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

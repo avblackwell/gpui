@@ -105,6 +105,26 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
         if info.prop(&custom.name).is_some() {
             continue;
         }
+        // `property alias title: label.text` is the property it stands for.
+        if custom.type_name == "alias" {
+            let Some((target, prop)) = alias_target(file, &custom.name) else {
+                continue;
+            };
+            let Some(spec) = file.type_info(target).and_then(|t| t.prop(&prop)) else {
+                continue;
+            };
+            let name = intern(&custom.name);
+            let default = crate::eval::to_prop_value(spec.kind, eval.value(target, &prop))
+                .unwrap_or_else(|| spec.default.clone());
+            info.props.push(PropSpec {
+                name,
+                label: name,
+                group: "Component",
+                kind: spec.kind,
+                default,
+            });
+            continue;
+        }
         let kind = match custom.type_name.as_str() {
             "bool" => PropKind::Bool,
             "int" => PropKind::Int,
@@ -135,6 +155,25 @@ pub fn component_type(name: &str, file: &SceneDocument) -> TypeInfo {
         });
     }
     info
+}
+
+/// What the root's `property alias name: target.prop` stands for in component `file`:
+/// the item and its property, such as `label` and `text` (or `font.pixelSize`). Aliases
+/// of whole items are left out.
+pub fn alias_target(file: &SceneDocument, name: &str) -> Option<(ItemId, String)> {
+    let root = file.item(file.root())?;
+    let custom = root
+        .custom
+        .iter()
+        .find(|c| c.name == name && c.type_name == "alias")?;
+    let source = custom.value.as_ref()?.source.trim();
+    let (target, prop) = source.split_once('.')?;
+    let target = if target == root.name {
+        root.id
+    } else {
+        file.find_by_name(target)?.id
+    };
+    Some((target, prop.to_string()))
 }
 
 /// `base` with the components of `dir` added: every `.qml` file there whose name is a

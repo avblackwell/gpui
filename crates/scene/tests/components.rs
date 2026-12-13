@@ -325,3 +325,24 @@ fn components_of_an_imported_project_module_are_types() {
     let types = scene::components::file_types(&other, &TypeRegistry::builtin());
     assert!(types.get("Card").is_none());
 }
+
+/// `property alias title: label.text` on a component's root is a property of its
+/// instances, of the kind and value of the property it stands for.
+#[test]
+fn alias_properties_are_part_of_a_component() {
+    let text = "import QtQuick\n\nRectangle {\n    id: card\n    width: 220\n    height: 72\n    property alias roomName: nameText.text\n    property alias nameSize: nameText.font.pixelSize\n    property alias inner: nameText\n\n    Text {\n        id: nameText\n        text: qsTr(\"Living room\")\n        font.pixelSize: 16\n    }\n}\n";
+    let file = SceneDocument::from_qml(text).unwrap().document;
+    let info = component_type("RoomCard", &file);
+    let room = info.prop("roomName").expect("the alias is a property");
+    assert_eq!(room.kind, scene::PropKind::String);
+    assert_eq!(room.default, PropValue::String("Living room".into()));
+    let size = info.prop("nameSize").expect("a grouped property alias");
+    assert_eq!(size.default, PropValue::Int(16));
+    assert!(info.prop("inner").is_none(), "an alias of a whole item is left out");
+
+    let label = file.find_by_name("nameText").unwrap().id;
+    assert_eq!(
+        scene::components::alias_target(&file, "roomName"),
+        Some((label, "text".to_string()))
+    );
+}
