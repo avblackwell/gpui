@@ -3,7 +3,7 @@
 //! selection, so undo restores what was selected. It also knows which file it came from
 //! and whether it has changed since it was saved.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -49,6 +49,9 @@ pub struct Document {
     frame: f64,
     /// Record mode: property edits in base write keyframes at the playhead.
     recording: bool,
+    /// Isolate Selection: only these items (with their children and the items around
+    /// them) show on the canvas. Editor state, not saved.
+    isolated: Option<Vec<ItemId>>,
 }
 
 impl EventEmitter<DocEvent> for Document {}
@@ -66,6 +69,7 @@ impl Document {
             timeline: None,
             frame: 0.,
             recording: false,
+            isolated: None,
         }
         .with_first_timeline()
     }
@@ -117,6 +121,7 @@ impl Document {
         self.timeline = first.map(|t| t.id);
         self.frame = first.map_or(0., |t| t.start_frame);
         self.recording = false;
+        self.isolated = None;
         self.last_error = None;
         self.path = path;
         self.selection
@@ -154,6 +159,56 @@ impl Document {
 
     pub fn scene(&self) -> &SceneDocument {
         &self.scene
+    }
+
+    /// Shows only `items` on the canvas (Isolate Selection), or everything with `None`.
+    pub fn set_isolated(&mut self, items: Option<Vec<ItemId>>, cx: &mut Context<Self>) {
+        self.isolated = items.filter(|items| !items.is_empty());
+        cx.notify();
+    }
+
+    pub fn isolated(&self) -> Option<&[ItemId]> {
+        self.isolated.as_deref()
+    }
+
+    /// Whether the item or one of its parents is locked in the Navigator.
+    pub fn is_locked(&self, id: ItemId) -> bool {
+        self.lineage(id).any(|item| item.editor.locked)
+    }
+
+    fn lineage(&self, id: ItemId) -> impl Iterator<Item = &scene::Item> {
+        std::iter::successors(self.scene.item(id), |item| {
+            item.parent.and_then(|p| self.scene.item(p))
+        })
+    }
+
+    /// What the canvas leaves out: items hidden in the editor (with their children) or
+    /// outside the isolated items, and items drawn bare because they only hold isolated
+    /// items.
+    pub fn canvas_filter(&self) -> (HashSet<ItemId>, HashSet<ItemId>) {
+        let mut hidden = HashSet::new();
+        let mut bare = HashSet::new();
+        for item in self.scene.items() {
+            if self.lineage(item.id).any(|i| i.editor.hidden) {
+                hidden.insert(item.id);
+            }
+        }
+        if let Some(isolated) = &self.isolated {
+            for item in self.scene.items() {
+                let inside = isolated
+                    .iter()
+                    .any(|i| self.scene.is_ancestor_or_self(*i, item.id));
+                let around = isolated
+                    .iter()
+                    .any(|i| self.scene.is_ancestor_or_self(item.id, *i));
+                if around && !inside {
+                    bare.insert(item.id);
+                } else if !inside {
+                    hidden.insert(item.id);
+                }
+            }
+        }
+        (hidden, bare)
     }
 
     pub fn selection(&self) -> &Entity<Selection> {

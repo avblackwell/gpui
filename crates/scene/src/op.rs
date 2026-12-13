@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 
-use crate::document::{is_valid_name, Item, SceneDocument, State};
+use crate::document::{is_valid_name, EditorFlags, Item, SceneDocument, State};
 use crate::value::Expr;
 use crate::{
     Connection, CustomProperty, ItemId, PropName, PropValue, StateId, Timeline, TimelineId,
@@ -131,6 +131,12 @@ pub enum Op {
     SetConnections {
         id: ItemId,
         connections: Vec<Connection>,
+    },
+    /// Sets an item's editor-only flags: locked against selection on the canvas, and
+    /// hidden in the editor. They are saved in the file's Designer block.
+    SetEditorFlags {
+        id: ItemId,
+        flags: EditorFlags,
     },
     /// Replaces the whole document, as when its QML is edited as text. Item ids derive from
     /// QML ids, so items that keep their id stay the same item.
@@ -301,6 +307,9 @@ impl Changes {
             Op::SetCustomProperties { id, .. } | Op::SetConnections { id, .. } => {
                 self.touched.insert(*id);
                 self.logic_changed = true;
+            }
+            Op::SetEditorFlags { id, .. } => {
+                self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
                 self.touched.extend(document.items().map(|item| item.id));
@@ -767,6 +776,7 @@ impl SceneDocument {
                 Ok(())
             }
             Op::ReplaceDocument { .. } => Ok(()),
+            Op::SetEditorFlags { id, .. } => self.check_item(*id).map(|_| ()),
             Op::SetConnections { id, connections } => {
                 self.check_item(*id)?;
                 for c in connections {
@@ -990,6 +1000,10 @@ impl SceneDocument {
                     &mut self.items.get_mut(&id).unwrap().connections,
                     connections,
                 ),
+            },
+            Op::SetEditorFlags { id, flags } => Op::SetEditorFlags {
+                id,
+                flags: std::mem::replace(&mut self.items.get_mut(&id).unwrap().editor, flags),
             },
             Op::ReplaceDocument { document } => {
                 let mut document = *document;

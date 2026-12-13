@@ -4,6 +4,7 @@
 //! visibility and clipping apply to whole subtrees as in Qt. Values come from a
 //! [`scene::Evaluator`], so bindings, anchors and layouts are applied.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -125,6 +126,10 @@ pub struct SceneRenderer<'a> {
     /// The canvas zoom: scene units are drawn this many pixels wide. Boxes stay in scene
     /// units.
     pub scale: f64,
+    /// Items left off the canvas, with their children.
+    pub hidden: HashSet<ItemId>,
+    /// Items drawn without their own look, only as a frame for their children.
+    pub bare: HashSet<ItemId>,
 }
 
 impl SceneRenderer<'_> {
@@ -145,7 +150,7 @@ impl SceneRenderer<'_> {
         clip: Option<(f64, f64, f64, f64)>,
     ) -> Option<AnyElement> {
         let eval = self.eval;
-        if !eval.visible(id) {
+        if !eval.visible(id) || self.hidden.contains(&id) {
             return None;
         }
         let geometry = eval.geometry(id);
@@ -182,7 +187,11 @@ impl SceneRenderer<'_> {
             .h(self.f(geometry.size.y))
             .when(opacity < 1., |el| el.opacity(opacity))
             .when(child_clip != clip, |el| el.overflow_hidden());
-        let el = self.decorate(id, base, geometry.size);
+        let el = if self.bare.contains(&id) {
+            base
+        } else {
+            self.decorate(id, base, geometry.size)
+        };
         let children: Vec<AnyElement> = eval
             .paint_order(id)
             .into_iter()

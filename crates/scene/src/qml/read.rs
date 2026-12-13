@@ -312,6 +312,15 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     }
 
     doc.qml = Arc::new(source);
+    // Editor flags from the Designer block, by depth-first item index.
+    let flags = super::designer::read_flags(file.footer);
+    if !flags.is_empty() {
+        for (index, (id, _)) in doc.flatten().into_iter().enumerate() {
+            if let Some(flags) = flags.get(&index) {
+                doc.apply(Op::SetEditorFlags { id, flags: *flags })?;
+            }
+        }
+    }
     Ok(Loaded {
         document: doc,
         warnings,

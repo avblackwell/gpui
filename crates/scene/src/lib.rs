@@ -24,7 +24,7 @@ mod transition;
 mod types;
 mod value;
 
-pub use document::{Item, SceneDocument, State};
+pub use document::{EditorFlags, Item, SceneDocument, State};
 pub use easing::{
     bezier_value, format_easing, named_types, named_value, parse_easing, CurvePoint, EditableCurve,
     Handle, SPLINE, STEP,
