@@ -2417,6 +2417,44 @@ impl Render for Properties {
                 .into_any_element(),
             );
         }
+        // A list model, or a view whose model the List Model editor can show.
+        if single
+            && crate::list_model_editor::model_target(self.document.read(cx).scene(), ids[0])
+                .is_some()
+        {
+            let doc = self.document.read(cx);
+            let count = crate::list_model_editor::model_target(doc.scene(), ids[0])
+                .and_then(|t| doc.scene().list_elements(t))
+                .map(|e| e.len());
+            let summary = match count {
+                Some(n) => format!("{n} element{}", if n == 1 { "" } else { "s" }),
+                None => "No list model yet".into(),
+            };
+            sections.push(
+                section(
+                    "List Model",
+                    vec![div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .h(theme::ROW_HEIGHT)
+                        .text_xs()
+                        .child(
+                            small_button("properties-list-model", "Edit List Model...", true)
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::actions::EditListModel),
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(div().text_color(theme::text_muted()).child(summary))
+                        .into_any_element()],
+                )
+                .into_any_element(),
+            );
+        }
         // A logic helper shows what it computes, read-only.
         let outputs = scene::logic_helper::outputs(info.name);
         if single && !outputs.is_empty() {

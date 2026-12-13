@@ -213,12 +213,115 @@ impl SceneRenderer<'_> {
                     .collect(),
             );
         }
-        let children: Vec<AnyElement> = eval
+        let mut children: Vec<AnyElement> = eval
             .paint_order(id)
             .into_iter()
             .filter_map(|child| self.render_item(child, scene_rect.origin, child_clip))
             .collect();
+        children.extend(self.delegates(id, geometry.size));
         Some(el.children(children).into_any_element())
+    }
+
+    /// A view's delegate drawn once per model row, laid out the way the view arranges
+    /// them. Delegates are not selectable: their boxes are left out.
+    fn delegates(&self, id: ItemId, size: Vec2) -> Vec<AnyElement> {
+        let eval = self.eval;
+        let doc = eval.document();
+        let Some(item) = doc.item(id) else {
+            return Vec::new();
+        };
+        if !scene::list_model::is_view(&item.type_name) {
+            return Vec::new();
+        }
+        let Some(source) = doc.delegate(id) else {
+            return Vec::new();
+        };
+        let Some(base) = delegate_document(doc, id, source) else {
+            return Vec::new();
+        };
+        let rows = eval.model_rows(id);
+        let kind = item.type_name.as_str();
+        let horizontal = eval.enum_name(id, "orientation").as_deref() == Some("Horizontal");
+        let spacing = eval.number(id, "spacing").unwrap_or(0.);
+        let (cell_w, cell_h) = (
+            eval.number(id, "cellWidth").unwrap_or(100.).max(1.),
+            eval.number(id, "cellHeight").unwrap_or(100.).max(1.),
+        );
+        let columns = ((size.x / cell_w).floor() as usize).max(1);
+        let count = rows.len();
+        let mut out = Vec::new();
+        let mut cursor = 0.;
+        for (index, row) in rows.into_iter().enumerate() {
+            // A list stops drawing once it is past its own size.
+            if kind == "ListView" && cursor > if horizontal { size.x } else { size.y } {
+                break;
+            }
+            let mut delegate = base.clone();
+            let mut globals = (**delegate.globals()).clone();
+            globals.extend(row);
+            delegate.set_globals(std::sync::Arc::new(globals));
+            let root = delegate.root();
+            let mut delegate_eval = Evaluator::with_measure(&delegate, None, eval.measure());
+            // A list's delegates fill its width (or height) unless they set their own.
+            if kind == "ListView" {
+                let (prop, full) = if horizontal {
+                    ("height", size.y)
+                } else {
+                    ("width", size.x)
+                };
+                if delegate_eval.number(root, prop).unwrap_or(0.) <= 0. {
+                    delegate_eval = Evaluator::with_measure(&delegate, None, eval.measure())
+                        .with_override(root, prop, scene::PropValue::Number(full));
+                }
+            }
+            let item_size = delegate_eval.geometry(root).size;
+            let offset = match kind {
+                "ListView" => {
+                    let at = cursor;
+                    cursor += if horizontal { item_size.x } else { item_size.y } + spacing;
+                    if horizontal {
+                        Vec2 { x: at, y: 0. }
+                    } else {
+                        Vec2 { x: 0., y: at }
+                    }
+                }
+                "GridView" => Vec2 {
+                    x: (index % columns) as f64 * cell_w,
+                    y: (index / columns) as f64 * cell_h,
+                },
+                // Around an ellipse inside the view, a stand-in for its path.
+                "PathView" => {
+                    let angle = std::f64::consts::TAU * index as f64 / count.max(1) as f64
+                        - std::f64::consts::FRAC_PI_2;
+                    Vec2 {
+                        x: size.x / 2. + (size.x - item_size.x) / 2. * angle.cos()
+                            - item_size.x / 2.,
+                        y: size.y / 2. + (size.y - item_size.y) / 2. * angle.sin()
+                            - item_size.y / 2.,
+                    }
+                }
+                _ => Vec2::default(),
+            };
+            let mut renderer = SceneRenderer {
+                eval: &delegate_eval,
+                base_dir: self.base_dir.clone(),
+                boxes: Vec::new(),
+                scale: self.scale,
+                hidden: HashSet::new(),
+                bare: HashSet::new(),
+            };
+            if let Some(element) = renderer.render_root() {
+                out.push(
+                    div()
+                        .absolute()
+                        .left(self.f(offset.x))
+                        .top(self.f(offset.y))
+                        .child(element)
+                        .into_any_element(),
+                );
+            }
+        }
+        out
     }
 
     /// The item's own drawing, by type.
@@ -410,4 +513,31 @@ impl SceneRenderer<'_> {
             None => base.child(placeholder()),
         }
     }
+}
+
+/// A view's delegate as a document, read once per delegate text and file header.
+fn delegate_document(
+    doc: &scene::SceneDocument,
+    id: ItemId,
+    source: &str,
+) -> Option<scene::SceneDocument> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Option<scene::SceneDocument>>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = source.to_string();
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() > 64 {
+            cache.clear();
+        }
+        let mut delegate = cache
+            .entry(key)
+            .or_insert_with(|| doc.delegate_document(id))
+            .clone()?;
+        delegate.set_globals(doc.globals().clone());
+        Some(delegate)
+    })
 }

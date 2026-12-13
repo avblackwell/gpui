@@ -151,6 +151,17 @@ pub enum Op {
         id: ItemId,
         gradient: Option<crate::eval::Gradient>,
     },
+    /// Sets the elements of a ListModel, or sets or removes a view's inline
+    /// `model: ListModel { ... }`. Values are expression source.
+    SetListElements {
+        id: ItemId,
+        elements: Option<Vec<crate::list_model::ListElement>>,
+    },
+    /// Sets or removes a view's `delegate` object, given as QML source.
+    SetDelegate {
+        id: ItemId,
+        source: Option<String>,
+    },
     /// Sets or removes an item's annotation.
     SetAnnotation {
         id: ItemId,
@@ -347,7 +358,9 @@ impl Changes {
             | Op::SetFileBinding { id, .. }
             | Op::SetAnnotation { id, .. }
             | Op::SetDesignEffect { id, .. }
-            | Op::SetGradient { id, .. } => {
+            | Op::SetGradient { id, .. }
+            | Op::SetListElements { id, .. }
+            | Op::SetDelegate { id, .. } => {
                 self.touched.insert(*id);
             }
             Op::ReplaceDocument { document } => {
@@ -841,6 +854,46 @@ impl SceneDocument {
                 Ok(())
             }
             Op::SetFileAnnotation { .. } => Ok(()),
+            Op::SetListElements { id, elements } => {
+                let item = self.check_item(*id)?;
+                let is_model = item.type_name == crate::list_model::LIST_MODEL;
+                if !is_model && !crate::list_model::is_view(&item.type_name) {
+                    return Err(OpError::UnknownProp {
+                        type_name: item.type_name.clone(),
+                        prop: "model".into(),
+                    });
+                }
+                // A view's model is either the `model` property or an inline model.
+                if !is_model && elements.is_some() && item.props.contains_key("model") {
+                    return Err(OpError::InvalidName("model".into()));
+                }
+                for element in elements.iter().flatten() {
+                    for (role, value) in element {
+                        if !crate::list_model::valid_role(role) {
+                            return Err(OpError::InvalidName(role.clone()));
+                        }
+                        if value.trim().is_empty() || crate::eval::parse_expr(value).is_none() {
+                            return Err(OpError::InvalidName(value.clone()));
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Op::SetDelegate { id, source } => {
+                let item = self.check_item(*id)?;
+                if !crate::list_model::is_view(&item.type_name) {
+                    return Err(OpError::UnknownProp {
+                        type_name: item.type_name.clone(),
+                        prop: "delegate".into(),
+                    });
+                }
+                if let Some(source) = source {
+                    if crate::qml::syntax::parse(source).is_err() {
+                        return Err(OpError::InvalidName("delegate".into()));
+                    }
+                }
+                Ok(())
+            }
             Op::SetGradient { id, gradient } => {
                 let item = self.check_item(*id)?;
                 if item.type_name != "Rectangle" {
@@ -1129,6 +1182,38 @@ impl SceneDocument {
             Op::SetFileAnnotation { annotation } => Op::SetFileAnnotation {
                 annotation: std::mem::replace(&mut self.file_annotation, annotation),
             },
+            Op::SetListElements { id, elements } => {
+                let is_model = self
+                    .items
+                    .get(&id)
+                    .is_some_and(|item| item.type_name == crate::list_model::LIST_MODEL);
+                let layout = std::sync::Arc::make_mut(&mut self.qml)
+                    .items
+                    .entry(id)
+                    .or_default();
+                let slot = if is_model {
+                    &mut layout.elements
+                } else {
+                    &mut layout.inline_model
+                };
+                Op::SetListElements {
+                    id,
+                    elements: std::mem::replace(slot, elements),
+                }
+            }
+            Op::SetDelegate { id, source } => {
+                let layout = std::sync::Arc::make_mut(&mut self.qml)
+                    .items
+                    .entry(id)
+                    .or_default();
+                Op::SetDelegate {
+                    id,
+                    source: std::mem::replace(
+                        &mut layout.delegate,
+                        source.map(|s| s.trim().to_string()),
+                    ),
+                }
+            }
             Op::SetGradient { id, gradient } => {
                 let layout = std::sync::Arc::make_mut(&mut self.qml)
                     .items

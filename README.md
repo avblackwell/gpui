@@ -142,6 +142,16 @@ The window shows a sample scene from the shared document model:
   binds a property to `Collection.colors.name` and imports `Generated.DesignSystem`. Tokens
   are kept in the project's `Generated/DesignSystem` folder: `tokens.json`, plus a generated
   `qmldir` and a QML singleton per collection whose `currentTheme` picks the mode.
+- **Data models and views**: List View, Grid View and Path View draw their `delegate` once
+  per model row on the canvas, with the row's roles (`name`, `index`, `model.cost`,
+  `modelData`) in scope. Models can be a `ListModel` item, an inline `model: ListModel { ... }`,
+  a number or an array. A new view from Components starts with a sample model and
+  delegate, as in Qt Design Studio. Path View places delegates around an ellipse as a
+  stand-in for its path, and Repeater delegates are not drawn yet.
+- **List Model editor**: Edit List Model (Navigator's context menu, or the List Model
+  section in Properties) shows a model as a grid with one row per element and one column
+  per role. Add, remove and move rows and columns, rename roles, and apply the result as
+  one undo step. Text is saved as a string, and numbers and `true`/`false` as they are.
 - **Logic helpers** (Components › Logic Helpers, from `QtQuick.Studio.LogicHelper`): And,
   Or and Not operators, Bidirectional Binding, and the Min Max, Range and String mappers.
   They are non-visual objects: Navigator lists them, the canvas does not draw them, and
@@ -287,6 +297,8 @@ crates/scene/src/          the document model, no GPUI dependency
   annotation.rs    annotations, comments and the review status
   effect.rs        design effects: blurs and drop and inner shadows
   logic.rs         custom properties, connections, and the actions and conditions of handlers
+  logic_helper.rs  the QtQuick.Studio.LogicHelper types and what their outputs compute
+  list_model.rs    list model elements and roles, and the views that show them
   easing.rs        Qt's named easing curves and bezier curves; the editable curve model
   op.rs            Op (each returns its inverse), transactions, change sets
   history.rs       undo/redo stacks with coalescing, gestures, and the saved position
@@ -321,6 +333,7 @@ crates/studio/src/
   graph.rs         drawing helpers for the curve graphs
   easing_editor.rs the easing curve editor dialog and the saved curves
   annotation_editor.rs  the Annotation Editor dialog for items and the file
+  list_model_editor.rs  the List Model editor dialog
   color_picker.rs  the color picker popup for color properties and gradient stops
   gradient_editor.rs  the Gradient section of Properties: stops bar, presets, orientation
   dock/            docking: the layout model (layout.rs), saved workspaces (workspaces.rs) and
