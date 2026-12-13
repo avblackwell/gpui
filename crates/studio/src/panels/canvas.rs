@@ -29,7 +29,7 @@ use scene::{Evaluator, ItemId, Op, PropValue, Rect, Vec2};
 use super::assets::AssetDrag;
 use super::components::DraggedComponent;
 use super::{panel_header, small_button, track_drag};
-use crate::actions::secondary;
+use crate::actions::{self, secondary};
 use crate::commands;
 use crate::controls_paint;
 use crate::document::Document;
@@ -164,6 +164,20 @@ pub struct Canvas {
     focus_handle: FocusHandle,
     /// The file last shown, to fit a newly shown file that does not fit the view.
     seen_file: u64,
+}
+
+impl Canvas {
+    #[cfg(test)]
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    /// Moves the selection with the arrow keys, unless a drag is under way.
+    fn nudge(&mut self, dx: f64, dy: f64, cx: &mut Context<Self>) {
+        if self.gesture.is_none() {
+            crate::clipboard::nudge(&self.document, dx, dy, cx);
+        }
+    }
 }
 
 fn number(document: &Document, id: ItemId, prop: &str) -> f64 {
@@ -1429,6 +1443,20 @@ impl Render for Canvas {
             .on_action(cx.listener(|this, _: &ZoomFitAll, _, cx| this.fit_all(cx)))
             .on_action(cx.listener(|this, _: &ZoomFitSelection, _, cx| this.fit_selection(cx)))
             .on_action(cx.listener(|this, _: &ZoomActual, _, cx| this.set_zoom(1., None, cx)))
+            .on_action(cx.listener(|this, _: &actions::NudgeLeft, _, cx| this.nudge(-1., 0., cx)))
+            .on_action(cx.listener(|this, _: &actions::NudgeRight, _, cx| this.nudge(1., 0., cx)))
+            .on_action(cx.listener(|this, _: &actions::NudgeUp, _, cx| this.nudge(0., -1., cx)))
+            .on_action(cx.listener(|this, _: &actions::NudgeDown, _, cx| this.nudge(0., 1., cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::NudgeLeftFar, _, cx| this.nudge(-10., 0., cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::NudgeRightFar, _, cx| this.nudge(10., 0., cx)),
+            )
+            .on_action(cx.listener(|this, _: &actions::NudgeUpFar, _, cx| this.nudge(0., -10., cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::NudgeDownFar, _, cx| this.nudge(0., 10., cx)),
+            )
             .relative()
             .flex()
             .flex_col()

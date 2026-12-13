@@ -71,6 +71,34 @@ pub(super) fn write_item(doc: &SceneDocument, id: ItemId) -> String {
     writer.out
 }
 
+/// Several items as one QML file: the header, then the items inside a plain `Item`
+/// marked with [`super::SEVERAL_ITEMS`].
+pub(super) fn write_items(doc: &SceneDocument, ids: &[ItemId]) -> String {
+    let mut writer = Writer {
+        doc,
+        out: String::new(),
+        referenced: referenced_items(doc),
+        names: doc
+            .items()
+            .map(|item| (item.id, item.name.clone()))
+            .collect(),
+    };
+    let header = doc.qml.header.as_deref().unwrap_or(DEFAULT_HEADER);
+    writer
+        .out
+        .push_str(&with_added_imports(header, doc.added_imports()));
+    writer.out.push_str("Item {\n    ");
+    writer.out.push_str(super::SEVERAL_ITEMS);
+    writer.out.push('\n');
+    for id in ids {
+        writer.out.push_str("    ");
+        writer.item(*id, 1);
+        writer.out.push('\n');
+    }
+    writer.out.push_str("}\n");
+    writer.out
+}
+
 /// The header with `added` imports inserted after its last import line, or at its end if it
 /// has none.
 fn with_added_imports<'a>(header: &'a str, added: &[String]) -> std::borrow::Cow<'a, str> {

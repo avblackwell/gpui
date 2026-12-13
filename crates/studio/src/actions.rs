@@ -92,6 +92,32 @@ actions!(
         GoForward,
         /// Show the next open file.
         NextFile,
+        /// Copy the selected items to the clipboard as QML.
+        CopyItems,
+        /// Copy the selected items, then delete them.
+        CutItems,
+        /// Paste items from QML on the clipboard after the selection.
+        PasteItems,
+        /// Copy the selected items in place.
+        DuplicateItems,
+        /// Select the selected item's siblings, or every top-level item.
+        SelectAllItems,
+        /// Move the selection one unit left.
+        NudgeLeft,
+        /// Move the selection one unit right.
+        NudgeRight,
+        /// Move the selection one unit up.
+        NudgeUp,
+        /// Move the selection one unit down.
+        NudgeDown,
+        /// Move the selection ten units left.
+        NudgeLeftFar,
+        /// Move the selection ten units right.
+        NudgeRightFar,
+        /// Move the selection ten units up.
+        NudgeUpFar,
+        /// Move the selection ten units down.
+        NudgeDownFar,
     ]
 );
 
@@ -143,6 +169,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-b", ShowAll, Some("Navigator")),
         KeyBinding::new("alt-b", ShowAll, Some("Canvas")),
         KeyBinding::new("escape", Cancel, Some("Workspace")),
+        // Text fields and the code editor bind the same keys in their own, deeper contexts.
+        KeyBinding::new(secondary!("c"), CopyItems, Some("Workspace")),
+        KeyBinding::new(secondary!("x"), CutItems, Some("Workspace")),
+        KeyBinding::new(secondary!("v"), PasteItems, Some("Workspace")),
+        KeyBinding::new(secondary!("d"), DuplicateItems, Some("Workspace")),
+        KeyBinding::new(secondary!("a"), SelectAllItems, Some("Workspace")),
+        KeyBinding::new("left", NudgeLeft, Some("Canvas")),
+        KeyBinding::new("right", NudgeRight, Some("Canvas")),
+        KeyBinding::new("up", NudgeUp, Some("Canvas")),
+        KeyBinding::new("down", NudgeDown, Some("Canvas")),
+        KeyBinding::new("shift-left", NudgeLeftFar, Some("Canvas")),
+        KeyBinding::new("shift-right", NudgeRightFar, Some("Canvas")),
+        KeyBinding::new("shift-up", NudgeUpFar, Some("Canvas")),
+        KeyBinding::new("shift-down", NudgeDownFar, Some("Canvas")),
         KeyBinding::new("delete", DeleteSelection, Some("Workspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("Workspace")),
     ]);

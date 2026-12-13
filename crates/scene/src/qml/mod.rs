@@ -18,11 +18,13 @@
 mod connections;
 mod designer;
 mod effects;
+mod fragment;
 mod read;
 pub(crate) mod syntax;
 mod timeline;
 mod write;
 
+pub use fragment::{Fragment, SEVERAL_ITEMS};
 pub(crate) use write::INDENT;
 
 use crate::list_model::ListElement;

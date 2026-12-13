@@ -60,6 +60,15 @@ enum DraftEntry<'a> {
 }
 
 pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadError> {
+    read_reserving(text, types, &|_| false)
+}
+
+/// Reads like [`read`], but generated names also avoid every name `reserved` accepts.
+pub(super) fn read_reserving(
+    text: &str,
+    types: Arc<TypeRegistry>,
+    reserved: &dyn Fn(&str) -> bool,
+) -> Result<Loaded, LoadError> {
     let file = syntax::parse(text).map_err(|err| LoadError::Syntax {
         line: err.line,
         column: err.column,
@@ -74,7 +83,7 @@ pub(super) fn read(text: &str, types: Arc<TypeRegistry>) -> Result<Loaded, LoadE
     let mut taken = HashSet::new();
     collect_names(&root, &mut taken)?;
     let mut counters = HashMap::new();
-    assign_names(&mut root, &mut taken, &mut counters);
+    assign_names(&mut root, &mut taken, &mut counters, reserved);
     let mut ids = HashMap::new();
     collect_ids(&root, &mut ids);
     let mut offsets = HashMap::new();
@@ -982,6 +991,7 @@ fn assign_names(
     draft: &mut Draft<'_>,
     taken: &mut HashSet<String>,
     counters: &mut HashMap<String, usize>,
+    reserved: &dyn Fn(&str) -> bool,
 ) {
     if draft.name.is_none() {
         let mut base = draft.type_name.to_string();
@@ -992,7 +1002,7 @@ fn assign_names(
         let name = loop {
             *counter += 1;
             let candidate = format!("{base}{counter}");
-            if !taken.contains(&candidate) {
+            if !taken.contains(&candidate) && !reserved(&candidate) {
                 break candidate;
             }
         };
@@ -1002,7 +1012,7 @@ fn assign_names(
     }
     draft.id = ItemId::from_qml_id(draft.name.as_deref().expect("set above"));
     for child in &mut draft.children {
-        assign_names(child, taken, counters);
+        assign_names(child, taken, counters, reserved);
     }
 }
 

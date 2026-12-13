@@ -1150,6 +1150,25 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::delete_selection))
+            .on_action(cx.listener(|this, _: &crate::actions::CopyItems, _, cx| {
+                crate::clipboard::copy(&this.document, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::CutItems, _, cx| {
+                crate::clipboard::cut(&this.document, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::PasteItems, _, cx| {
+                crate::clipboard::paste(&this.document, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::actions::DuplicateItems, _, cx| {
+                    crate::clipboard::duplicate(&this.document, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::SelectAllItems, _, cx| {
+                    crate::clipboard::select_all(&this.document, cx);
+                }),
+            )
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::open_file))
             .on_action(cx.listener(Self::save))
@@ -1425,6 +1444,94 @@ mod tests {
         // Ctrl+Tab cycles to the next open file.
         workspace.update(cx, |ws, cx| ws.next_file(cx));
         assert_eq!(shown(cx).as_deref(), Some(second.as_path()));
+    }
+
+    #[gpui::test]
+    fn copy_paste_duplicate_select_all_and_nudge_by_keyboard(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Main.qml");
+        std::fs::write(
+            &file,
+            "import QtQuick\n\nItem {\n    width: 400\n    height: 300\n\n    Rectangle {\n        id: card\n        x: 10\n        y: 20\n        width: 50\n        height: 50\n    }\n\n    Rectangle {\n        id: other\n        x: 100\n        width: 20\n        height: 20\n    }\n}\n",
+        )
+        .unwrap();
+        cx.update(crate::actions::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(file.clone()), window, cx));
+        cx.run_until_parked();
+        let document = workspace.read_with(cx, |ws, _| ws.document.clone());
+        let names = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, _| {
+                let scene = doc.scene();
+                scene
+                    .item(scene.root())
+                    .unwrap()
+                    .children
+                    .iter()
+                    .map(|id| scene.item(*id).unwrap().name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, cx| {
+                let scene = doc.scene();
+                doc.selection()
+                    .read(cx)
+                    .items()
+                    .iter()
+                    .map(|id| scene.item(*id).unwrap().name.clone())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let card = document.read_with(cx, |doc, _| doc.scene().find_by_name("card").unwrap().id);
+        document.update(cx, |doc, cx| {
+            doc.selection().update(cx, |s, cx| s.select(card, cx));
+        });
+        let canvas = workspace.read_with(cx, |ws, _| ws.canvas.clone());
+        canvas.update_in(cx, |canvas, window, cx| canvas.focus(window, cx));
+        // Copy, then paste: the copy lands after the original, renamed, and is selected.
+        cx.simulate_keystrokes("ctrl-c");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert!(copied.unwrap().contains("id: card"));
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(names(cx), ["card", "card1", "other"]);
+        assert_eq!(selected(cx), ["card1"]);
+        // Duplicate copies in place without the clipboard.
+        cx.simulate_keystrokes("ctrl-d");
+        assert_eq!(names(cx), ["card", "card1", "card2", "other"]);
+        // Select All takes the siblings; Cut removes them all and Paste brings them back.
+        cx.simulate_keystrokes("ctrl-a");
+        assert_eq!(selected(cx), ["card", "card1", "card2", "other"]);
+        cx.simulate_keystrokes("ctrl-x");
+        assert!(names(cx).is_empty());
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(names(cx), ["card", "card1", "card2", "other"]);
+        // One undo removes the whole paste.
+        cx.simulate_keystrokes("ctrl-z");
+        assert!(names(cx).is_empty());
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(names(cx).len(), 4);
+        // Arrow keys move the selection: one unit, ten with Shift, one undo step each.
+        let card = document.read_with(cx, |doc, _| doc.scene().find_by_name("card").unwrap().id);
+        document.update(cx, |doc, cx| {
+            doc.selection().update(cx, |s, cx| s.select(card, cx));
+        });
+        let at = |cx: &mut gpui::VisualTestContext| {
+            document.read_with(cx, |doc, _| {
+                (doc.resolve(card, "x"), doc.resolve(card, "y"))
+            })
+        };
+        cx.update(|_, cx| crate::clipboard::nudge(&document, 1., 0., cx));
+        cx.update(|_, cx| crate::clipboard::nudge(&document, 0., -10., cx));
+        assert_eq!(
+            at(cx),
+            (
+                Some(scene::PropValue::Number(11.)),
+                Some(scene::PropValue::Number(10.))
+            )
+        );
+        cx.simulate_keystrokes("shift-right");
+        assert_eq!(at(cx).0, Some(scene::PropValue::Number(21.)));
     }
 
     #[gpui::test]

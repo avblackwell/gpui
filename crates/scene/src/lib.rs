@@ -52,7 +52,7 @@ pub use logic::{
     CUSTOM_PROPERTY_TYPES,
 };
 pub use op::{Applied, Changes, Op, OpError, Subtree, Transaction};
-pub use qml::{LoadError, Loaded, FILE_EXTENSION};
+pub use qml::{Fragment, LoadError, Loaded, FILE_EXTENSION, SEVERAL_ITEMS};
 pub use timeline::{
     interpolate, same_frame, Keyframe, KeyframeGroup, StateTimeline, Timeline, TimelineAnimation,
 };
