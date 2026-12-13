@@ -362,6 +362,10 @@ pub struct Evaluator<'a> {
     busy: RefCell<HashSet<(ItemId, &'static str, String)>>,
     /// Heights of each window's or page's `menuBar`, `header` and `footer`.
     bars: RefCell<HashMap<ItemId, [f64; 3]>>,
+    /// Each item's parts as documents of their own, see [`Evaluator::bar_document`].
+    parts: RefCell<HashMap<(ItemId, String), Option<SceneDocument>>>,
+    /// Names declared in code kept as text, see [`SceneDocument::kept_names`].
+    kept: std::cell::OnceCell<HashSet<String>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -390,6 +394,8 @@ impl<'a> Evaluator<'a> {
             arranged: RefCell::default(),
             busy: RefCell::default(),
             bars: RefCell::default(),
+            parts: RefCell::default(),
+            kept: std::cell::OnceCell::new(),
         }
     }
 
@@ -397,6 +403,53 @@ impl<'a> Evaluator<'a> {
     /// is applied.
     pub fn with_timeline(mut self, timeline: Option<TimelineId>, frame: f64) -> Self {
         self.timeline = timeline.map(|t| (t, frame));
+        self
+    }
+
+    /// Gives a root that has no size of its own on an axis [`DEFAULT_ROOT_SIZE`] there:
+    /// when it would be empty, or when it leaves its size to its parent and its children
+    /// stretch to fill it, as a form does (`Page` in a `.ui.qml` with a `StackView`
+    /// anchored to its edges). The document is not changed.
+    pub fn with_default_root_size(mut self) -> Self {
+        let root = self.doc.root();
+        let size = self.geometry(root).size;
+        let children: Vec<ItemId> = self
+            .doc
+            .item(root)
+            .map(|item| item.children.clone())
+            .unwrap_or_default();
+        let to_parent = |child: ItemId, name: &str| {
+            self.doc
+                .file_binding(child, &format!("anchors.{name}"))
+                .is_some_and(|expr| expr.source.trim().starts_with("parent"))
+        };
+        let stretched = |edges: [&str; 2]| {
+            children.iter().any(|&child| {
+                to_parent(child, "fill") || edges.iter().all(|edge| to_parent(child, edge))
+            })
+        };
+        let mut changed = false;
+        for (prop, len, default, edges) in [
+            ("width", size.x, DEFAULT_ROOT_SIZE.x, ["left", "right"]),
+            ("height", size.y, DEFAULT_ROOT_SIZE.y, ["top", "bottom"]),
+        ] {
+            let key = (root, prop.to_string());
+            let no_size = !self.is_declared(root, prop)
+                && !self.is_declared(root, &format!("implicit{}", &capitalized(prop)));
+            let wanted = len < 1. || (no_size && len < default && stretched(edges));
+            if wanted && !self.overrides.contains_key(&key) {
+                self.overrides.insert(key, PropValue::Number(default));
+                changed = true;
+            }
+        }
+        if changed {
+            self.values.borrow_mut().clear();
+            self.sizes.borrow_mut().clear();
+            self.geometry.borrow_mut().clear();
+            self.arranged.borrow_mut().clear();
+            self.bars.borrow_mut().clear();
+            self.parts.borrow_mut().clear();
+        }
         self
     }
 
@@ -593,8 +646,65 @@ impl<'a> Evaluator<'a> {
             "height" => Value::Number(self.axis(id, false).1),
             "implicitWidth" => Value::Number(self.implicit_size(id, None).x),
             "implicitHeight" => Value::Number(self.implicit_size(id, None).y),
-            _ => self.raw(id, prop),
+            _ => match self.raw(id, prop) {
+                Value::Undefined if is_builtin_prop(prop) => self.builtin(id, prop),
+                value => value,
+            },
         }
+    }
+
+    /// What an Item's or a Control's own property reads when the file does not set it,
+    /// as in a template's `implicitWidth: implicitBackgroundWidth + leftInset + rightInset`.
+    fn builtin(&self, id: ItemId, prop: &str) -> Value {
+        let declared = |name: &str| {
+            self.is_declared(id, name)
+                .then(|| self.number(id, name))
+                .flatten()
+        };
+        let [left, top, right, bottom] = self.content_inset(id);
+        let padding = |side: &str, inset: f64| {
+            declared(&format!("{side}Padding"))
+                .or_else(|| declared("padding"))
+                .unwrap_or(inset)
+        };
+        // The child a control names as its `background` or `contentItem`, or the object
+        // it sets there.
+        let slot = |name: &str| {
+            if let Some(part) = self.bar_document(id, name) {
+                let eval = Evaluator::with_measure(&part, None, self.measure);
+                return Some(eval.implicit_size(part.root(), None));
+            }
+            let target = self.doc.file_binding(id, name)?.source.trim().to_string();
+            let child = self.doc.find_by_name(&target)?.id;
+            Some(self.implicit_size(child, None))
+        };
+        Value::Number(match prop {
+            "padding" => declared("padding").unwrap_or(left),
+            "leftPadding" => padding("left", left),
+            "rightPadding" => padding("right", right),
+            "topPadding" => padding("top", top),
+            "bottomPadding" => padding("bottom", bottom),
+            "horizontalPadding" => declared("padding").unwrap_or(left),
+            "verticalPadding" => declared("padding").unwrap_or(top),
+            "availableWidth" => {
+                (self.axis(id, true).1 - padding("left", left) - padding("right", right)).max(0.)
+            }
+            "availableHeight" => {
+                (self.axis(id, false).1 - padding("top", top) - padding("bottom", bottom)).max(0.)
+            }
+            "implicitBackgroundWidth" => slot("background").map_or(0., |s| s.x),
+            "implicitBackgroundHeight" => slot("background").map_or(0., |s| s.y),
+            "implicitContentWidth" => slot("contentItem").map_or(0., |s| s.x),
+            "implicitContentHeight" => slot("contentItem").map_or(0., |s| s.y),
+            "contentWidth" => self.implicit_size(id, None).x,
+            "contentHeight" => self.implicit_size(id, None).y,
+            "hovered" | "pressed" | "down" | "checked" | "highlighted" | "flat"
+            | "visualFocus" | "activeFocus" | "focus" | "checkable" | "mirrored" => {
+                return Value::Bool(false)
+            }
+            "enabled" | "hoverEnabled" | "antialiasing" | "smooth" => return Value::Bool(true),
+            _ => 0.,
+        })
     }
 
     pub fn number(&self, id: ItemId, prop: &str) -> Option<f64> {
@@ -842,6 +952,10 @@ impl<'a> Evaluator<'a> {
             || self.doc.global(name).is_some()
             || self.doc.has_global_prefix(name)
             || self.doc.script_imports().iter().any(|(_, q)| q == name)
+            || self
+                .kept
+                .get_or_init(|| self.doc.kept_names())
+                .contains(name)
     }
 
     /// Whether `name` is something `item.name` can read.
@@ -849,7 +963,8 @@ impl<'a> Evaluator<'a> {
         matches!(
             name,
             "x" | "y" | "width" | "height" | "implicitWidth" | "implicitHeight"
-        ) || self
+        ) || is_builtin_prop(name)
+            || self
             .doc
             .type_info(id)
             .is_some_and(|info| info.prop(name).is_some())
@@ -1179,6 +1294,64 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32, a: f32) -> Rgba {
     let sv = if v == 0. { 0. } else { 2. * (1. - l / v) };
     hsv_to_rgb(h, sv, v, a)
 }
+
+/// Properties every Item or Control has that the type registry does not list, read by
+/// templates and hand-written bindings. See [`Evaluator::builtin`].
+fn is_builtin_prop(name: &str) -> bool {
+    matches!(
+        name,
+        "padding"
+            | "leftPadding"
+            | "rightPadding"
+            | "topPadding"
+            | "bottomPadding"
+            | "horizontalPadding"
+            | "verticalPadding"
+            | "inset"
+            | "leftInset"
+            | "rightInset"
+            | "topInset"
+            | "bottomInset"
+            | "availableWidth"
+            | "availableHeight"
+            | "implicitBackgroundWidth"
+            | "implicitBackgroundHeight"
+            | "implicitContentWidth"
+            | "implicitContentHeight"
+            | "implicitIndicatorWidth"
+            | "implicitIndicatorHeight"
+            | "contentWidth"
+            | "contentHeight"
+            | "hovered"
+            | "pressed"
+            | "down"
+            | "checked"
+            | "checkable"
+            | "highlighted"
+            | "flat"
+            | "visualFocus"
+            | "activeFocus"
+            | "focus"
+            | "mirrored"
+            | "enabled"
+            | "hoverEnabled"
+            | "antialiasing"
+            | "smooth"
+            | "baselineOffset"
+            | "childrenRect"
+    )
+}
+
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// The size the canvas shows a root that has none of its own at.
+pub const DEFAULT_ROOT_SIZE: Vec2 = Vec2 { x: 640., y: 480. };
 
 /// A color role of Qt Quick Controls' Basic style palette.
 fn palette_color(role: &str) -> Option<Rgba> {

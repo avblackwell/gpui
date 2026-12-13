@@ -37,41 +37,116 @@ fn to_prop(value: Value) -> Option<PropValue> {
 /// The properties an object sets, `property` declarations and plain `name: value` alike,
 /// each evaluated in order with the earlier ones in scope.
 fn object_values(object: &Object<'_>) -> Vec<(String, PropValue)> {
+    object_values_in(object, None, &HashMap::new())
+}
+
+/// The values of an object's properties, and of its enums as `Enum.Key`. Properties may
+/// read one another in any order, the object's own values as `name.property` when it is
+/// the singleton `name`, and the `outside` values, such as other singletons.
+fn object_values_in(
+    object: &Object<'_>,
+    name: Option<&str>,
+    outside: &HashMap<String, PropValue>,
+) -> Vec<(String, PropValue)> {
     let mut scope = SceneDocument::new("Item", "placeholder");
-    let mut known: HashMap<String, PropValue> = HashMap::new();
-    let mut out = Vec::new();
+    let mut members: Vec<(String, String, String)> = Vec::new();
+    let mut enums: Vec<(String, PropValue)> = Vec::new();
     for node in &object.nodes {
         let Node::Member(member) = node else { continue };
-        let (name, source, type_name) = match &member.kind {
+        match &member.kind {
             MemberKind::Property {
                 name,
                 value: Syntax::Expr(raw),
-            } if *name != "id" => (name.to_string(), raw.trim().to_string(), String::new()),
-            MemberKind::Other => match CustomProperty::parse(member.text) {
-                Some(CustomProperty {
+            } if *name != "id" => {
+                members.push((name.to_string(), raw.trim().to_string(), String::new()))
+            }
+            MemberKind::Other => {
+                if let Some(values) = enum_values(member.text) {
+                    enums.extend(values);
+                    continue;
+                }
+                if let Some(CustomProperty {
                     name,
                     value: Some(expr),
                     type_name,
                     ..
-                }) => (name, expr.source, type_name),
-                _ => continue,
-            },
-            _ => continue,
-        };
-        scope.set_globals(std::sync::Arc::new(known.clone()));
-        let mut value = Evaluator::new(&scope, None).eval(scope.root(), &source);
-        // A `color` property holds a color, though written as a string.
-        if type_name == "color" || name.to_lowercase().ends_with("color") {
-            if let Some(color) = value.to_color() {
-                value = Value::Color(color);
+                }) = CustomProperty::parse(member.text)
+                {
+                    members.push((name, expr.source, type_name));
+                }
             }
-        }
-        if let Some(value) = to_prop(value) {
-            known.insert(name.clone(), value.clone());
-            out.push((name, value));
+            _ => {}
         }
     }
+    let mut known: HashMap<String, PropValue> = enums.iter().cloned().collect();
+    let mut out: Vec<(String, PropValue)> = Vec::new();
+    // Again until nothing changes, so a property may read one declared after it.
+    for _ in 0..4 {
+        let mut changed = false;
+        for (prop, source, type_name) in &members {
+            let mut globals = outside.clone();
+            globals.extend(known.iter().map(|(k, v)| (k.clone(), v.clone())));
+            if let Some(name) = name {
+                globals.extend(known.iter().map(|(k, v)| (format!("{name}.{k}"), v.clone())));
+            }
+            scope.set_globals(std::sync::Arc::new(globals));
+            let mut value = Evaluator::new(&scope, None).eval(scope.root(), source);
+            // A `color` property holds a color, though written as a string.
+            if type_name == "color" || prop.to_lowercase().ends_with("color") {
+                if let Some(color) = value.to_color() {
+                    value = Value::Color(color);
+                }
+            }
+            let value = to_prop(value);
+            if known.get(prop) != value.as_ref() {
+                changed = true;
+                match value {
+                    Some(value) => known.insert(prop.clone(), value),
+                    None => known.remove(prop),
+                };
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (prop, _, _) in &members {
+        if let Some(value) = known.get(prop) {
+            out.push((prop.clone(), value.clone()));
+        }
+    }
+    out.extend(enums);
     out
+}
+
+/// `enum Name { A, B = 5, C }` as `Name.A` = 0, `Name.B` = 5, `Name.C` = 6.
+fn enum_values(text: &str) -> Option<Vec<(String, PropValue)>> {
+    let rest = text.trim().strip_prefix("enum")?;
+    let (name, body) = rest.split_once('{')?;
+    let name = name.trim();
+    let body = body.rsplit_once('}')?.0;
+    let mut next = 0i64;
+    let mut out = Vec::new();
+    for key in body.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        let (key, value) = match key.split_once('=') {
+            Some((key, value)) => (key.trim(), value.trim().parse().ok()?),
+            None => (key, next),
+        };
+        out.push((format!("{name}.{key}"), PropValue::Int(value)));
+        next = value + 1;
+    }
+    Some(out)
+}
+
+/// Reads a singleton file named `name`, whose values may read `outside` ones, such as
+/// other singletons. `None` if it is not QML.
+pub fn read_singleton_file(
+    text: &str,
+    name: &str,
+    outside: &HashMap<String, PropValue>,
+) -> Option<Vec<(String, PropValue)>> {
+    let file = parse(text).ok()?;
+    Some(object_values_in(&file.root, Some(name), outside))
 }
 
 /// Reads a placeholder or singleton file. `None` if it is not QML.

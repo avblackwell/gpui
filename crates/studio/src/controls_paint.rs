@@ -321,6 +321,7 @@ pub fn is_control(type_name: &str) -> bool {
             | "RadioButton"
             | "Switch"
             | "ItemDelegate"
+            | "MenuItem"
             | "CheckDelegate"
             | "RadioDelegate"
             | "SwitchDelegate"
@@ -343,6 +344,11 @@ pub fn is_control(type_name: &str) -> bool {
             | "GroupBox"
             | "Pane"
             | "Page"
+            | "Popup"
+            | "Dialog"
+            | "Menu"
+            | "Drawer"
+            | "ToolTip"
     )
 }
 
@@ -581,6 +587,20 @@ fn model_entries(eval: &Evaluator, id: ItemId) -> Vec<String> {
 
 /// The children that draw a control of `size` in the current style, or `None` for a type
 /// that is not a control.
+/// A control's `text` alone, centered inside its padding, for a control that draws its
+/// own background. `None` when it has no text.
+pub fn label_only(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<AnyElement> {
+    let text = eval.text(id, "text").filter(|t| !t.is_empty())?;
+    let p = palette(current());
+    let painter = Painter { scale, p };
+    let pad = scene::controls::PADDING;
+    Some(
+        painter
+            .label(text, (pad, 0., size.x - 2. * pad, size.y), p.button_text, 1)
+            .into_any_element(),
+    )
+}
+
 pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<Vec<AnyElement>> {
     let type_name = eval.document().item(id)?.type_name.clone();
     if !is_control(&type_name) {
@@ -721,7 +741,8 @@ pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<V
                     .into_any_element(),
             );
         }
-        "ItemDelegate" | "SwipeDelegate" | "CheckDelegate" | "RadioDelegate" | "SwitchDelegate" => {
+        "ItemDelegate" | "MenuItem" | "SwipeDelegate" | "CheckDelegate" | "RadioDelegate"
+        | "SwitchDelegate" => {
             let on = flag("checked");
             let indicator = match type_name.as_str() {
                 "CheckDelegate" | "RadioDelegate" => p.box_size,
@@ -1042,7 +1063,40 @@ pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<V
                 );
             }
         }
-        "Pane" | "Page" => {
+        "Popup" | "Dialog" | "Menu" => {
+            out.push(
+                painter
+                    .rect(0., 0., w, h)
+                    .bg(hsla(p.pane))
+                    .border_1()
+                    .border_color(hsla(p.frame))
+                    .into_any_element(),
+            );
+            let title = text("title");
+            if type_name == "Dialog" && !title.is_empty() {
+                out.push(
+                    painter
+                        .label(title, (12., 12., w - 24., 22.), text_color(p.text), 0)
+                        .into_any_element(),
+                );
+            }
+        }
+        "ToolTip" => {
+            out.push(
+                painter
+                    .rect(0., 0., w, h)
+                    .bg(hsla(p.pane))
+                    .border_1()
+                    .border_color(hsla(p.text))
+                    .into_any_element(),
+            );
+            out.push(
+                painter
+                    .label(text("text"), (6., 0., w - 12., h), text_color(p.text), 0)
+                    .into_any_element(),
+            );
+        }
+        "Drawer" | "Pane" | "Page" => {
             out.push(
                 painter
                     .rect(0., 0., w, h)

@@ -451,3 +451,142 @@ Rectangle {
     assert_eq!(root.type_name, "Badge");
     assert!(loaded.inline_component("Badge").is_some());
 }
+
+/// A CMake project's module has no qmldir until it is built: its `qt_add_qml_module`
+/// `URI` names it, and its folder's files are its components.
+#[test]
+fn cmake_modules_are_found_by_their_uri() {
+    let dir = std::env::temp_dir().join(format!("cmake-module-{}", std::process::id()));
+    let content = dir.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::write(dir.join("App.qmlproject"), "import QmlProject\nProject {}\n").unwrap();
+    std::fs::write(
+        content.join("CMakeLists.txt"),
+        "qt6_add_qml_module(app_content\n    URI \"content\"\n    QML_FILES\n        App.qml\n)\n",
+    )
+    .unwrap();
+    std::fs::write(content.join("App.qml"), "import QtQuick\n\nRectangle {\n    width: 300\n    height: 200\n}\n").unwrap();
+    std::fs::write(content.join("CardForm.ui.qml"), "import QtQuick\n\nItem {\n}\n").unwrap();
+    let main = dir.join("Main.qml");
+    let text = "import QtQuick\nimport content\n\nApp {\n}\n";
+    std::fs::write(&main, text).unwrap();
+    assert_eq!(
+        scene::components::cmake_module_uri("qt_add_qml_module(x URI my.module VERSION 1.0)").as_deref(),
+        Some("my.module")
+    );
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("CardForm").is_some());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    assert_eq!(doc.item(doc.root()).unwrap().type_name, "App");
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Singletons' enums read as numbers, properties may read ones declared after them, and
+/// one singleton may read another.
+#[test]
+fn singletons_read_enums_later_properties_and_each_other() {
+    let dir = std::env::temp_dir().join(format!("singletons-{}", std::process::id()));
+    let module = dir.join("App");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(dir.join("App.qmlproject"), "import QmlProject\nProject {}\n").unwrap();
+    std::fs::write(
+        module.join("qmldir"),
+        "module App\nsingleton Constants 1.0 Constants.qml\nsingleton Settings 1.0 Settings.qml\n",
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("Constants.qml"),
+        "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property bool isMobile: layout === Constants.Layout.Mobile\n    property bool isDesktop: layout === Constants.Layout.Desktop\n    enum Layout { Desktop, SmallDesktop, Mobile = 5 }\n    property int layout: Constants.Layout.Desktop\n    readonly property color accent: Settings.dark ? \"#002125\" : \"#ffffff\"\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        module.join("Settings.qml"),
+        "pragma Singleton\nimport QtQuick\n\nQtObject {\n    property bool dark: false\n}\n",
+    )
+    .unwrap();
+    let globals = scene::components::project_singletons(&dir);
+    use scene::PropValue;
+    assert_eq!(globals.get("Constants.Layout.Mobile"), Some(&PropValue::Int(5)));
+    assert_eq!(globals.get("Constants.isMobile"), Some(&PropValue::Bool(false)));
+    assert_eq!(globals.get("Constants.isDesktop"), Some(&PropValue::Bool(true)));
+    assert_eq!(
+        globals.get("Constants.accent"),
+        Some(&PropValue::Color(scene::Rgba::rgb(0xffffff)))
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `import "content"` makes a folder's files components, by its path from the file.
+#[test]
+fn directory_imports_find_a_folders_components() {
+    let dir = std::env::temp_dir().join(format!("dir-import-{}", std::process::id()));
+    let content = dir.join("content");
+    std::fs::create_dir_all(&content).unwrap();
+    std::fs::write(
+        content.join("Card.qml"),
+        "import QtQuick\n\nRectangle {\n    width: 80\n    height: 40\n}\n",
+    )
+    .unwrap();
+    let main = dir.join("main.qml");
+    let text = "import QtQuick\nimport \"content\"\n\nItem {\n    width: 200\n    height: 100\n    Card {\n        id: card\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("Card").is_some());
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    let card = doc.find_by_name("card").unwrap().id;
+    let size = scene::Evaluator::new(&doc, None).geometry(card).size;
+    assert_eq!((size.x, size.y), (80., 40.));
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file uses the components its own module lists (`content/Display.qml` in the qmldir
+/// beside it) without an import; a CMake module's `QML_FILES` may sit in subfolders; a
+/// module in a sibling folder of a CMake project is found; and a component whose root is
+/// a `QtObject` is kept as code without a warning.
+#[test]
+fn own_module_sibling_modules_and_non_visual_components() {
+    let dir = std::env::temp_dir().join(format!("own-module-{}", std::process::id()));
+    let app = dir.join("App");
+    let controls = dir.join("Controls");
+    std::fs::create_dir_all(app.join("content")).unwrap();
+    std::fs::create_dir_all(controls.join("parts")).unwrap();
+    std::fs::write(dir.join("CMakeLists.txt"), "cmake_minimum_required(VERSION 3.16)\nproject(app LANGUAGES CXX)\n").unwrap();
+    std::fs::write(
+        app.join("qmldir"),
+        "module App\nMain 1.0 Main.qml\nDisplay 1.0 content/Display.qml\nConfig 1.0 content/Config.qml\n",
+    )
+    .unwrap();
+    std::fs::write(app.join("content/Display.qml"), "import QtQuick\n\nRectangle {\n    width: 50\n    height: 20\n}\n").unwrap();
+    std::fs::write(app.join("content/Config.qml"), "import QtQml\n\nQtObject {\n    property int level: 1\n}\n").unwrap();
+    std::fs::write(
+        controls.join("CMakeLists.txt"),
+        "qt_add_qml_module(controls\n    URI Controls\n    QML_FILES\n        parts/Knob.qml\n    RESOURCES\n        knob.png\n)\n",
+    )
+    .unwrap();
+    std::fs::write(controls.join("parts/Knob.qml"), "import QtQuick\n\nItem {\n    width: 30\n    height: 30\n}\n").unwrap();
+    let main = app.join("Main.qml");
+    let text = "import QtQuick\nimport Controls\n\nItem {\n    width: 200\n    height: 100\n    Display {\n        id: display\n    }\n    Knob {\n        id: knob\n    }\n    Config {\n        id: config\n    }\n}\n";
+    std::fs::write(&main, text).unwrap();
+    assert_eq!(
+        scene::components::cmake_qml_files("qt_add_qml_module(c URI C QML_FILES a/B.qml C.ui.qml RESOURCES x.png)"),
+        vec!["a/B.qml".to_string(), "C.ui.qml".to_string()]
+    );
+    let types = scene::components::file_types(&main, &scene::TypeRegistry::builtin());
+    assert!(types.get("Display").is_some());
+    assert!(types.get("Knob").is_some());
+    assert!(types.is_non_visual("Config"));
+    let doc = scene::SceneDocument::from_qml_with_types(text, std::sync::Arc::new(types))
+        .unwrap()
+        .document;
+    assert!(doc.find_by_name("display").is_some());
+    assert!(doc.find_by_name("knob").is_some());
+    assert_eq!(scene::diagnostics::check(&doc), vec![]);
+    assert_eq!(doc.to_qml(), text);
+    std::fs::remove_dir_all(&dir).ok();
+}

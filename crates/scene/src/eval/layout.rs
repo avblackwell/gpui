@@ -56,7 +56,8 @@ impl Arranger {
             "Column" => Self::Column,
             "Grid" => Self::Grid,
             "RowLayout" => Self::RowLayout,
-            "ColumnLayout" => Self::ColumnLayout,
+            // A Menu lists its items one under another, each as wide as the menu.
+            "ColumnLayout" | "Menu" => Self::ColumnLayout,
             "GridLayout" => Self::GridLayout,
             "TabBar" => Self::TabBar,
             "StackLayout" | "SwipeView" => Self::Stack,
@@ -483,7 +484,8 @@ impl Evaluator<'_> {
                 crate::controls::implicit_size(name, text).unwrap_or_default()
             }
             _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
-            "Frame" | "Pane" | "GroupBox" | "Page" | "ScrollView" | "Control" | "GroupItem" => {
+            "Frame" | "Pane" | "GroupBox" | "Page" | "ScrollView" | "Control" | "GroupItem"
+            | "Popup" | "Dialog" | "Menu" | "Drawer" => {
                 let [l, t, r, b] = self.content_inset(id);
                 // A container with one child fits that child's implicit size, as Qt's
                 // Pane does; otherwise it wraps what its children reach.
@@ -657,7 +659,8 @@ impl Evaluator<'_> {
             return [0.; 4];
         };
         let default = match item.type_name.as_str() {
-            "Frame" | "Pane" | "GroupBox" => 12.,
+            "Frame" | "Pane" | "GroupBox" | "Popup" | "Dialog" => 12.,
+            "Menu" | "Drawer" => 0.,
             "Page" | "ScrollView" | "Control" => 0.,
             "ApplicationWindow" => {
                 let [menu, header, footer] = self.bars(id);
@@ -679,7 +682,7 @@ impl Evaluator<'_> {
             top += header;
             bottom += footer;
         }
-        if item.type_name == "GroupBox"
+        if matches!(item.type_name.as_str(), "GroupBox" | "Dialog")
             && !self.is_declared(id, "topPadding")
             && !self.raw(id, "title").to_text().is_empty()
         {
@@ -696,6 +699,17 @@ impl Evaluator<'_> {
     /// A window's or page's `menuBar`, `header` or `footer` as a document of its own,
     /// which sees the values of this file's named items, such as `window.title`.
     pub fn bar_document(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
+        self.doc.slot(id, name)?;
+        let key = (id, name.to_string());
+        if let Some(part) = self.parts.borrow().get(&key) {
+            return part.clone();
+        }
+        let part = self.guarded((id, "part", name), || None, || self.make_part(id, name));
+        self.parts.borrow_mut().insert(key, part.clone());
+        part
+    }
+
+    fn make_part(&self, id: ItemId, name: &str) -> Option<SceneDocument> {
         let mut bar = self.doc.slot_document(id, name)?;
         let mut globals = (**self.doc.globals()).clone();
         for item in self.doc.items().filter(|item| !item.name.is_empty()) {

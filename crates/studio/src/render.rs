@@ -370,6 +370,9 @@ impl SceneRenderer<'_> {
             x: offset.x - border,
             y: offset.y - border,
         };
+        // A control's own background and content item go under its children.
+        let (background, content_item) = self.control_parts(id, geometry.size);
+        let el = el.children(background).children(content_item);
         let el = if offset.x != 0. || offset.y != 0. {
             let content = div()
                 .absolute()
@@ -798,36 +801,79 @@ impl SceneRenderer<'_> {
         ]
         .into_iter()
         .filter(|(_, _, height)| *height > 0.)
-        .filter_map(|(name, top, height)| {
-            let bar = eval.bar_document(id, name)?;
-            let root = bar.root();
-            let inner = Evaluator::with_measure(&bar, None, eval.measure())
-                .with_override(root, "x", scene::PropValue::Number(0.))
-                .with_override(root, "y", scene::PropValue::Number(0.))
-                .with_override(root, "width", scene::PropValue::Number(size.x))
-                .with_override(root, "height", scene::PropValue::Number(height));
-            let mut renderer = SceneRenderer {
-                eval: &inner,
-                base_dir: self.base_dir.clone(),
-                boxes: Vec::new(),
-                scale: self.scale,
-                hidden: HashSet::new(),
-                bare: HashSet::new(),
-                force_visible: Some(root),
-            };
-            let element = renderer.render_root()?;
-            Some(
-                div()
-                    .absolute()
-                    .left(self.f(0.))
-                    .top(self.f(top))
-                    .w(self.f(size.x))
-                    .h(self.f(height))
-                    .child(element)
-                    .into_any_element(),
-            )
-        })
+        .filter_map(|(name, top, height)| self.part(id, name, 0., top, size.x, height))
         .collect()
+    }
+
+    /// A control's `background: ...` across its whole box and its `contentItem: ...`
+    /// inside its paddings, when the file sets them to objects, and a StackView's
+    /// `initialItem: ...` across it.
+    fn control_parts(&self, id: ItemId, size: Vec2) -> (Option<AnyElement>, Option<AnyElement>) {
+        let doc = self.eval.document();
+        let background = doc
+            .slot(id, "background")
+            .and_then(|_| self.part(id, "background", 0., 0., size.x, size.y));
+        // A StackView shows its first page across itself.
+        if doc.slot(id, "initialItem").is_some() {
+            return (
+                background,
+                self.part(id, "initialItem", 0., 0., size.x, size.y),
+            );
+        }
+        if doc.slot(id, "contentItem").is_none() {
+            let label = background.as_ref().and_then(|_| {
+                crate::controls_paint::is_control(&doc.item(id)?.type_name)
+                    .then(|| crate::controls_paint::label_only(self.eval, id, size, self.scale))
+                    .flatten()
+            });
+            return (background, label);
+        }
+        let content = doc.slot(id, "contentItem").and_then(|_| {
+            let pad = |side: &str| self.eval.number(id, &format!("{side}Padding")).unwrap_or(0.);
+            let (l, t, r, b) = (pad("left"), pad("top"), pad("right"), pad("bottom"));
+            self.part(
+                id,
+                "contentItem",
+                l,
+                t,
+                (size.x - l - r).max(0.),
+                (size.y - t - b).max(0.),
+            )
+        });
+        (background, content)
+    }
+
+    /// One of `id`'s parts (see [`scene::Evaluator::bar_document`]) drawn at `x`, `y` in
+    /// a `w` x `h` box. Parts are not selectable.
+    fn part(&self, id: ItemId, name: &str, x: f64, y: f64, w: f64, h: f64) -> Option<AnyElement> {
+        let eval = self.eval;
+        let bar = eval.bar_document(id, name)?;
+        let root = bar.root();
+        let inner = Evaluator::with_measure(&bar, None, eval.measure())
+            .with_override(root, "x", scene::PropValue::Number(0.))
+            .with_override(root, "y", scene::PropValue::Number(0.))
+            .with_override(root, "width", scene::PropValue::Number(w))
+            .with_override(root, "height", scene::PropValue::Number(h));
+        let mut renderer = SceneRenderer {
+            eval: &inner,
+            base_dir: self.base_dir.clone(),
+            boxes: Vec::new(),
+            scale: self.scale,
+            hidden: HashSet::new(),
+            bare: HashSet::new(),
+            force_visible: Some(root),
+        };
+        let element = renderer.render_root()?;
+        Some(
+            div()
+                .absolute()
+                .left(self.f(x))
+                .top(self.f(y))
+                .w(self.f(w))
+                .h(self.f(h))
+                .child(element)
+                .into_any_element(),
+        )
     }
 
     /// A view's delegate drawn once per model row, laid out the way the view arranges
@@ -1015,6 +1061,15 @@ impl SceneRenderer<'_> {
             }
             "Text" | "Label" | "TextEdit" | "TextInput" => self.text(id, base),
             "Image" | "AnimatedImage" | "BorderImage" => self.image(id, base, size),
+            // A control with its own background or content item draws those instead of
+            // its style's look, keeping its label when only the background is its own.
+            name if crate::controls_paint::is_control(name)
+                && (eval.document().slot(id, "background").is_some()
+                    || eval.document().slot(id, "contentItem").is_some()) =>
+            {
+                // See `control_parts`.
+                base
+            }
             name if crate::controls_paint::is_control(name) => {
                 match crate::controls_paint::control(eval, id, size, self.scale) {
                     Some(children) => base.children(children),
@@ -1348,5 +1403,36 @@ pub fn find_image(base_dir: Option<&Path>, source: &str) -> Option<PathBuf> {
         let relative = path.strip_prefix("/").unwrap_or(path);
         base_dir?.join(relative)
     };
-    path.is_file().then_some(path)
+    if path.is_file() {
+        return Some(path);
+    }
+    // As Qt does, a source without a suffix finds the file with an image format's suffix.
+    if path.extension().is_none() {
+        for suffix in ["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "svgz"] {
+            let found = path.with_extension(suffix);
+            if found.is_file() {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::find_image;
+
+    #[test]
+    fn sources_without_a_suffix_find_the_image() {
+        let dir = std::env::temp_dir().join(format!("find-image-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("images/logo.png"), b"png").unwrap();
+        assert_eq!(
+            find_image(Some(&dir), "images/logo"),
+            Some(dir.join("images/logo.png"))
+        );
+        assert_eq!(find_image(Some(&dir), "images/logo.jpg"), None);
+        assert_eq!(find_image(Some(&dir), "images/none"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

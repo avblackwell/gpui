@@ -110,3 +110,15 @@ fn popups_and_handlers_are_not_reported() {
     let doc = load("import QtQuick\n\nItem {\n    Gizmo {}\n}\n");
     assert_eq!(check(&doc).len(), 1);
 }
+
+/// Ids of objects kept as code, and functions declared in items, are names bindings may
+/// read.
+#[test]
+fn names_declared_in_kept_code_are_defined() {
+    let doc = load(
+        "import QtQuick\n\nItem {\n    width: internal.size\n    QtObject {\n        id: internal\n        property real size: 10\n    }\n    HoverHandler { id: mouse }\n    Rectangle {\n        color: mouse.hovered ? \"red\" : \"blue\"\n        function label(n) { return \"#\" + n }\n        Text { text: parent.label(1) + toText(2) }\n    }\n    function toText(n) { return String(n) }\n}\n",
+    );
+    assert_eq!(check(&doc), vec![]);
+    let doc = load("import QtQuick\n\nItem {\n    width: nothing.size\n}\n");
+    assert_eq!(check(&doc).len(), 1);
+}

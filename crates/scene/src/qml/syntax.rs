@@ -347,6 +347,14 @@ impl<'a> Parser<'a> {
                         let value = self.parse_value()?;
                         MemberKind::Property { name, value }
                     }
+                    // `MouseArea` with its `{` on the next line.
+                    _ if {
+                        self.pos = start;
+                        self.at_object_start()
+                    } =>
+                    {
+                        MemberKind::Object(self.parse_object()?)
+                    }
                     _ => {
                         // `Behavior on x { }` and other forms the editor only keeps.
                         self.pos = start;
@@ -518,7 +526,8 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         loop {
             match self.peek() {
-                None | Some(b'\n') => return Err(self.error_at(start, "unclosed string")),
+                // QML's strings may run over several lines.
+                None => return Err(self.error_at(start, "unclosed string")),
                 Some(b'\\') => self.pos += 2,
                 Some(c) if c == quote => {
                     self.pos += 1;

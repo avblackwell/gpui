@@ -141,3 +141,88 @@ fn qualified_imports_name_their_types() {
     assert_eq!(button.type_name, "C.Button");
     assert_eq!(doc.to_qml(), text);
 }
+
+/// A template's standard size bindings read the control's own paddings, insets and the
+/// implicit sizes of its background and content item.
+#[test]
+fn template_size_bindings_read_control_properties() {
+    let text = "import QtQuick\nimport QtQuick.Templates as T\n\nT.Button {\n    id: control\n    padding: 6\n    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset, implicitContentWidth + leftPadding + rightPadding)\n    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset, implicitContentHeight + topPadding + bottomPadding)\n    background: bg\n    contentItem: label\n    Rectangle {\n        id: bg\n        implicitWidth: 100\n        implicitHeight: 40\n    }\n    Text {\n        id: label\n        text: control.hovered ? \"Hover\" : \"Idle\"\n        width: control.availableWidth\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let eval = scene::Evaluator::new(&doc, None);
+    let root = doc.root();
+    assert_eq!(eval.number(root, "implicitWidth"), Some(100.));
+    assert_eq!(eval.number(root, "implicitHeight"), Some(40.));
+    let label = doc.find_by_name("label").unwrap().id;
+    assert_eq!(eval.text(label, "text").as_deref(), Some("Idle"));
+    assert_eq!(eval.number(root, "availableWidth"), Some(88.));
+    assert!(scene::diagnostics::check(&doc).is_empty(), "{:?}", scene::diagnostics::check(&doc));
+}
+
+/// A control's `background: Rectangle { ... }` and `contentItem: Text { ... }` are kept
+/// as written, read as parts of their own and size a template.
+#[test]
+fn inline_background_and_content_item_are_parts() {
+    let text = "import QtQuick\nimport QtQuick.Templates as T\n\nT.Button {\n    id: control\n    text: \"Go\"\n    padding: 4\n    implicitWidth: implicitBackgroundWidth\n    implicitHeight: Math.max(implicitBackgroundHeight, implicitContentHeight + topPadding + bottomPadding)\n    background: Rectangle {\n        implicitWidth: 120\n        implicitHeight: 30\n        color: \"teal\"\n    }\n    contentItem: Text {\n        text: control.text\n        font.pixelSize: 40\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let root = doc.root();
+    let eval = scene::Evaluator::new(&doc, None);
+    let background = eval.bar_document(root, "background").unwrap();
+    assert_eq!(background.item(background.root()).unwrap().type_name, "Rectangle");
+    let content = eval.bar_document(root, "contentItem").unwrap();
+    let label = content.root();
+    assert_eq!(
+        scene::Evaluator::new(&content, None).text(label, "text").as_deref(),
+        Some("Go")
+    );
+    assert_eq!(eval.number(root, "implicitWidth"), Some(120.));
+    assert!(eval.number(root, "implicitHeight").unwrap() > 40.);
+}
+
+/// A StackView's `initialItem: Page { ... }` is kept as written and read as a part.
+#[test]
+fn stack_view_initial_item_is_a_part() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nStackView {\n    width: 200\n    height: 100\n    initialItem: Rectangle {\n        color: \"pink\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.to_qml(), text);
+    let eval = scene::Evaluator::new(&doc, None);
+    let page = eval.bar_document(doc.root(), "initialItem").unwrap();
+    assert_eq!(page.item(page.root()).unwrap().type_name, "Rectangle");
+}
+
+/// A Dialog or Popup file opens with its own root, while a popup inside another object
+/// stays as written text, since it isn't drawn until it opens.
+#[test]
+fn popup_roots_open_and_inner_popups_stay_as_text() {
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nDialog {\n    width: 300\n    height: 200\n    title: \"Settings\"\n    Label {\n        id: label\n        text: \"Hi\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert_eq!(doc.item(doc.root()).unwrap().type_name, "Dialog");
+    assert!(doc.find_by_name("label").is_some());
+    assert_eq!(doc.to_qml(), text);
+
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nItem {\n    width: 300\n    height: 200\n    Popup {\n        id: popup\n        Rectangle {\n            id: inside\n        }\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert!(doc.find_by_name("inside").is_none());
+    assert_eq!(doc.to_qml(), text);
+}
+
+/// An object whose `{` is on the next line is read as an object; a style module's
+/// controls (`Fusion.TextField`) are known; a Menu lists its MenuItems one under another;
+/// and an inline component based on a `QtObject` draws nothing without a warning.
+#[test]
+fn next_line_braces_style_controls_and_menu_items() {
+    let text = "import QtQuick\nimport QtQuick.Controls.Fusion as Fusion\n\nItem {\n    width: 200\n    height: 100\n    component Theme: QtObject {\n        property color text: \"black\"\n    }\n    Theme {\n        id: theme\n    }\n    MouseArea\n    {\n        id: area\n        anchors.fill: parent\n    }\n    Fusion.TextField {\n        id: field\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    assert!(doc.find_by_name("area").is_some());
+    assert!(doc.find_by_name("field").is_some());
+    assert_eq!(scene::diagnostics::check(&doc), vec![]);
+    assert_eq!(doc.to_qml(), text);
+
+    let text = "import QtQuick\nimport QtQuick.Controls\n\nMenu {\n    width: 160\n    MenuItem {\n        id: open\n        text: \"Open\"\n    }\n    MenuItem {\n        id: save\n        text: \"Save\"\n    }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let eval = Evaluator::new(&doc, None);
+    let open = eval.geometry(doc.find_by_name("open").unwrap().id);
+    let save = eval.geometry(doc.find_by_name("save").unwrap().id);
+    assert_eq!(open.size.y, 40.);
+    assert!(save.origin.y >= open.origin.y + 40.);
+}

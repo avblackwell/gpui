@@ -189,7 +189,8 @@ The window shows a sample scene from the shared document model:
   there is what a view's `model: <name>` shows; another object's properties read as
   `<name>.prop`), `dummydata/context/<file>.qml` (a `DummyContextObject` whose `parent`
   gives the root's `parent.width` and `parent.height`), and every QML singleton a project
-  `qmldir` lists (`Values.speed`). It reloads on opening a file and after each save. New
+  `qmldir` lists (`Values.speed`, and its enums as `Constants.Layout.Desktop`; a
+  singleton's properties may read later ones and other singletons). It reloads on opening a file and after each save. New
   File offers Placeholder Data and Data Singleton templates; the singleton is added to
   its folder's `qmldir`.
 - **Logic helpers** (Components › Logic Helpers, from `QtQuick.Studio.LogicHelper`): And,
@@ -325,7 +326,11 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   `.ui.qml` files beside the file (`Card.ui.qml` is used as `Card`), and those of the
   project modules it imports, as a Qt Design Studio project keeps them (`import MyProject`
   with `Card 1.0 Card.ui.qml` in `MyProject/qmldir`), and inline components
-  (`component Badge: Rectangle { ... }`). A Loader draws what it loads: its
+  (`component Badge: Rectangle { ... }`). A file also uses the components its own module
+  lists (`Display 1.0 content/Display.qml` in the `qmldir` beside it), a CMake module's
+  `QML_FILES` (subfolders included), and modules in sibling folders of a CMake project.
+  Style modules (`import QtQuick.Controls.Fusion as Fusion`) give the same controls, and
+  a component whose root is a `QtObject` is kept as code without a warning. A Loader draws what it loads: its
   `sourceComponent: Type { ... }` or the file its `source` names. Their `id`, literal property values, bindings as text,
   the root's `states` (with `when` and `extend`), default `state` and `transitions`, and its
   `Timeline` objects (QtQuick.Timeline: keyframe groups, timeline animations and the
@@ -338,21 +343,34 @@ saves `.qml`, so the files open in Qt Creator and run in Qt.
   exactly as it was read, and so is a state. The same goes for timelines; saving a new timeline adds
   `import QtQuick.Timeline 1.0` if the file lacks it.
 - Saving keeps each item's members in the order they were read, and unchanged values keep
-  their original text, so an edit changes only the lines it touches. Files are written with
-  4-space indents and one member per line; a file already in that style saves unchanged.
-  An object written on one line (`TabButton { text: "One" }`) and a lone
-  `states: State { ... }` are written back as they were until you edit them.
+  their original text, so an edit changes only the lines it touches. Edited and new
+  members are written with 4-space indents, one member per line. Everything you have not
+  edited is written back exactly as it was read: members written together
+  (`width: 160; height: 90`), group blocks (`font { bold: true }`), trailing `;`,
+  `id : x`, comments wherever they sit, objects on one line or with members on their
+  brace lines, odd indentation and a lone `states: State { ... }`. An unedited file saves
+  byte for byte.
 - The window title and status bar show the file name, with `*` / "(modified)" when there are
   unsaved changes. Undoing back to the saved content makes it clean again; selecting items or
   switching the edited state never does.
 - New, Open and closing the window ask to save unsaved changes first.
 - Saving keeps the undo history; opening a file starts a fresh one. Files are written to a
   temporary file and renamed into place, so a failed save never leaves a half-written scene.
+- A root that leaves its size to its parent (a `.ui.qml` form whose content is anchored to
+  its edges, or one that would be empty) is shown at 640 x 480 on the canvas. Nothing is
+  written to the file.
 - A file whose root is a `Window` or `ApplicationWindow` (a project's `App.qml`, or a
   hand-written app) opens with its content drawn on the window's `color`. An
   `ApplicationWindow`'s `menuBar` and `header`, and a `Page`'s `header`, are drawn across
   the top and their `footer` across the bottom, with the content filling the space between.
-  The bars are written back as they were and are edited in the code view.
+  The bars are written back as they were and are edited in the code view. So are a
+  control's own `background: Rectangle { ... }` and `contentItem: Text { ... }`, which are
+  drawn in place of the style's look (the background across the control, the content item
+  inside its paddings) and size templates that read `implicitBackgroundWidth` and the like.
+  A StackView's `initialItem: Page { ... }` is drawn across the StackView.
+  A file whose root is a `Dialog`, `Popup`, `Menu`, `Drawer` or `ToolTip` opens and is drawn
+  as an open popup; a popup inside another object is kept as written text, since it only
+  shows when opened. `import "content"` makes that folder's files usable as components.
 - Opening a file with a syntax error, a duplicate or invalid `id`, or a root object of a
   type the editor does not know shows why in the status bar and leaves the current scene
   alone.
@@ -367,7 +385,7 @@ runs:
 
 - **Items**: Rectangle (color, gradient, border, radius), Text (font family, size, bold, italic,
   color, horizontal and vertical alignment, wrapping, eliding), Image (`source` relative to the
-  file, fill modes), Item, and simple stand-ins for Button and TextField.
+  file, found with an image suffix when it has none, as Qt does; fill modes), Item, and simple stand-ins for Button and TextField.
 - **Opacity, visibility and clipping** apply to whole subtrees, and children paint in `z` order.
 - **Bindings** are evaluated for a small JavaScript subset: literals, `qsTr()` and friends,
   `"%1".arg()`, ids and property references (`parent.width`, `root.busy`, custom `property`

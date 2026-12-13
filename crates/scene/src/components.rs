@@ -185,7 +185,7 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
     let Ok(entries) = std::fs::read_dir(dir) else {
         return types;
     };
-    let mut pending: Vec<(String, String)> = entries
+    let pending: Vec<(String, String)> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|e| e == crate::FILE_EXTENSION))
@@ -199,10 +199,20 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
             Some((name, std::fs::read_to_string(&path).ok()?))
         })
         .collect();
+    read_components(&mut types, pending, dir);
+    types
+}
+
+/// Registers the components `pending` holds as `(Name, file text)`. Each pass reads the
+/// files whose root type is now known. A file whose root draws nothing, such as a
+/// `QtObject`, is recorded as a component that draws nothing.
+fn read_components(types: &mut TypeRegistry, mut pending: Vec<(String, String)>, dir: &Path) {
     pending.sort();
     pending.dedup_by(|a, b| a.0 == b.0);
+    if pending.is_empty() {
+        return;
+    }
     let globals = project_singletons(dir);
-    // Each pass reads the files whose root type is now known.
     loop {
         let shared = Arc::new(types.clone());
         let before = pending.len();
@@ -213,36 +223,48 @@ pub fn project_types(dir: &Path, base: &TypeRegistry, skip: Option<&str>) -> Typ
                     types.register(component_type(name, &loaded.document));
                     false
                 }
+                Err(crate::qml::LoadError::UnsupportedRoot(root))
+                    if crate::diagnostics::is_non_visual(&root) || shared.is_non_visual(&root) =>
+                {
+                    types.mark_non_visual(name);
+                    false
+                }
                 Err(_) => true,
             }
         });
         if pending.is_empty() || pending.len() == before {
-            return types;
+            return;
         }
     }
 }
 
 /// The folder of the project `dir` belongs to: the nearest of it and its parents (up to
-/// four) holding a `.qmlproject` file, or `dir` itself.
+/// four) holding a `.qmlproject` file, else the nearest whose CMakeLists.txt starts a
+/// CMake `project(...)`, so modules in sibling folders are found, or `dir` itself.
 pub fn project_root(dir: &Path) -> PathBuf {
-    dir.ancestors()
-        .take(5)
-        .find(|d| {
-            std::fs::read_dir(d).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == "qmlproject"))
+    let qmlproject = dir.ancestors().take(5).find(|d| {
+        std::fs::read_dir(d).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "qmlproject"))
+        })
+    });
+    let cmake = || {
+        dir.ancestors().take(5).find(|d| {
+            std::fs::read_to_string(d.join("CMakeLists.txt")).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line.trim_start().to_ascii_lowercase().starts_with("project("))
             })
         })
-        .unwrap_or(dir)
-        .to_path_buf()
+    };
+    qmlproject.or_else(cmake).unwrap_or(dir).to_path_buf()
 }
 
 /// The values of the singletons the project's modules list, such as `Constants.width`,
 /// so a component sized by them has its size. Read without running any code.
 pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, PropValue>> {
     let root = project_root(dir);
-    let mut out = std::collections::HashMap::new();
+    let mut files: Vec<(String, String)> = Vec::new();
     let mut stack = vec![(root, 0)];
     while let Some((folder, depth)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -259,16 +281,25 @@ pub fn project_singletons(dir: &Path) -> Arc<std::collections::HashMap<String, P
             } else if name == "qmldir" {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 for (singleton, file) in crate::placeholder::qmldir_singletons(&text) {
-                    let Some(data) = std::fs::read_to_string(folder.join(file))
-                        .ok()
-                        .and_then(|t| crate::placeholder::read_object_file(&t))
-                    else {
-                        continue;
-                    };
-                    for (prop, value) in data.values {
-                        out.insert(format!("{singleton}.{prop}"), value);
+                    if let Ok(data) = std::fs::read_to_string(folder.join(file)) {
+                        files.push((singleton, data));
                     }
                 }
+            }
+        }
+    }
+    files.sort();
+    // Twice, so a singleton can read another, such as `AppSettings.isDarkTheme`.
+    let mut out = std::collections::HashMap::new();
+    for _ in 0..2 {
+        let outside = out.clone();
+        for (singleton, text) in &files {
+            let Some(values) = crate::placeholder::read_singleton_file(text, singleton, &outside)
+            else {
+                continue;
+            };
+            for (prop, value) in values {
+                out.insert(format!("{singleton}.{prop}"), value);
             }
         }
     }
@@ -318,6 +349,32 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
                 if depth < 6 && !name.starts_with('.') && !name.starts_with("build") {
                     stack.push((path, depth + 1));
                 }
+            } else if name == "CMakeLists.txt" && !folder.join("qmldir").is_file() {
+                // A CMake project's module has its qmldir generated at build time.
+                let Some(module) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| cmake_module_uri(&text))
+                else {
+                    continue;
+                };
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let listed: Vec<(String, PathBuf)> = cmake_qml_files(&text)
+                    .into_iter()
+                    .filter_map(|file| {
+                        let name = Path::new(&file).file_name()?.to_str()?;
+                        let name = name.strip_suffix(".qml")?;
+                        let name = name.strip_suffix(".ui").unwrap_or(name);
+                        let path = folder.join(&file);
+                        (is_component_name(name) && path.is_file())
+                            .then(|| (name.to_string(), path))
+                    })
+                    .collect();
+                // The folder's own files too, for lists built in CMake variables.
+                let mut files = listed;
+                files.extend(folder_components(&folder));
+                files.sort_by(|a, b| a.0.cmp(&b.0));
+                files.dedup_by(|a, b| a.0 == b.0);
+                out.push((module, files));
             } else if name == "qmldir" {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
@@ -335,6 +392,57 @@ pub fn project_modules(dir: &Path) -> Vec<(String, Vec<(String, PathBuf)>)> {
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The `URI` of a `qt_add_qml_module(...)` (or `qt6_add_qml_module`) call in a
+/// CMakeLists.txt, if it has one.
+pub fn cmake_module_uri(text: &str) -> Option<String> {
+    let call = text.find("add_qml_module(")?;
+    let args = &text[call..];
+    let args = &args[..args.find(')').unwrap_or(args.len())];
+    let mut words = args
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .filter(|w| !w.is_empty() && !w.starts_with('#'));
+    words.find(|w| *w == "URI")?;
+    let uri = words.next()?.trim_matches('"');
+    (!uri.is_empty() && !uri.contains('$')).then(|| uri.to_string())
+}
+
+/// The `.qml` files a `qt_add_qml_module(...)` call lists under `QML_FILES`, as paths
+/// from its folder, such as `components/Navbar.ui.qml`.
+pub fn cmake_qml_files(text: &str) -> Vec<String> {
+    let Some(call) = text.find("add_qml_module(") else {
+        return Vec::new();
+    };
+    let args = &text[call..];
+    let args = &args[..args.find(')').unwrap_or(args.len())];
+    args.split(|c: char| c.is_whitespace() || c == '(')
+        .map(|w| w.trim_matches('"'))
+        .skip_while(|w| *w != "QML_FILES")
+        .skip(1)
+        .take_while(|w| !w.chars().all(|c| c.is_ascii_uppercase() || c == '_') || w.is_empty())
+        .filter(|w| w.ends_with(".qml") && !w.contains('$'))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The components a folder's `.qml` and `.ui.qml` files define, by name.
+fn folder_components(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let file = path.file_name()?.to_str()?;
+            let name = file.strip_suffix(".qml")?;
+            let name = name.strip_suffix(".ui").unwrap_or(name);
+            is_component_name(name).then(|| (name.to_string(), path.clone()))
+        })
+        .collect();
+    out.sort();
+    out.dedup_by(|a, b| a.0 == b.0);
     out
 }
 
@@ -370,38 +478,27 @@ pub fn file_types(path: &Path, base: &TypeRegistry) -> TypeRegistry {
     let mut types = project_types(dir, base, stem.as_deref());
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let imports: Vec<&str> = crate::qml::header_imports(&text).collect();
-    if imports.is_empty() {
-        return types;
-    }
-    let mut pending: Vec<(String, String)> = project_modules(dir)
+    // `import "content"`: the components of a folder, by its path from this file.
+    let folders: Vec<(String, PathBuf)> = crate::qml::directory_imports(&text)
         .into_iter()
-        .filter(|(module, _)| imports.contains(&module.as_str()))
+        .flat_map(|folder| folder_components(&dir.join(folder)))
+        .collect();
+    // The module the file belongs to lists the components it can use without an import,
+    // such as `content/Display.qml` in the qmldir beside `Main.qml`.
+    let pending: Vec<(String, String)> = project_modules(dir)
+        .into_iter()
+        .filter(|(module, files)| {
+            imports.contains(&module.as_str()) || files.iter().any(|(_, file)| file == path)
+        })
         .flat_map(|(_, files)| files)
+        .chain(folders)
         .filter(|(name, file)| {
             types.get(name).is_none() && file.as_path() != path && stem.as_deref() != Some(name)
         })
         .filter_map(|(name, file)| Some((name, std::fs::read_to_string(file).ok()?)))
         .collect();
-    pending.sort();
-    pending.dedup_by(|a, b| a.0 == b.0);
-    let globals = project_singletons(dir);
-    loop {
-        let shared = Arc::new(types.clone());
-        let before = pending.len();
-        pending.retain(|(name, text)| {
-            match SceneDocument::from_qml_with_types(text, shared.clone()) {
-                Ok(mut loaded) => {
-                    loaded.document.set_globals(globals.clone());
-                    types.register(component_type(name, &loaded.document));
-                    false
-                }
-                Err(_) => true,
-            }
-        });
-        if pending.is_empty() || pending.len() == before {
-            return types;
-        }
-    }
+    read_components(&mut types, pending, dir);
+    types
 }
 
 /// The project components `types` knows, by name.

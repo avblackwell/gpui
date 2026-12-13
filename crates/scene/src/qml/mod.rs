@@ -31,7 +31,7 @@ pub use modules::{RemoveModuleError, OFFERED_MODULES};
 pub(crate) use write::INDENT;
 
 use crate::list_model::ListElement;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -127,9 +127,10 @@ pub(crate) struct QmlSource {
     pub states: HashMap<crate::StateId, (String, usize, String)>,
     /// Whether the root's one state was written `states: State { ... }`, without a list.
     pub single_state: bool,
-    /// Objects written on one line (`Label { text: "Hi" }`): their text, and what the
-    /// editor would write for them. While it would still write the same, the line is kept.
-    pub compact: HashMap<ItemId, (String, String)>,
+    /// Objects not in the editor's style (`Label { text: "Hi" }` on one line, or with
+    /// members on the brace lines): their text and column, and what the editor would
+    /// write for them. While it would still write the same, the line is kept.
+    pub compact: HashMap<ItemId, read::Kept>,
     /// The file's inline components, `component Name: Type { ... }`, as name and body.
     pub inline_components: Vec<(String, String)>,
     /// Each connection as read with its source text and column, written back as that text
@@ -168,6 +169,10 @@ pub(crate) struct ItemLayout {
     /// An ApplicationWindow's or Page's `header`, `footer` and `menuBar` objects as source
     /// text, by property name.
     pub slots: Vec<(String, String)>,
+    /// Members written together (`x: 1; y: 2`, `font { bold: true }`): their text, column
+    /// and what the editor would write for them. While it would still write the same, the
+    /// text is kept.
+    pub runs: Vec<read::Kept>,
     /// A view's inline `model: ListModel { ... }`, kept as text and shown on the canvas.
     pub inline_model: Option<Vec<ListElement>>,
 }
@@ -175,6 +180,10 @@ pub(crate) struct ItemLayout {
 #[derive(Clone, Debug)]
 pub(crate) enum Entry {
     Blank,
+    /// Where the entries of members written together start and end; see
+    /// [`ItemLayout::runs`].
+    RunStart,
+    RunEnd(usize),
     /// Source text the model does not interpret, and the column it started at.
     Text {
         text: String,
@@ -445,6 +454,23 @@ impl SceneDocument {
                 .any(|m| m == module)
     }
 
+    /// Names that code the editor keeps as text declares: the ids of objects it does not
+    /// know (`QtObject { id: internal }`, `TapHandler { id: tap }`) and functions and
+    /// signals declared in items. Bindings may read them.
+    pub fn kept_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for layout in self.qml.items.values() {
+            for entry in &layout.entries {
+                let text = match entry {
+                    Entry::Text { text, .. } | Entry::Delegate { text, .. } => text,
+                    _ => continue,
+                };
+                declared_names(text, &mut names);
+            }
+        }
+        names
+    }
+
     /// The file's `import "file.js" as Name` lines, as `(file, Name)`.
     pub fn script_imports(&self) -> Vec<(String, String)> {
         crate::placeholder::script_imports(self.qml.header.as_deref().unwrap_or(""))
@@ -631,7 +657,6 @@ pub(crate) fn unquote(raw: &str) -> Option<String> {
                 }
                 c => out.push(c),
             },
-            '\n' => return None,
             c => out.push(c),
         }
     }
@@ -659,6 +684,32 @@ pub(crate) fn header_imports(header: &str) -> impl Iterator<Item = &str> {
         let module = module.trim_end_matches(';');
         (!module.starts_with('"')).then_some(module)
     })
+}
+
+/// The folders a file's header imports without a qualifier, such as `import "content"`.
+pub(crate) fn directory_imports(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("import") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let Some((folder, after)) = rest.split_once('"') else {
+            continue;
+        };
+        let qualified = after.trim().starts_with("as");
+        if !qualified && !folder.ends_with(".js") && !folder.ends_with(".mjs") {
+            out.push(folder.to_string());
+        }
+        // The header ends at the root object.
+        if line.ends_with('{') {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -728,5 +779,43 @@ mod tests {
         }
         assert_eq!(format_number(480.), "480");
         assert_eq!(format_number(0.5), "0.5");
+    }
+}
+
+/// The `id: name`, `function name(` and `signal name` declarations in QML `text`.
+fn declared_names(text: &str, out: &mut HashSet<String>) {
+    let ident = |rest: &str| -> Option<String> {
+        let rest = rest.trim_start();
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            .then(|| name.to_string())
+    };
+    let bytes = text.as_bytes();
+    for keyword in ["id", "function", "signal"] {
+        let mut from = 0;
+        while let Some(found) = text[from..].find(keyword) {
+            let at = from + found;
+            from = at + keyword.len();
+            // A whole word.
+            let before = at.checked_sub(1).map(|i| bytes[i] as char);
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let rest = &text[from..];
+            let rest = if keyword == "id" {
+                match rest.trim_start().strip_prefix(':') {
+                    Some(rest) => rest,
+                    None => continue,
+                }
+            } else if rest.starts_with(|c: char| c.is_whitespace()) {
+                rest
+            } else {
+                continue;
+            };
+            out.extend(ident(rest));
+        }
     }
 }
