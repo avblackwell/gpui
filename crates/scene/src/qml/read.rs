@@ -959,7 +959,10 @@ fn draft<'a>(
                     column: member.column,
                 }));
             }
-            MemberKind::Object(child) if types.get(child.type_name).is_some() => {
+            MemberKind::Object(child)
+                if types.get(child.type_name).is_some()
+                    && !crate::controls::is_popup(child.type_name) =>
+            {
                 let mut child_draft = self::draft(child, types, false, source);
                 if !in_editor_style(member.text, child.type_name, source) {
                     child_draft.compact = Some(Kept::new(member.text, member.column, source));

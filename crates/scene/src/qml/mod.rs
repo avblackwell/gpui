@@ -686,6 +686,32 @@ pub(crate) fn header_imports(header: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The folders a file's header imports without a qualifier, such as `import "content"`.
+pub(crate) fn directory_imports(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("import") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let Some((folder, after)) = rest.split_once('"') else {
+            continue;
+        };
+        let qualified = after.trim().starts_with("as");
+        if !qualified && !folder.ends_with(".js") && !folder.ends_with(".mjs") {
+            out.push(folder.to_string());
+        }
+        // The header ends at the root object.
+        if line.ends_with('{') {
+            break;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

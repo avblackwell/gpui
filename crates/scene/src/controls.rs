@@ -26,6 +26,7 @@ pub fn has_text(type_name: &str) -> bool {
             | "RadioDelegate"
             | "SwitchDelegate"
             | "SwipeDelegate"
+            | "ToolTip"
     )
 }
 
@@ -52,6 +53,7 @@ pub fn implicit_size(type_name: &str, text: f64) -> Option<Vec2> {
         "PageIndicator" => v(48., 20.),
         "ToolSeparator" => v(13., 34.),
         "ToolBar" => v(0., 40.),
+        "ToolTip" => v(text + 12., 30.),
         "TextArea" => v(200., 40.),
         _ => None,
     }
@@ -71,4 +73,13 @@ mod tests {
         assert_eq!(implicit_size("Dial", 0.), Some(Vec2 { x: 184., y: 184. }));
         assert!(implicit_size("Rectangle", 0.).is_none());
     }
+}
+
+/// Popups, which a file can have as its root but which are hidden until opened anywhere
+/// else, so there they are kept as code.
+pub fn is_popup(type_name: &str) -> bool {
+    matches!(
+        type_name.rsplit('.').next(),
+        Some("Popup" | "Dialog" | "Menu" | "Drawer" | "ToolTip")
+    )
 }

@@ -343,6 +343,11 @@ pub fn is_control(type_name: &str) -> bool {
             | "GroupBox"
             | "Pane"
             | "Page"
+            | "Popup"
+            | "Dialog"
+            | "Menu"
+            | "Drawer"
+            | "ToolTip"
     )
 }
 
@@ -1056,7 +1061,40 @@ pub fn control(eval: &Evaluator, id: ItemId, size: Vec2, scale: f64) -> Option<V
                 );
             }
         }
-        "Pane" | "Page" => {
+        "Popup" | "Dialog" | "Menu" => {
+            out.push(
+                painter
+                    .rect(0., 0., w, h)
+                    .bg(hsla(p.pane))
+                    .border_1()
+                    .border_color(hsla(p.frame))
+                    .into_any_element(),
+            );
+            let title = text("title");
+            if type_name == "Dialog" && !title.is_empty() {
+                out.push(
+                    painter
+                        .label(title, (12., 12., w - 24., 22.), text_color(p.text), 0)
+                        .into_any_element(),
+                );
+            }
+        }
+        "ToolTip" => {
+            out.push(
+                painter
+                    .rect(0., 0., w, h)
+                    .bg(hsla(p.pane))
+                    .border_1()
+                    .border_color(hsla(p.text))
+                    .into_any_element(),
+            );
+            out.push(
+                painter
+                    .label(text("text"), (6., 0., w - 12., h), text_color(p.text), 0)
+                    .into_any_element(),
+            );
+        }
+        "Drawer" | "Pane" | "Page" => {
             out.push(
                 painter
                     .rect(0., 0., w, h)

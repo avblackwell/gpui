@@ -483,7 +483,8 @@ impl Evaluator<'_> {
                 crate::controls::implicit_size(name, text).unwrap_or_default()
             }
             _ if self.arranger(id).is_some() => self.arrange_contents(id, None).1,
-            "Frame" | "Pane" | "GroupBox" | "Page" | "ScrollView" | "Control" | "GroupItem" => {
+            "Frame" | "Pane" | "GroupBox" | "Page" | "ScrollView" | "Control" | "GroupItem"
+            | "Popup" | "Dialog" | "Menu" | "Drawer" => {
                 let [l, t, r, b] = self.content_inset(id);
                 // A container with one child fits that child's implicit size, as Qt's
                 // Pane does; otherwise it wraps what its children reach.
@@ -657,7 +658,8 @@ impl Evaluator<'_> {
             return [0.; 4];
         };
         let default = match item.type_name.as_str() {
-            "Frame" | "Pane" | "GroupBox" => 12.,
+            "Frame" | "Pane" | "GroupBox" | "Popup" | "Dialog" => 12.,
+            "Menu" | "Drawer" => 0.,
             "Page" | "ScrollView" | "Control" => 0.,
             "ApplicationWindow" => {
                 let [menu, header, footer] = self.bars(id);
@@ -679,7 +681,7 @@ impl Evaluator<'_> {
             top += header;
             bottom += footer;
         }
-        if item.type_name == "GroupBox"
+        if matches!(item.type_name.as_str(), "GroupBox" | "Dialog")
             && !self.is_declared(id, "topPadding")
             && !self.raw(id, "title").to_text().is_empty()
         {
