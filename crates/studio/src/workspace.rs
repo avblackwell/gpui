@@ -75,6 +75,8 @@ pub struct Workspace {
     code: Entity<CodeView>,
     #[cfg_attr(not(test), allow(dead_code))]
     components: Entity<Components>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    assistant: Entity<crate::panels::assistant::AssistantView>,
     dock: Entity<DockHost>,
     pub(crate) new_dialog: Entity<NewDialog>,
     welcome: Entity<Welcome>,
@@ -303,6 +305,8 @@ impl Workspace {
         });
         let performance_view =
             cx.new(|cx| crate::panels::performance::PerformanceView::new(output.clone(), cx));
+        let assistant =
+            cx.new(|cx| crate::panels::assistant::AssistantView::new(document.clone(), window, cx));
         let views: HashMap<ViewId, AnyView> = [
             (ViewId::Navigator, AnyView::from(navigator.clone())),
             (ViewId::Components, components.clone().into()),
@@ -324,6 +328,7 @@ impl Workspace {
             (ViewId::Output, output_view.into()),
             (ViewId::Performance, performance_view.into()),
             (ViewId::Debugger, debugger_view.into()),
+            (ViewId::Assistant, assistant.clone().into()),
         ]
         .into_iter()
         .collect();
@@ -354,6 +359,7 @@ impl Workspace {
             connections,
             code,
             components,
+            assistant,
             dock,
             document,
             new_dialog,
@@ -1912,6 +1918,128 @@ mod tests {
             assert!(ws
                 .context_help_url(window, cx)
                 .ends_with(&format!("qml-qtquick-{ty}.html")));
+        });
+    }
+
+    #[gpui::test]
+    fn the_ai_assistant_edits_project_files_and_reverts_them(cx: &mut TestAppContext) {
+        use crate::assistant::{Entry, Scripted, Transport};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("Demo.qmlproject"),
+            "import QmlProject\n\nProject {}\n",
+        )
+        .unwrap();
+        let main = root.join("Main.qml");
+        let original = "import QtQuick\n\nRectangle {\n    width: 200\n    height: 100\n    color: \"white\"\n}\n";
+        std::fs::write(&main, original).unwrap();
+        cx.update(crate::text_field::bind_keys);
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(main.clone()), window, cx));
+        cx.run_until_parked();
+        let (document, assistant, dock) = workspace.read_with(cx, |ws, _| {
+            (ws.document.clone(), ws.assistant.clone(), ws.dock.clone())
+        });
+
+        let blue = "import QtQuick\n\nRectangle {\n    width: 200\n    height: 100\n    color: \"blue\"\n    Card {}\n}\n";
+        let transport = Scripted::new(vec![
+            Ok(json!({"stop_reason": "tool_use", "content": [
+                {"type": "text", "text": "I'll add a card."},
+                {"type": "tool_use", "id": "a", "name": "list_files", "input": {}},
+                {"type": "tool_use", "id": "b", "name": "write_file",
+                 "input": {"path": "Broken.qml", "content": "Rectangle {"}}
+            ]})),
+            Ok(json!({"stop_reason": "tool_use", "content": [
+                {"type": "tool_use", "id": "c", "name": "write_file",
+                 "input": {"path": "Card.qml", "content": "import QtQuick\n\nRectangle {\n    width: 50\n    height: 50\n}\n"}},
+                {"type": "tool_use", "id": "d", "name": "write_file",
+                 "input": {"path": "Main.qml", "content": blue}}
+            ]})),
+            Ok(json!({"stop_reason": "end_turn", "content": [
+                {"type": "text", "text": "Made it blue and added a Card."}
+            ]})),
+        ]);
+        let factory_transport = transport.clone();
+        assistant.update(cx, |view, _| {
+            view.set_transport(
+                std::sync::Arc::new(move |_| {
+                    factory_transport.clone() as std::sync::Arc<dyn Transport>
+                }),
+                "sk-test",
+            )
+        });
+        assistant.update(cx, |view, cx| {
+            view.send("Make it blue with a card".into(), cx)
+        });
+        cx.run_until_parked();
+
+        let requests = transport.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[0]["model"], "claude-opus-5-5");
+        assert!(requests[0]["system"].as_str().unwrap().contains("Main.qml"));
+        // The broken file was refused and Claude was told why.
+        let results = &requests[1]["messages"][2]["content"];
+        assert!(results[0]["content"].as_str().unwrap().contains("Main.qml"));
+        assert_eq!(results[1]["is_error"], true);
+        assert!(!root.join("Broken.qml").exists());
+
+        assert!(root.join("Card.qml").exists());
+        let qml = document.read_with(cx, |doc, _| doc.scene().to_qml());
+        assert!(qml.contains("\"blue\""), "{qml}");
+        assert!(document.read_with(cx, |doc, _| doc.is_dirty()));
+        assistant.read_with(cx, |view, _| {
+            assert!(!view.is_running());
+            assert!(matches!(view.entries().last(), Some(Entry::Claude(t)) if t.contains("blue")));
+        });
+
+        // Revert Changes puts both files back.
+        dock.update(cx, |dock, cx| dock.activate(ViewId::Assistant, cx));
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("assistant-revert")
+            .expect("revert button")
+            .center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(!root.join("Card.qml").exists());
+        let qml = document.read_with(cx, |doc, _| doc.scene().to_qml());
+        assert!(qml.contains("\"white\""), "{qml}");
+        assert!(cx.debug_bounds("assistant-revert").is_none());
+    }
+
+    #[gpui::test]
+    fn the_ai_assistant_reports_api_errors_and_can_be_stopped(cx: &mut TestAppContext) {
+        use crate::assistant::{Entry, Scripted, Transport};
+
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("Main.qml");
+        std::fs::write(&main, "import QtQuick\n\nItem {}\n").unwrap();
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::new(Some(main.clone()), window, cx));
+        cx.run_until_parked();
+        let assistant = workspace.read_with(cx, |ws, _| ws.assistant.clone());
+        let transport = Scripted::new(vec![Err("API error 400: bad request".into())]);
+        assistant.update(cx, |view, _| {
+            view.set_transport(
+                std::sync::Arc::new(move |_| transport.clone() as std::sync::Arc<dyn Transport>),
+                "sk-test",
+            )
+        });
+        assistant.update(cx, |view, cx| view.send("hello".into(), cx));
+        cx.run_until_parked();
+        assistant.read_with(cx, |view, _| {
+            assert!(!view.is_running());
+            assert!(matches!(view.entries().last(), Some(Entry::Error(e)) if e.contains("400")));
+        });
+        // Stopping before the response arrives ends the run.
+        assistant.update(cx, |view, cx| {
+            view.send("again".into(), cx);
+            assert!(view.is_running());
+            view.stop(cx);
+            assert!(!view.is_running());
         });
     }
 }
