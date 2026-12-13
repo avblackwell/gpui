@@ -248,6 +248,11 @@ impl CodeEditor {
         &self.buffer
     }
 
+    /// The cursor's byte offset.
+    pub fn cursor(&self) -> usize {
+        self.buffer.cursor()
+    }
+
     pub fn text(&self) -> &str {
         self.buffer.text()
     }

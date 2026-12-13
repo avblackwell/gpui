@@ -99,6 +99,7 @@ pub fn menus() -> Vec<MenuSpec> {
         MenuSpec {
             name: "Help",
             entries: vec![
+                cmd("Context Help", Some("f1"), ContextHelp),
                 cmd("Qt Design Studio Manual", None, OpenManual),
                 cmd("Keyboard Shortcuts", None, OpenShortcuts),
                 Separator,
@@ -285,7 +286,7 @@ impl Render for MenuBar {
 
 /// Opens Qt Design Studio's manual in the browser.
 pub fn open_manual(cx: &mut App) {
-    cx.open_url("https://doc.qt.io/qtdesignstudio/index.html");
+    cx.open_url(crate::help::MANUAL);
 }
 
 #[cfg(test)]

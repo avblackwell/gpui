@@ -480,6 +480,28 @@ impl Workspace {
         }
     }
 
+    /// The documentation for what is in focus: the property under the pointer in
+    /// Properties, the type name at the cursor in Code, the selected item's type, or
+    /// else the manual.
+    fn context_help_url(&self, window: &Window, cx: &App) -> String {
+        let scene = self.document.read(cx).scene();
+        if let Some((id, prop)) = self.properties.read(cx).hovered_property(cx) {
+            if let Some(info) = scene.type_info(id) {
+                return crate::help::property_url(info, prop);
+            }
+        }
+        if let Some(word) = self.code.read(cx).word_at_cursor(window, cx) {
+            if let Some(info) = scene.types().get(&word) {
+                return crate::help::type_url(info.name, info.module);
+            }
+        }
+        let primary = self.document.read(cx).selection().read(cx).primary();
+        if let Some(info) = primary.and_then(|id| scene.type_info(id)) {
+            return crate::help::type_url(info.name, info.module);
+        }
+        crate::help::MANUAL.to_string()
+    }
+
     fn show_issues(&mut self, cx: &mut Context<Self>) {
         self.dock
             .update(cx, |dock, cx| dock.activate(ViewId::Issues, cx));
@@ -857,6 +879,20 @@ impl Render for Workspace {
                     this.preferences.update(cx, |p, cx| p.open(cx))
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &crate::actions::ContextHelp, window, cx| {
+                    let url = this.context_help_url(window, cx);
+                    this.output.update(cx, |log, cx| {
+                        log.push(
+                            crate::output::Source::Editor,
+                            false,
+                            format!("Help: {url}"),
+                            cx,
+                        )
+                    });
+                    cx.open_url(&url);
+                }),
+            )
             .on_action(cx.listener(|_, _: &crate::actions::OpenManual, _, cx| {
                 crate::menu_bar::open_manual(cx)
             }))
@@ -996,6 +1032,29 @@ mod tests {
             ws.reveal_issue(Some(root), None, window, cx);
             let selection = ws.document.read(cx).selection().read(cx).primary();
             assert_eq!(selection, Some(root));
+        });
+    }
+
+    #[gpui::test]
+    fn context_help_follows_the_selection(cx: &mut TestAppContext) {
+        let (workspace, cx) = cx.add_window_view(|window, cx| Workspace::new(None, window, cx));
+        cx.run_until_parked();
+        workspace.update_in(cx, |ws, window, cx| {
+            assert_eq!(ws.context_help_url(window, cx), crate::help::MANUAL);
+            let root = ws.document.read(cx).scene().root();
+            let selection = ws.document.read(cx).selection().clone();
+            selection.update(cx, |s, cx| s.set(vec![root], cx));
+            let ty = ws
+                .document
+                .read(cx)
+                .scene()
+                .item(root)
+                .unwrap()
+                .type_name
+                .to_lowercase();
+            assert!(ws
+                .context_help_url(window, cx)
+                .ends_with(&format!("qml-qtquick-{ty}.html")));
         });
     }
 }
