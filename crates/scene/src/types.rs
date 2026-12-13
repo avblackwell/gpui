@@ -373,6 +373,43 @@ fn register_more(
     let black = || V::Color(Rgba::rgb(0x000000));
     const FILL_MODE: &[&str] = &["Stretch", "PreserveAspectFit", "PreserveAspectCrop", "Tile"];
     const ORIENTATION: &[&str] = &["Vertical", "Horizontal"];
+    // Values with their own qualifier, written as they are.
+    const MOUSE_BUTTONS: &[&str] = &[
+        "Qt.LeftButton",
+        "Qt.RightButton",
+        "Qt.MiddleButton",
+        "Qt.LeftButton | Qt.RightButton",
+        "Qt.AllButtons",
+        "Qt.NoButton",
+    ];
+    const CURSOR_SHAPES: &[&str] = &[
+        "Qt.ArrowCursor",
+        "Qt.PointingHandCursor",
+        "Qt.IBeamCursor",
+        "Qt.CrossCursor",
+        "Qt.OpenHandCursor",
+        "Qt.ClosedHandCursor",
+        "Qt.SizeHorCursor",
+        "Qt.SizeVerCursor",
+        "Qt.SizeAllCursor",
+        "Qt.WaitCursor",
+        "Qt.ForbiddenCursor",
+        "Qt.BlankCursor",
+    ];
+    const DRAG_AXES: &[&str] = &["Drag.XAxis", "Drag.YAxis", "Drag.XAndYAxis"];
+    const FLICK_DIRECTIONS: &[&str] = &[
+        "AutoFlickDirection",
+        "AutoFlickIfNeeded",
+        "HorizontalFlick",
+        "VerticalFlick",
+        "HorizontalAndVerticalFlick",
+    ];
+    const BOUNDS_BEHAVIORS: &[&str] = &[
+        "StopAtBounds",
+        "DragOverBounds",
+        "OvershootBounds",
+        "DragAndOvershootBounds",
+    ];
 
     let text_props = |group: &'static str| {
         vec![
@@ -449,13 +486,56 @@ fn register_more(
             vec![
                 flag("Mouse Area", "enabled", "Enabled", true),
                 flag("Mouse Area", "hoverEnabled", "Hover enabled", false),
+                p(
+                    "Mouse Area",
+                    "acceptedButtons",
+                    "Buttons",
+                    K::Enum(MOUSE_BUTTONS),
+                    V::Enum("Qt.LeftButton".into()),
+                ),
+                p(
+                    "Mouse Area",
+                    "cursorShape",
+                    "Cursor",
+                    K::Enum(CURSOR_SHAPES),
+                    V::Enum("Qt.ArrowCursor".into()),
+                ),
+                int("Mouse Area", "pressAndHoldInterval", "Hold interval", 800),
+                flag("Mouse Area", "propagateComposedEvents", "Propagate", false),
+                flag("Mouse Area", "preventStealing", "No stealing", false),
+                flag(
+                    "Mouse Area",
+                    "scrollGestureEnabled",
+                    "Scroll gestures",
+                    true,
+                ),
+                p(
+                    "Drag",
+                    "drag.target",
+                    "Target",
+                    K::ItemRef,
+                    V::Binding(crate::Expr::new("null")),
+                ),
+                p(
+                    "Drag",
+                    "drag.axis",
+                    "Axis",
+                    K::Enum(DRAG_AXES),
+                    V::Enum("Drag.XAndYAxis".into()),
+                ),
+                num("Drag", "drag.threshold", "Threshold", 10.),
+                flag("Drag", "drag.filterChildren", "Filter children", false),
+                flag("Drag", "drag.smoothed", "Smoothed", true),
             ],
         ),
         ty(
             QUICK,
             true,
             "FocusScope",
-            vec![flag("Focus Scope", "focus", "Focus", false)],
+            vec![
+                flag("Focus Scope", "focus", "Focus", false),
+                flag("Focus Scope", "activeFocusOnTab", "Focus on Tab", false),
+            ],
         ),
         ty(
             QUICK,
@@ -464,7 +544,27 @@ fn register_more(
             vec![
                 num("Flickable", "contentWidth", "Content width", -1.),
                 num("Flickable", "contentHeight", "Content height", -1.),
+                num("Flickable", "contentX", "Content X", 0.),
+                num("Flickable", "contentY", "Content Y", 0.),
+                p(
+                    "Flickable",
+                    "flickableDirection",
+                    "Direction",
+                    K::Enum(FLICK_DIRECTIONS),
+                    V::Enum("AutoFlickDirection".into()),
+                ),
+                p(
+                    "Flickable",
+                    "boundsBehavior",
+                    "Bounds",
+                    K::Enum(BOUNDS_BEHAVIORS),
+                    V::Enum("DragAndOvershootBounds".into()),
+                ),
                 flag("Flickable", "interactive", "Interactive", true),
+                num("Flickable", "flickDeceleration", "Deceleration", 1500.),
+                num("Flickable", "maximumFlickVelocity", "Max velocity", 2500.),
+                int("Flickable", "pressDelay", "Press delay", 0),
+                flag("Flickable", "pixelAligned", "Pixel aligned", false),
             ],
         ),
         // Positioners (Row and Column are registered above).

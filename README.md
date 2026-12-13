@@ -176,6 +176,12 @@ The window shows a sample scene from the shared document model:
   or show its line in Code; the status bar counts errors and warnings and opens the view.
   The Output view shows what the live preview prints (standard error in red) and every
   message from the status bar.
+- **Interaction**: Mouse Area lists its buttons, cursor shape, press-and-hold interval
+  and drag settings (target, axis, threshold); Focus Scope has Focus on Tab; Flickable
+  has its content size and position, direction, bounds behavior and flick tuning. Setting
+  a Flickable's Content X or Y scrolls its content on the canvas. Values with their own
+  qualifier, such as `Qt.PointingHandCursor` or `Qt.LeftButton | Qt.RightButton`, read
+  and save as written.
 - **Context help** (F1, Help › Context Help): opens the Qt documentation for the
   property under the pointer in Properties (its entry on the type's page, or on Item's
   page for x, width, anchors and the like), the type name at the cursor in Code, or the
