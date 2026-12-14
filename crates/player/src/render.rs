@@ -295,10 +295,6 @@ impl SceneRenderer<'_> {
         let opacity = eval.number(id, "opacity").unwrap_or(1.).clamp(0., 1.) as f32;
         // A rotated item, with everything in it, is drawn as turned vector paths.
         let rotation = eval.number(id, "rotation").unwrap_or(0.);
-        let effect = eval
-            .document()
-            .item(id)
-            .and_then(|item| item.effect.clone());
         let turned = rotation
             .rem_euclid(360.)
             .min(360. - rotation.rem_euclid(360.))
@@ -315,29 +311,11 @@ impl SceneRenderer<'_> {
             .when(opacity < 1., |el| el.opacity(opacity))
             .when_some(scene_font_family(), |el, family| el.font_family(family))
             .when(child_clip != clip, |el| el.overflow_hidden());
-        let mut el = if self.bare.contains(&id) {
+        let el = if self.bare.contains(&id) {
             base
         } else {
             self.decorate(id, base, geometry.size)
         };
-        // Design effects: drop shadows. Blurs and inner shadows, which designs running
-        // without Qt cannot show, are kept in the file but not drawn.
-        if let Some(effect) = &effect {
-            el.style().box_shadow = Some(
-                effect
-                    .shadows
-                    .iter()
-                    .filter(|shadow| shadow.visible && !shadow.inner)
-                    .map(|shadow| gpui::BoxShadow {
-                        color: hsla(shadow.color),
-                        offset: gpui::point(self.f(shadow.offset_x), self.f(shadow.offset_y)),
-                        blur_radius: self.f(shadow.blur),
-                        spread_radius: self.f(shadow.spread),
-                        inset: false,
-                    })
-                    .collect(),
-            );
-        }
         // A scrolled Flickable shows its content moved by contentX and contentY.
         let offset = eval.content_offset(id);
         let content_origin = Vec2 {

@@ -138,3 +138,12 @@ fn blurs_and_inner_shadows_are_kept_when_drop_shadows_change() {
     assert!(kept.shadows[1].inner);
     assert_eq!(kept, effect);
 }
+
+#[test]
+fn files_with_drop_shadows_save_unchanged() {
+    // The editor no longer adds, edits or draws design effects, but keeps them as written.
+    let text = "import QtQuick\nimport QtQuick.Studio.DesignEffects\n\nItem {\n    Rectangle {\n        id: card\n        width: 80\n        height: 40\n        DesignEffect {\n            effects: [\n                DesignDropShadow { blur: 12; offsetY: 6; color: \"#40000000\" }\n            ]\n        }\n    }\n}\n";
+    let doc = load(text);
+    assert!(doc.find_by_name("card").unwrap().effect.is_some());
+    assert_eq!(doc.to_qml(), text);
+}

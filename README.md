@@ -318,15 +318,11 @@ The window shows a sample scene from the shared document model:
   and click its color to open the color picker. A gradient you have not changed is written
   back as it was; one you change is written as a `Gradient` with one `GradientStop` per line.
   The canvas draws any number of stops.
-- **Drop shadows** (Properties): Add Drop Shadow gives an item stacked drop shadows from Qt
-  Design Studio's design effects (`QtQuick.Studio.DesignEffects`, imported when needed),
-  each with blur, spread, offset, color, show and hide, and Show behind, drawn on the
-  canvas. They are written as a `DesignEffect` object inside the item, and one you have not
-  changed is written back as it was. Other effects (blurs, inner shadows, glow, colorize,
-  masks, `MultiEffect` and the Effect Composer) are left out, since designs run without Qt
-  and those need it. Files that already use them still open and save unchanged: blurs and
-  inner shadows are kept in the `DesignEffect` but not drawn, and a `MultiEffect` is an
-  ordinary item whose properties show as plain values.
+- **No effects**: the editor offers no effects (drop and inner shadows, blurs, glow,
+  colorize, masks, `MultiEffect` or the Effect Composer), since designs run without Qt and
+  should look the same in the editor as when played. Files that already use them still open
+  and save unchanged: a `DesignEffect` inside an item is kept as written but not drawn, and a
+  `MultiEffect` is an ordinary item whose properties show as plain values.
 - **Annotations**: Add Annotation in Properties (or Edit Annotation in the Navigator's menu)
   gives an item a name and review comments, each with a title, author and text (⏎ marks a
   new line). Edit File Annotation comments on the whole file and sets its review status
@@ -495,7 +491,7 @@ crates/scene/src/          the document model, no GPUI dependency
   transition.rs    Transition, Animation, Easing
   timeline.rs      Timeline, KeyframeGroup, Keyframe, TimelineAnimation, interpolation
   annotation.rs    annotations, comments and the review status
-  effect.rs        design effects: drop shadows, and blurs and inner shadows kept as read
+  effect.rs        design effects, read and written back but not drawn or edited
   logic.rs         custom properties, connections, and the actions and conditions of handlers
   logic_helper.rs  the QtQuick.Studio.LogicHelper types and what their outputs compute
   list_model.rs    list model elements and roles, and the views that show them
