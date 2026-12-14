@@ -170,7 +170,15 @@ The window shows a sample scene from the shared document model:
   fields and areas take focus and typing, with a cursor, Backspace, Delete, the arrows,
   Home and End, and `accepted` on Return. `ListModel` changes from code (`append`,
   `insert`, `remove`, `set`, `setProperty`, `move`, `clear`) show in the views that use
-  it. Not yet run: Popups, Dialogs, Menus and Drawers opening, and text selection.
+  it. Popups, Dialogs, Menus and Drawers open and close: `open()`, `close()`,
+  `accept()`, `reject()`, `Menu.popup()` (where the pointer was), with `opened`,
+  `closed`, `accepted` and `rejected`; a menu item signals `triggered` and closes its
+  menu; a press outside or Escape closes the popup on top, as `closePolicy` allows; a
+  Drawer fills its `edge`. Code can use QML's helpers: `qsTr` and `"%1".arg()`,
+  `Qt.formatDate`, `formatTime` and `formatDateTime` with Qt's formats, `Qt.darker`,
+  `lighter`, `tint`, `alpha` and `colorEqual`, `Qt.locale()` and the locale forms of
+  `toLocaleString`. Not yet run: handlers inside list delegates, Loader and StackView
+  pages, objects created from code (`Qt.createComponent`), and text selection.
 - **Live preview** (toolbar, Alt-P): runs the scene in its own window with the Design
   Player (no Qt), and starts it again whenever the design or the code changes. What it
   prints goes to Output. While the Performance view records, it runs in Qt's QML runtime

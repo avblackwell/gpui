@@ -204,7 +204,8 @@ impl Render for PlayerView {
             .runtime
             .timeline()
             .map_or((None, 0.), |(t, frame)| (Some(t), frame));
-        let eval = Evaluator::with_measure(&self.doc, self.play.runtime.state(), &measure)
+        let doc = self.play.document();
+        let eval = Evaluator::with_measure(&doc, self.play.runtime.state(), &measure)
             .with_timeline(timeline.0, timeline.1);
         // The root fills the window, as Qt's `qml` tool sizes it to its view.
         let eval = self
@@ -252,7 +253,8 @@ impl Render for PlayerView {
                 cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                     window.focus(&view.focus, cx);
                     let point = view.to_scene(event.position);
-                    view.play.pointer_down(&view.doc, &view.boxes, point);
+                    view.play
+                        .pointer_down(&view.play.document(), &view.boxes, point);
                     view.after_input(cx);
                 }),
             )
@@ -260,29 +262,36 @@ impl Render for PlayerView {
                 MouseButton::Left,
                 cx.listener(|view, event: &gpui::MouseUpEvent, _, cx| {
                     let point = view.to_scene(event.position);
-                    view.play.pointer_up(&view.doc, &view.boxes, point);
+                    view.play
+                        .pointer_up(&view.play.document(), &view.boxes, point);
                     view.after_input(cx);
                 }),
             )
             .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
                 let point = view.to_scene(event.position);
-                view.play.pointer_move(&view.doc, &view.boxes, point);
+                view.play
+                    .pointer_move(&view.play.document(), &view.boxes, point);
                 view.after_input(cx);
             }))
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                 let delta = event.delta.pixel_delta(px(20.));
                 let delta = (f64::from(f32::from(delta.x)), f64::from(f32::from(delta.y)));
                 let point = view.to_scene(event.position);
-                if view.play.scroll(&view.doc, &view.boxes, point, delta) {
+                if view
+                    .play
+                    .scroll(&view.play.document(), &view.boxes, point, delta)
+                {
                     view.after_input(cx);
                 }
             }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                view.play.keystroke(&view.doc, &event.keystroke, true);
+                view.play
+                    .keystroke(&view.play.document(), &event.keystroke, true);
                 view.after_input(cx);
             }))
             .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
-                view.play.keystroke(&view.doc, &event.keystroke, false);
+                view.play
+                    .keystroke(&view.play.document(), &event.keystroke, false);
                 view.after_input(cx);
             }))
     }
@@ -344,5 +353,84 @@ Rectangle {
                 scene::Value::Number(1.)
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod popup_view_tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::*;
+
+    #[gpui::test]
+    fn an_opened_dialog_is_drawn_and_a_press_outside_closes_a_menu(cx: &mut TestAppContext) {
+        let doc = SceneDocument::from_qml(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+
+    MouseArea { anchors.fill: parent; onClicked: menu.popup() }
+
+    Dialog {
+        id: dialog
+        anchors.centerIn: parent
+        width: 200
+        height: 100
+        title: "Hello"
+    }
+
+    Menu {
+        id: menu
+        MenuItem { text: "Copy" }
+        MenuItem { text: "Paste" }
+    }
+}
+"#,
+        )
+        .unwrap()
+        .document;
+        let (view, cx) = cx.add_window_view(|_, cx| PlayerView::new(doc, None, cx));
+        cx.run_until_parked();
+        let ids = view.read_with(cx, |view, _| {
+            let doc = view.play().document();
+            (
+                doc.find_by_name("dialog").unwrap().id,
+                doc.find_by_name("menu").unwrap().id,
+            )
+        });
+        let boxes = |cx: &mut gpui::VisualTestContext, id| {
+            view.read_with(cx, |view, _| {
+                view.boxes.iter().find(|b| b.id == id).copied()
+            })
+        };
+        assert!(boxes(cx, ids.0).is_none(), "hidden until opened");
+        view.update(cx, |view, cx| {
+            view.play.runtime.invoke(ids.0, "open");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let shown = boxes(cx, ids.0).expect("drawn once open");
+        assert_eq!((shown.rect.size.x, shown.rect.size.y), (200., 100.));
+        view.update(cx, |view, cx| {
+            view.play.runtime.invoke(ids.0, "close");
+            cx.notify();
+        });
+        // A click opens the menu where it was; a press elsewhere closes it.
+        let at = gpui::point(px(50.), px(60.));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let menu = boxes(cx, ids.1).expect("the menu is drawn");
+        assert_eq!((menu.rect.origin.x, menu.rect.origin.y), (50., 60.));
+        assert!(menu.rect.size.x > 0. && menu.rect.size.y > 0., "{menu:?}");
+        let away = gpui::point(px(350.), px(280.));
+        cx.simulate_mouse_down(away, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        assert!(boxes(cx, ids.1).is_none(), "closed");
     }
 }

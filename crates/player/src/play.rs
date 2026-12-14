@@ -50,6 +50,9 @@ pub enum Slide {
 /// The design running in the 2D view.
 pub struct Play {
     pub runtime: Runtime,
+    /// The design that runs: the file's, with its popups as items (see
+    /// [`SceneDocument::with_popups`]). Draw this one.
+    doc: std::rc::Rc<SceneDocument>,
     /// The file as it was when play started, to start again when it changes.
     qml: String,
     /// The item the pointer went down on, how it takes the click, and its size then.
@@ -145,8 +148,10 @@ pub fn combo_rows(rect: (f64, f64, f64, f64), count: usize) -> Vec<(f64, f64, f6
 
 impl Play {
     pub fn new(doc: &SceneDocument, dir: Option<&Path>) -> Self {
+        let running = std::rc::Rc::new(doc.with_popups());
         Self {
-            runtime: Runtime::new(doc, dir),
+            runtime: Runtime::new(&running, dir),
+            doc: running,
             qml: doc.to_qml(),
             pressed: None,
             pressed_size: (0., 0.),
@@ -156,6 +161,47 @@ impl Play {
             open_combo: None,
             cursor: None,
             wheel_rest: 0.,
+        }
+    }
+
+    /// The design that runs, to draw: the file's, with its popups as items.
+    pub fn document(&self) -> std::rc::Rc<SceneDocument> {
+        self.doc.clone()
+    }
+
+    /// The popups that are open, last opened (drawn on top) last.
+    pub fn open_popups(&self) -> Vec<ItemId> {
+        self.doc
+            .items()
+            .filter(|item| scene::controls::is_popup(&item.type_name))
+            .map(|item| item.id)
+            .filter(|id| self.runtime.value(*id, "visible") == Value::Bool(true))
+            .collect()
+    }
+
+    /// The Menu that `id` is in, if any.
+    fn menu_of(&self, id: ItemId) -> Option<ItemId> {
+        let mut at = self.doc.item(id)?.parent;
+        while let Some(parent) = at {
+            let item = self.doc.item(parent)?;
+            if short(&item.type_name) == "Menu" {
+                return Some(parent);
+            }
+            at = item.parent;
+        }
+        None
+    }
+
+    /// Whether the design said a popup closes on `what` (`CloseOnPressOutside`,
+    /// `CloseOnEscape`): by default it does.
+    fn closes_on(&self, popup: ItemId, what: &str) -> bool {
+        match self.runtime.value(popup, "closePolicy") {
+            Value::Undefined | Value::Null => true,
+            policy => {
+                let text = policy.to_text();
+                text.contains(what)
+                    || (what == "CloseOnPressOutside" && text.contains("CloseOnPressOutsideParent"))
+            }
         }
     }
 
@@ -485,6 +531,16 @@ impl Play {
             }
         }
         self.runtime.emit(id, "clicked", &[]);
+        // A menu's item is triggered, and the menu closes.
+        if doc
+            .item(id)
+            .is_some_and(|i| short(&i.type_name) == "MenuItem")
+        {
+            self.runtime.emit(id, "triggered", &[]);
+            if let Some(menu) = self.menu_of(id) {
+                self.runtime.invoke(menu, "close");
+            }
+        }
     }
 
     /// Steps a SpinBox down (`-1`) or up (`1`) by its `stepSize`, within `from` and `to`,
@@ -777,6 +833,14 @@ impl Play {
         if self.runtime.key(key, text, modifiers, pressed) || !pressed || command {
             return;
         }
+        if key == "Key_Escape" {
+            if let Some(&popup) = self.open_popups().last() {
+                if self.closes_on(popup, "CloseOnEscape") {
+                    self.runtime.invoke(popup, "close");
+                    return;
+                }
+            }
+        }
         let id = self.runtime.focused();
         let Some(Target::Text { multiline }) = doc.item(id).and_then(|i| kind(&i.type_name)) else {
             return;
@@ -875,6 +939,21 @@ impl Play {
             });
             self.pick_combo(row);
             return;
+        }
+        self.runtime.set_pointer(point);
+        // A press outside the popup on top closes it; a modal one (and a Drawer or a
+        // Menu) keeps the press from what is under it.
+        if let Some(&popup) = self.open_popups().last() {
+            let inside = boxes.iter().any(|b| b.id == popup && b.contains(point));
+            if !inside && self.closes_on(popup, "CloseOnPressOutside") {
+                let ty = doc.item(popup).map(|i| short(&i.type_name).to_string());
+                let modal = self.runtime.value(popup, "modal") == Value::Bool(true)
+                    || matches!(ty.as_deref(), Some("Drawer" | "Menu"));
+                self.runtime.invoke(popup, "close");
+                if modal {
+                    return;
+                }
+            }
         }
         let Some((id, target)) = self.target(doc, boxes, point) else {
             return;
@@ -1360,5 +1439,89 @@ Rectangle {
         );
         assert_eq!(play.text_cursor(&doc), Some((area, 3)));
         quiet(&mut play);
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn popups_dialogs_and_menus_open_and_close() {
+        let doc = SceneDocument::from_qml(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+    property string log: ""
+
+    Button { id: opener; onClicked: dialog.open() }
+
+    Dialog {
+        id: dialog
+        width: 200
+        height: 100
+        onOpened: root.log += "opened "
+        onAccepted: root.log += "accepted "
+        onClosed: root.log += "closed "
+        Button { id: ok; onClicked: dialog.accept() }
+    }
+
+    Menu {
+        id: menu
+        MenuItem { id: copy; text: "Copy"; onTriggered: root.log += "copy " }
+    }
+
+    Drawer { id: drawer; width: 120 }
+}
+"#,
+        )
+        .unwrap()
+        .document;
+        let mut play = Play::new(&doc, None);
+        let running = play.document();
+        let id = |name: &str| running.find_by_name(name).unwrap().id;
+        let (root, dialog, ok, menu, copy, drawer) = (
+            running.root(),
+            id("dialog"),
+            id("ok"),
+            id("menu"),
+            id("copy"),
+            id("drawer"),
+        );
+        assert!(play.messages().is_empty());
+        assert_eq!(play.runtime.value(dialog, "visible"), Value::Bool(false));
+        play.runtime.emit(id("opener"), "clicked", &[]);
+        assert_eq!(play.runtime.value(dialog, "visible"), Value::Bool(true));
+        assert_eq!(play.open_popups(), [dialog]);
+        let button = Target::Button {
+            checkable: false,
+            exclusive: false,
+        };
+        play.press(ok, button, (1., 1.), (50., 30.), (1., 1.));
+        play.release(&running, true, (1., 1.));
+        assert_eq!(play.runtime.value(dialog, "visible"), Value::Bool(false));
+
+        // A menu item triggers and closes its menu.
+        play.runtime.invoke(menu, "popup");
+        assert_eq!(play.runtime.value(menu, "visible"), Value::Bool(true));
+        play.press(copy, button, (1., 1.), (50., 30.), (1., 1.));
+        play.release(&running, true, (1., 1.));
+        assert_eq!(play.runtime.value(menu, "visible"), Value::Bool(false));
+
+        // Escape closes a drawer, which fills its edge.
+        play.runtime.invoke(drawer, "open");
+        assert_eq!(play.runtime.value(drawer, "height"), Value::Number(300.));
+        assert_eq!(play.runtime.value(drawer, "x"), Value::Number(0.));
+        play.key(&running, "Key_Escape", "", false, true);
+        assert_eq!(play.runtime.value(drawer, "visible"), Value::Bool(false));
+        assert!(play.messages().is_empty());
+        assert_eq!(
+            play.runtime.value(root, "log"),
+            Value::String("opened accepted closed copy ".into())
+        );
     }
 }

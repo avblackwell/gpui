@@ -370,9 +370,9 @@ impl Canvas {
     /// takes the press.
     fn play_press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let point = self.to_scene(position);
-        let document = self.document.read(cx);
         let Some(play) = &mut self.play else { return };
-        play.pointer_down(document.scene(), &self.boxes, point);
+        let doc = play.document();
+        play.pointer_down(&doc, &self.boxes, point);
         self.flush_play_messages();
         cx.notify();
     }
@@ -380,9 +380,9 @@ impl Canvas {
     /// The pointer moved in Play mode: hover, a pressed MouseArea's moves and its drag.
     fn play_move(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let point = self.to_scene(position);
-        let document = self.document.read(cx);
         let Some(play) = &mut self.play else { return };
-        play.pointer_move(document.scene(), &self.boxes, point);
+        let doc = play.document();
+        play.pointer_move(&doc, &self.boxes, point);
         self.flush_play_messages();
         cx.notify();
     }
@@ -397,16 +397,11 @@ impl Canvas {
     ) -> bool {
         let point = self.to_scene(position);
         let zoom = self.zoom;
-        let document = self.document.read(cx);
         let Some(play) = &mut self.play else {
             return false;
         };
-        let took = play.scroll(
-            document.scene(),
-            &self.boxes,
-            point,
-            (delta.0 / zoom, delta.1 / zoom),
-        );
+        let doc = play.document();
+        let took = play.scroll(&doc, &self.boxes, point, (delta.0 / zoom, delta.1 / zoom));
         self.flush_play_messages();
         cx.notify();
         took
@@ -414,9 +409,9 @@ impl Canvas {
 
     /// A key in Play mode goes to the design's focused item.
     fn play_key(&mut self, keystroke: &gpui::Keystroke, pressed: bool, cx: &mut Context<Self>) {
-        let document = self.document.read(cx);
         let Some(play) = &mut self.play else { return };
-        play.keystroke(document.scene(), keystroke, pressed);
+        let doc = play.document();
+        play.keystroke(&doc, keystroke, pressed);
         self.flush_play_messages();
         cx.notify();
     }
@@ -425,9 +420,9 @@ impl Canvas {
     /// still over it.
     fn play_release(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let point = self.to_scene(position);
-        let document = self.document.read(cx);
         let Some(play) = &mut self.play else { return };
-        play.pointer_up(document.scene(), &self.boxes, point);
+        let doc = play.document();
+        play.pointer_up(&doc, &self.boxes, point);
         self.flush_play_messages();
         cx.notify();
     }
@@ -1692,8 +1687,14 @@ impl Render for Canvas {
                 (document.timeline(), document.frame()),
             ),
         };
-        let mut eval = Evaluator::with_measure(document.scene(), state, &measure)
-            .with_timeline(timeline.0, timeline.1);
+        // A running design draws its own document: the file's, with its popups as items.
+        let running = self.play.as_ref().map(|play| play.document());
+        let mut eval = Evaluator::with_measure(
+            running.as_deref().unwrap_or(document.scene()),
+            state,
+            &measure,
+        )
+        .with_timeline(timeline.0, timeline.1);
         if let Some(play) = &self.play {
             eval = play.apply(eval);
         }

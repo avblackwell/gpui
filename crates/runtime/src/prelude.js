@@ -67,11 +67,188 @@ var __QtFunctions = {
     },
     binding: function (f) { return { __binding: f }; },
     quit: function () {},
-    formatDateTime: function (d) { return String(d); },
-    formatDate: function (d) { return String(d); },
-    formatTime: function (d) { return String(d); },
+    exit: function () {},
+    formatDateTime: function (d, f) { return __formatDate(d, f, 'yyyy-MM-dd HH:mm:ss'); },
+    formatDate: function (d, f) { return __formatDate(d, f, 'yyyy-MM-dd'); },
+    formatTime: function (d, f) { return __formatDate(d, f, 'HH:mm:ss'); },
+    darker: function (c, f) { return __scaleColor(c, 1 / (f === undefined ? 2 : f)); },
+    lighter: function (c, f) { return __scaleColor(c, f === undefined ? 1.5 : f); },
+    tint: function (base, tint) {
+        var b = __parseColor(base), t = __parseColor(tint);
+        if (!b || !t) return base;
+        var a = t[3];
+        return __QtFunctions.rgba(b[0] + (t[0] - b[0]) * a, b[1] + (t[1] - b[1]) * a,
+            b[2] + (t[2] - b[2]) * a, b[3]);
+    },
+    alpha: function (c, a) {
+        var p = __parseColor(c);
+        return p ? __QtFunctions.rgba(p[0], p[1], p[2], a) : c;
+    },
+    colorEqual: function (a, b) {
+        var x = __parseColor(a), y = __parseColor(b);
+        if (!x || !y) return a === b;
+        for (var n = 0; n < 4; n++) if (Math.abs(x[n] - y[n]) > 1 / 512) return false;
+        return true;
+    },
+    color: function (c) { return c; },
+    font: function (f) { return f; },
+    vector3d: function (x, y, z) { return { x: x, y: y, z: z }; },
+    openUrlExternally: function (url) { console.log('openUrlExternally: ' + url); return true; },
+    resolvedUrl: function (url) { return String(url); },
+    url: function (url) { return String(url); },
+    isQtObject: function (o) { return !!(o && o.__idx !== undefined); },
+    locale: function (name) { return __locale(name); },
+    createComponent: function () {
+        throw new Error('Qt.createComponent is not supported when running without Qt yet');
+    },
+    createQmlObject: function () {
+        throw new Error('Qt.createQmlObject is not supported when running without Qt yet');
+    },
+    application: { name: '', version: '', organization: '', domain: '', state: 'ApplicationActive', active: true },
+    styleHints: { mousePressAndHoldInterval: 800, keyboardInputInterval: 400, startDragDistance: 10 },
     platform: { os: 'gpui' }
 };
+
+// Colors as [r, g, b, a] from 0 to 1: `#rgb`, `#rrggbb`, `#aarrggbb` and common names.
+var __colorNames = {
+    black: '#000000', white: '#ffffff', red: '#ff0000', green: '#008000', blue: '#0000ff',
+    yellow: '#ffff00', cyan: '#00ffff', magenta: '#ff00ff', gray: '#808080', grey: '#808080',
+    lightgray: '#d3d3d3', darkgray: '#a9a9a9', orange: '#ffa500', purple: '#800080',
+    transparent: '#00000000', lime: '#00ff00', navy: '#000080', teal: '#008080',
+    silver: '#c0c0c0', maroon: '#800000', olive: '#808000', pink: '#ffc0cb', brown: '#a52a2a'
+};
+function __parseColor(c) {
+    if (c && typeof c === 'object' && 'r' in c) return [c.r, c.g, c.b, c.a === undefined ? 1 : c.a];
+    if (typeof c !== 'string') return null;
+    var s = c.trim().toLowerCase();
+    if (__colorNames[s]) s = __colorNames[s];
+    if (s[0] !== '#') return null;
+    s = s.slice(1);
+    if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+    var a = 1;
+    if (s.length === 8) { a = parseInt(s.slice(0, 2), 16) / 255; s = s.slice(2); }
+    if (s.length !== 6 || isNaN(parseInt(s, 16))) return null;
+    return [parseInt(s.slice(0, 2), 16) / 255, parseInt(s.slice(2, 4), 16) / 255, parseInt(s.slice(4, 6), 16) / 255, a];
+}
+function __scaleColor(c, f) {
+    var p = __parseColor(c);
+    if (!p) return c;
+    // In HSV, as Qt does: the value scales, and past white the saturation gives way.
+    var max = Math.max(p[0], p[1], p[2]), min = Math.min(p[0], p[1], p[2]);
+    var v = max, sat = max === 0 ? 0 : (max - min) / max, h = 0, d = max - min;
+    if (d > 0) {
+        if (max === p[0]) h = ((p[1] - p[2]) / d) % 6;
+        else if (max === p[1]) h = (p[2] - p[0]) / d + 2;
+        else h = (p[0] - p[1]) / d + 4;
+        h /= 6;
+        if (h < 0) h += 1;
+    }
+    v *= f;
+    if (v > 1) { sat = Math.max(0, sat - (v - 1)); v = 1; }
+    var i = Math.floor(h * 6), fr = h * 6 - i, q = v * (1 - sat), r1 = v * (1 - sat * fr), t1 = v * (1 - sat * (1 - fr));
+    var rgb = [[v, t1, q], [r1, v, q], [q, v, t1], [q, r1, v], [t1, q, v], [v, q, r1]][i % 6];
+    return __QtFunctions.rgba(rgb[0], rgb[1], rgb[2], p[3]);
+}
+
+// Qt's date formats: `yyyy-MM-dd`, `hh:mm AP`, `dddd d MMMM`, and the locale formats.
+var __days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+var __months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+    'September', 'October', 'November', 'December'];
+function __pad(n, w) { n = String(n); while (n.length < w) n = '0' + n; return n; }
+function __formatDate(d, format, fallback) {
+    if (!(d instanceof Date)) d = new Date(d);
+    if (isNaN(d.getTime())) return '';
+    if (typeof format !== 'string' || /^(Default|System|ISO|Text|RFC)|Locale/.test(format)
+        || format === 'ShortFormat' || format === 'LongFormat' || format === 'NarrowFormat') {
+        if (format === 'ISODate' || format === 'Qt.ISODate') return d.toISOString().slice(0, 19);
+        format = /Long/.test(String(format)) ? 'dddd d MMMM yyyy HH:mm:ss'.slice(0, fallback.length > 10 ? 25 : 16) : fallback;
+    }
+    var pm = /ap/i.test(format);
+    var out = '', k = 0;
+    while (k < format.length) {
+        var c = format[k];
+        if (c === "'") {
+            var end = format.indexOf("'", k + 1);
+            if (end < 0) end = format.length;
+            out += end === k + 1 ? "'" : format.slice(k + 1, end);
+            k = end + 1;
+            continue;
+        }
+        var run = 1;
+        while (format[k + run] === c) run++;
+        var h = d.getHours();
+        switch (c) {
+            case 'y': out += run >= 4 ? __pad(d.getFullYear(), 4) : __pad(d.getFullYear() % 100, 2); break;
+            case 'M': out += run >= 4 ? __months[d.getMonth()] : run === 3 ? __months[d.getMonth()].slice(0, 3) : __pad(d.getMonth() + 1, run); break;
+            case 'd': out += run >= 4 ? __days[d.getDay()] : run === 3 ? __days[d.getDay()].slice(0, 3) : __pad(d.getDate(), run); break;
+            case 'h': out += __pad(pm ? (h % 12 || 12) : h, Math.min(run, 2)); break;
+            case 'H': out += __pad(h, Math.min(run, 2)); break;
+            case 'm': out += __pad(d.getMinutes(), Math.min(run, 2)); break;
+            case 's': out += __pad(d.getSeconds(), Math.min(run, 2)); break;
+            case 'z': out += __pad(d.getMilliseconds(), 3); break;
+            case 'A': case 'a':
+                if (format[k + 1] === 'P' || format[k + 1] === 'p') {
+                    var mark = h < 12 ? 'AM' : 'PM';
+                    out += c === 'a' ? mark.toLowerCase() : mark;
+                    run = 2;
+                } else out += c.repeat(run);
+                break;
+            default: out += c.repeat(run);
+        }
+        k += run;
+    }
+    return out;
+}
+function __locale(name) {
+    return {
+        name: name || 'en_US', decimalPoint: '.', groupSeparator: ',', zeroDigit: '0',
+        amText: 'AM', pmText: 'PM', firstDayOfWeek: 0, measurementSystem: 0,
+        dayName: function (n, f) { return f === 1 || f === 'ShortFormat' || f === 'Locale.ShortFormat' ? __days[n % 7].slice(0, 3) : __days[n % 7]; },
+        monthName: function (n, f) { return f === 1 || f === 'ShortFormat' || f === 'Locale.ShortFormat' ? __months[n % 12].slice(0, 3) : __months[n % 12]; },
+        dateFormat: function () { return 'yyyy-MM-dd'; },
+        timeFormat: function () { return 'HH:mm:ss'; },
+        toString: function () { return name || 'en_US'; }
+    };
+}
+// QML's additions to JavaScript: `"%1 of %2".arg(a).arg(b)`, dates and numbers formatted
+// for a locale with a format.
+String.prototype.arg = function (value) {
+    var s = String(this), low = null;
+    var re = /%(\d+)/g, m;
+    while ((m = re.exec(s)) !== null) {
+        var n = parseInt(m[1], 10);
+        if (low === null || n < low) low = n;
+    }
+    if (low === null) return s;
+    return s.split('%' + low).join(String(value));
+};
+(function () {
+    var date = Date.prototype.toLocaleDateString, time = Date.prototype.toLocaleTimeString,
+        both = Date.prototype.toLocaleString, number = Number.prototype.toLocaleString;
+    Date.prototype.toLocaleDateString = function (locale, format) {
+        return format !== undefined || (locale && locale.decimalPoint) ? __formatDate(this, format, 'yyyy-MM-dd') : date.apply(this, arguments);
+    };
+    Date.prototype.toLocaleTimeString = function (locale, format) {
+        return format !== undefined || (locale && locale.decimalPoint) ? __formatDate(this, format, 'HH:mm:ss') : time.apply(this, arguments);
+    };
+    Date.prototype.toLocaleString = function (locale, format) {
+        return format !== undefined || (locale && locale.decimalPoint) ? __formatDate(this, format, 'yyyy-MM-dd HH:mm:ss') : both.apply(this, arguments);
+    };
+    Number.prototype.toLocaleString = function (locale, format, precision) {
+        if (format === undefined && !(locale && locale.decimalPoint)) return number.apply(this, arguments);
+        var digits = precision === undefined ? 2 : precision;
+        var fixed = Number(this).toFixed(digits).split('.');
+        fixed[0] = fixed[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        return fixed.join('.');
+    };
+})();
+// Translations show their source text, with `%1` placeholders left for `.arg()`.
+function qsTr(text) { return String(text); }
+function qsTranslate(context, text) { return String(text); }
+function qsTrId(id) { return String(id); }
+function QT_TR_NOOP(text) { return text; }
+function QT_TRANSLATE_NOOP(context, text) { return text; }
+function QT_TRID_NOOP(id) { return id; }
 // `Qt.AlignLeft`, `Text.WordWrap`: enum values read as their names, as the host stores
 // them.
 function __namespace(name, own) {
@@ -194,6 +371,59 @@ function __input(i, k, v) {
     __dirty = true;
 }
 
+// Popups, Dialogs, Menus and Drawers open and close; the host draws them while
+// `visible`.
+function __shortType(i) { var t = __types[i] || ''; return t.slice(t.lastIndexOf('.') + 1); }
+function __isPopup(i) {
+    var t = __shortType(i);
+    return t === 'Popup' || t === 'Dialog' || t === 'Menu' || t === 'Drawer' || t === 'ToolTip';
+}
+function __openPopup(i) {
+    if (__peek(i, 'visible') === true) return;
+    __emitArgs(i, 'aboutToShow', []);
+    __input(i, 'visible', true);
+    __input(i, 'opened', true);
+    if (__shortType(i) === 'Drawer') __input(i, 'position', 1);
+    __emitArgs(i, 'opened', []);
+    __settle();
+}
+function __closePopup(i) {
+    if (__peek(i, 'visible') !== true) return;
+    __emitArgs(i, 'aboutToHide', []);
+    __input(i, 'visible', false);
+    __input(i, 'opened', false);
+    if (__shortType(i) === 'Drawer') __input(i, 'position', 0);
+    __emitArgs(i, 'closed', []);
+    __settle();
+}
+var __popupMethods = {
+    open: function (i) { return function () { __openPopup(i); }; },
+    close: function (i) { return function () { __closePopup(i); }; },
+    popup: function (i) {
+        // Menu.popup(x, y): at a point in its parent, else where the pointer last was.
+        return function (x, y) {
+            if (typeof x === 'number' && typeof y === 'number') { __input(i, 'x', x); __input(i, 'y', y); }
+            else if (__pointer) { __input(i, 'x', __pointer[0]); __input(i, 'y', __pointer[1]); }
+            __openPopup(i);
+        };
+    },
+    dismiss: function (i) { return function () { __closePopup(i); }; },
+    accept: function (i) { return function () { __emitArgs(i, 'accepted', []); __closePopup(i); }; },
+    reject: function (i) { return function () { __emitArgs(i, 'rejected', []); __closePopup(i); }; },
+    done: function (i) {
+        return function (result) {
+            __input(i, 'result', result);
+            __emitArgs(i, result === 1 ? 'accepted' : 'rejected', []);
+            __closePopup(i);
+        };
+    },
+    show: function (i) { return function (text) { if (text !== undefined) __input(i, 'text', text); __openPopup(i); }; },
+    hide: function (i) { return function () { __closePopup(i); }; },
+    toggle: function (i) { return function () { if (__peek(i, 'visible') === true) __closePopup(i); else __openPopup(i); }; }
+};
+// Where the pointer last went down, in the root's coordinates, for Menu.popup().
+var __pointer = null;
+
 // ListModels: their elements live here once code reads them, and go back to the host
 // whenever code changes them, so views show the change.
 var __rows = {};
@@ -289,6 +519,7 @@ function __object(i, type, name, local) {
             if (k === 'toString') return function () { return __types[i] + '(' + (__names[i] || i) + ')'; };
             if (k === 'forceActiveFocus') return function () { __setFocus(i); };
             if (__types[i] === 'ListModel' && k in __listMethods) return __listMethods[k](i);
+            if (__isPopup(i) && k in __popupMethods) return __popupMethods[k](i);
             return __read(i, k);
         },
         set: function (t, k, v) { __write(i, k, v); return true; },
