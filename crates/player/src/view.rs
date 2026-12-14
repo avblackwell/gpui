@@ -213,6 +213,7 @@ impl Render for PlayerView {
             .apply(eval)
             .with_override(root, "width", PropValue::Number(w))
             .with_override(root, "height", PropValue::Number(h));
+        let instances = self.play.runtime.instances();
         let mut renderer = SceneRenderer {
             eval: &eval,
             base_dir: self.dir.clone(),
@@ -221,10 +222,19 @@ impl Render for PlayerView {
             hidden: Default::default(),
             bare: Default::default(),
             force_visible: None,
+            instances: Some(&instances),
+            requests: Vec::new(),
+            current: None,
         };
         let scene = renderer.render_root();
+        let requests = std::mem::take(&mut renderer.requests);
         self.boxes = renderer.boxes;
         let overlay = play::overlay(&mut self.play, &eval, &measure, &self.boxes, 1.);
+        // Rows, pages and loaded items the design made just now run from the next frame.
+        if !requests.is_empty() && self.play.runtime.ensure(requests) {
+            self.flush();
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         let origin = self.origin.clone();
         div()
             .id("player")
@@ -285,8 +295,10 @@ impl Render for PlayerView {
                 }
             }))
             .on_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, _, cx| {
-                view.play
-                    .keystroke(&view.play.document(), &event.keystroke, true);
+                let doc = view.play.document();
+                if let Some(request) = view.play.keystroke(&doc, &event.keystroke, true) {
+                    view.play.use_clipboard(request, cx);
+                }
                 view.after_input(cx);
             }))
             .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, cx| {
@@ -432,5 +444,290 @@ Rectangle {
         cx.simulate_mouse_up(away, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
         assert!(boxes(cx, ids.1).is_none(), "closed");
+    }
+}
+
+#[cfg(test)]
+mod instance_view_tests {
+    use gpui::{Modifiers, TestAppContext};
+
+    use super::*;
+
+    fn click(cx: &mut gpui::VisualTestContext, x: f32, y: f32) {
+        let at = gpui::point(px(x), px(y));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn clicks_in_list_rows_run_their_handlers(cx: &mut TestAppContext) {
+        let doc = SceneDocument::from_qml(
+            r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 200
+    height: 300
+    property string picked: ""
+
+    ListModel {
+        id: fruits
+        ListElement { name: "Apple" }
+        ListElement { name: "Pear" }
+        ListElement { name: "Plum" }
+    }
+
+    ListView {
+        id: list
+        anchors.fill: parent
+        model: fruits
+        delegate: Rectangle {
+            id: row
+            height: 40
+            color: ListView.isCurrentItem ? "blue" : "white"
+            Text { text: name }
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    list.currentIndex = index
+                    root.picked = model.name
+                    row.opacity = 0.5
+                }
+                onDoubleClicked: fruits.remove(index)
+            }
+        }
+    }
+}
+"#,
+        )
+        .unwrap()
+        .document;
+        let root = doc.root();
+        let list = doc.find_by_name("list").unwrap().id;
+        let fruits = doc.find_by_name("fruits").unwrap().id;
+        let (view, cx) = cx.add_window_view(|_, cx| PlayerView::new(doc, None, cx));
+        cx.run_until_parked();
+        click(cx, 100., 50.);
+        view.read_with(cx, |view, _| {
+            let runtime = &view.play().runtime;
+            assert_eq!(
+                runtime.value(root, "picked"),
+                scene::Value::String("Pear".into())
+            );
+            assert_eq!(
+                runtime.value(list, "currentIndex"),
+                scene::Value::Number(1.)
+            );
+            // The row's own change stays with that row.
+            let rows = runtime.instances();
+            let second = rows
+                .values()
+                .find(|v| v.roles.get("index") == Some(&PropValue::Number(1.)));
+            let second = second.expect("the second row runs");
+            assert!(
+                second
+                    .overrides
+                    .iter()
+                    .any(|(_, prop, value)| prop == "opacity" && *value == PropValue::Number(0.5)),
+                "{:?}",
+                second
+                    .overrides
+                    .iter()
+                    .map(|(_, p, v)| (p, v))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                second.roles.get("ListView.isCurrentItem"),
+                Some(&PropValue::Bool(true))
+            );
+        });
+        // Removing a row from its own handler.
+        view.update(cx, |view, cx| {
+            let row = view
+                .boxes
+                .iter()
+                .rev()
+                .find(|b| {
+                    b.contains((100., 10.))
+                        && view.play.runtime.type_name(b.id).as_deref() == Some("MouseArea")
+                })
+                .expect("the first row's MouseArea is drawn")
+                .id;
+            view.play
+                .runtime
+                .emit(row, "doubleClicked", &[serde_json::json!({})]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.play().runtime.value(fruits, "count"),
+                scene::Value::Number(2.)
+            );
+        });
+        click(cx, 100., 10.);
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.play().runtime.value(root, "picked"),
+                scene::Value::String("Pear".into())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn pages_loaded_items_and_made_objects_run(cx: &mut TestAppContext) {
+        let doc = SceneDocument::from_qml(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+    property int hits: 0
+
+    Component {
+        id: pageTwo
+        Rectangle {
+            color: "green"
+            MouseArea { anchors.fill: parent; onClicked: stack.pop() }
+        }
+    }
+    Component { id: dot; Rectangle { width: 10; height: 10; color: "black" } }
+
+    StackView {
+        id: stack
+        width: 200
+        height: 300
+        initialItem: Rectangle {
+            color: "red"
+            MouseArea { anchors.fill: parent; onClicked: stack.push(pageTwo) }
+        }
+    }
+    Loader {
+        id: loader
+        x: 200
+        width: 200
+        height: 150
+        sourceComponent: Rectangle {
+            MouseArea { anchors.fill: parent; onClicked: root.hits += 1 }
+        }
+        onLoaded: root.hits += 100
+    }
+    MouseArea {
+        x: 200
+        y: 150
+        width: 200
+        height: 150
+        onClicked: dot.createObject(root, { x: 300, y: 200 })
+    }
+}
+"#,
+        )
+        .unwrap()
+        .document;
+        let root = doc.root();
+        let stack = doc.find_by_name("stack").unwrap().id;
+        let (view, cx) = cx.add_window_view(|_, cx| PlayerView::new(doc, None, cx));
+        cx.run_until_parked();
+        let value = |cx: &mut gpui::VisualTestContext, id, prop: &str| {
+            view.read_with(cx, |view, _| view.play().runtime.value(id, prop))
+        };
+        let messages =
+            |cx: &mut gpui::VisualTestContext| view.update(cx, |view, _| view.play.messages());
+        assert_eq!(
+            value(cx, stack, "depth"),
+            scene::Value::Number(1.),
+            "{:?}",
+            messages(cx)
+        );
+        assert_eq!(
+            value(cx, root, "hits"),
+            scene::Value::Number(100.),
+            "loaded"
+        );
+        click(cx, 100., 100.);
+        assert_eq!(
+            value(cx, stack, "depth"),
+            scene::Value::Number(2.),
+            "{:?}",
+            messages(cx)
+        );
+        click(cx, 100., 100.);
+        assert_eq!(
+            value(cx, stack, "depth"),
+            scene::Value::Number(1.),
+            "{:?}",
+            messages(cx)
+        );
+        click(cx, 300., 50.);
+        assert_eq!(value(cx, root, "hits"), scene::Value::Number(101.));
+        click(cx, 300., 200.);
+        let made = view.read_with(cx, |view, _| {
+            view.boxes
+                .iter()
+                .find(|b| b.rect.origin.x == 300. && b.rect.origin.y == 200.)
+                .map(|b| b.rect.size)
+        });
+        assert_eq!(
+            made.map(|s| (s.x, s.y)),
+            Some((10., 10.)),
+            "{:?}",
+            messages(cx)
+        );
+    }
+
+    #[gpui::test]
+    fn a_components_signals_reach_its_instance(cx: &mut TestAppContext) {
+        let doc = SceneDocument::from_qml(
+            r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+    property int hits: 0
+    property string made: ""
+
+    component Badge: Rectangle {
+        id: badge
+        signal tapped(int count)
+        width: 100
+        height: 100
+        MouseArea { anchors.fill: parent; onClicked: badge.tapped(3) }
+    }
+
+    Badge { id: first; onTapped: (count) => root.hits += count }
+    MouseArea {
+        x: 200
+        width: 200
+        height: 300
+        onClicked: {
+            var o = Qt.createQmlObject('import QtQuick; Rectangle { width: 5; height: 5 }', root)
+            root.made = o.width + "x" + o.height
+            o.destroy()
+        }
+    }
+}
+"#,
+        )
+        .unwrap()
+        .document;
+        let root = doc.root();
+        let (view, cx) = cx.add_window_view(|_, cx| PlayerView::new(doc, None, cx));
+        cx.run_until_parked();
+        click(cx, 50., 50.);
+        let (hits, messages) = view.update(cx, |view, _| {
+            (view.play.runtime.value(root, "hits"), view.play.messages())
+        });
+        assert_eq!(hits, scene::Value::Number(3.), "{messages:?}");
+        click(cx, 300., 50.);
+        let (made, messages) = view.update(cx, |view, _| {
+            (view.play.runtime.value(root, "made"), view.play.messages())
+        });
+        assert_eq!(made, scene::Value::String("5x5".into()), "{messages:?}");
+        let left = view.read_with(cx, |view, _| view.play().runtime.instances().len());
+        assert_eq!(left, 1, "the made object is gone, the badge stays");
     }
 }

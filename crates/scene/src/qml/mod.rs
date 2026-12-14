@@ -429,6 +429,29 @@ impl SceneDocument {
         self.part_document(self.delegate(id)?)
     }
 
+    /// The file's `Component { id: name; Item { ... } }` objects, as the name and the QML
+    /// source of the object each makes.
+    pub fn components(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for layout in self.qml.items.values() {
+            for entry in &layout.entries {
+                if let Entry::Text { text, .. } = entry {
+                    if let Some(found) = component_object(text) {
+                        out.push(found);
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// What the file's `Component { id: name ... }` makes, as a document of its own.
+    pub fn component_document(&self, name: &str) -> Option<SceneDocument> {
+        let (_, source) = self.components().into_iter().find(|(n, _)| n == name)?;
+        self.part_document(&source)
+    }
+
     /// An ApplicationWindow's or Page's `header`, `footer` or `menuBar` object, if it has
     /// one, as QML source.
     pub fn slot(&self, id: ItemId, name: &str) -> Option<&str> {
@@ -753,6 +776,45 @@ pub(crate) fn directory_imports(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// `Component { id: name; Type { ... } }` as `(name, "Type { ... }")`.
+fn component_object(text: &str) -> Option<(String, String)> {
+    let rest = text.trim().strip_prefix("Component")?.trim_start();
+    let body = rest.strip_prefix('{')?.trim_end().strip_suffix('}')?;
+    let mut name = None;
+    let mut object = String::new();
+    let mut depth = 0usize;
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if depth == 0 && name.is_none() {
+            // `id: name`, alone or before other members on the line.
+            if let Some(after) = trimmed
+                .strip_prefix("id:")
+                .or_else(|| trimmed.strip_prefix("id :"))
+            {
+                let (id, more) = after
+                    .trim_start()
+                    .split_once(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or((after.trim(), ""));
+                name = Some(id.to_string());
+                let more = more.trim_start_matches(';').trim();
+                if !more.is_empty() {
+                    object.push_str(more);
+                    object.push('\n');
+                }
+                continue;
+            }
+        }
+        depth += line.matches('{').count();
+        depth = depth.saturating_sub(line.matches('}').count());
+        object.push_str(line);
+        object.push('\n');
+    }
+    let object = object.trim();
+    (!object.is_empty())
+        .then(|| (name.unwrap_or_default(), object.to_string()))
+        .filter(|(name, _)| !name.is_empty())
 }
 
 #[cfg(test)]

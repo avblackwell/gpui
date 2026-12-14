@@ -411,7 +411,9 @@ impl Canvas {
     fn play_key(&mut self, keystroke: &gpui::Keystroke, pressed: bool, cx: &mut Context<Self>) {
         let Some(play) = &mut self.play else { return };
         let doc = play.document();
-        play.keystroke(&doc, keystroke, pressed);
+        if let Some(request) = play.keystroke(&doc, keystroke, pressed) {
+            play.use_clipboard(request, cx);
+        }
         self.flush_play_messages();
         cx.notify();
     }
@@ -1711,6 +1713,7 @@ impl Render for Canvas {
             .map(|item| item.id)
             .filter(|id| document.is_locked(*id))
             .collect();
+        let instances = self.play.as_ref().map(|play| play.runtime.instances());
         let mut renderer = SceneRenderer {
             eval: &eval,
             base_dir: document
@@ -1722,9 +1725,21 @@ impl Render for Canvas {
             hidden,
             bare,
             force_visible: None,
+            instances: instances.as_ref(),
+            requests: Vec::new(),
+            current: None,
         };
         let scene = renderer.render_root();
+        let requests = std::mem::take(&mut renderer.requests);
         self.boxes = renderer.boxes;
+        // Rows, pages and loaded items the design made just now run from the next frame.
+        let made = match self.play.as_mut() {
+            Some(play) if !requests.is_empty() => play.runtime.ensure(requests),
+            _ => false,
+        };
+        if made {
+            window.request_animation_frame();
+        }
         self.locked = locked;
         let selection = self.selection.read(cx);
         // Play mode shows the design as it runs, without the editor's marks.

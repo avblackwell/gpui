@@ -778,3 +778,47 @@ Rectangle {
     assert_eq!(text(&rt, "f"), "1,234.5");
     assert_eq!(rt.value(root, "g"), Value::Bool(true));
 }
+
+#[test]
+fn objects_made_from_code_run() {
+    let doc = load(
+        r#"import QtQuick
+
+Rectangle {
+    id: root
+    width: 400
+    height: 300
+    property string made: ""
+    property int clicks: 0
+    Component {
+        id: card
+        Rectangle {
+            width: 20
+            height: 30
+            signal hit
+            onHit: root.clicks += 1
+        }
+    }
+    function make() {
+        var a = card.createObject(root, { width: 25 })
+        a.hit()
+        var b = Qt.createQmlObject('import QtQuick; Rectangle { width: 5; height: 5 }', root)
+        made = a.width + "x" + a.height + " " + b.width + "x" + b.height
+        b.destroy()
+    }
+}
+"#,
+    );
+    let root = doc.root();
+    let mut runtime = Runtime::new(&doc, None);
+    quiet(&mut runtime);
+    runtime.invoke(root, "make");
+    let messages = runtime.take_messages();
+    assert_eq!(
+        runtime.value(root, "made"),
+        Value::String("25x30 5x5".into()),
+        "{messages:?}"
+    );
+    assert_eq!(runtime.value(root, "clicks"), Value::Number(1.));
+    assert_eq!(runtime.instances().len(), 1, "the second one is destroyed");
+}

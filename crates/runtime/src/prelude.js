@@ -98,11 +98,9 @@ var __QtFunctions = {
     url: function (url) { return String(url); },
     isQtObject: function (o) { return !!(o && o.__idx !== undefined); },
     locale: function (name) { return __locale(name); },
-    createComponent: function () {
-        throw new Error('Qt.createComponent is not supported when running without Qt yet');
-    },
-    createQmlObject: function () {
-        throw new Error('Qt.createQmlObject is not supported when running without Qt yet');
+    createComponent: function (url) { return __componentObject({ url: String(url) }); },
+    createQmlObject: function (text, parent) {
+        return __componentObject({ text: String(text) }).createObject(parent);
     },
     application: { name: '', version: '', organization: '', domain: '', state: 'ApplicationActive', active: true },
     styleHints: { mousePressAndHoldInterval: 800, keyboardInputInterval: 400, startDragDistance: 10 },
@@ -313,6 +311,7 @@ function __encode(v) {
     if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string')
         return JSON.stringify({ v: v });
     if (v.__idx !== undefined) return JSON.stringify({ i: v.__idx });
+    if (v.__component) return JSON.stringify({ v: 'qmlcomponent:' + JSON.stringify(v.__component) });
     return '';
 }
 
@@ -501,7 +500,244 @@ var __listMethods = {
     }
 };
 
-function __object(i, type, name, local) {
+// Instances: parts of the design made while it runs (delegates' rows, what Loaders load,
+// StackView pages, objects made from code). Their objects look names up in their own
+// ids and roles, their root, then the instance they are in, then the file.
+var __scopeOf = [];      // object index -> instance number
+var __inst = {};         // number -> { ids, roles, root, owner, parent, scope, outer }
+var __forward = {};      // a component instance's root -> the item in the file it is
+function __instance(n, owner, parent, root) {
+    var s = { ids: {}, roles: {}, root: root, owner: owner, parent: parent };
+    s.scope = new Proxy({}, {
+        has: function (t, k) { return typeof k === 'string' && (k in s.ids || k in s.roles); },
+        get: function (t, k) { return k in s.ids ? s.ids[k] : s.roles[k]; },
+        set: function (t, k, v) {
+            if (k in s.ids) return false;
+            if (s.roles.model && k in s.roles.model) s.roles.model[k] = v;
+            else s.roles[k] = v;
+            return true;
+        }
+    });
+    // What the instances it is in know: their ids, roles and roots' members.
+    var find = function (k) {
+        for (var m = s.parent; m !== null && m !== undefined; m = __inst[m].parent) {
+            var p = __inst[m];
+            if (k in p.ids || k in p.roles) return p;
+            if (k in __objects[p.root]) return { root: __objects[p.root] };
+        }
+        return null;
+    };
+    s.outer = new Proxy({}, {
+        has: function (t, k) { return typeof k === 'string' && s.parent !== null && find(k) !== null; },
+        get: function (t, k) {
+            var p = find(k);
+            if (!p) return undefined;
+            if (p.root && p.ids === undefined) return p.root[k];
+            return k in p.ids ? p.ids[k] : p.roles[k];
+        },
+        set: function (t, k, v) { var p = find(k); if (p && p.ids === undefined) p.root[k] = v; return true; }
+    });
+    __inst[n] = s;
+}
+// A delegate's roles: `index`, `model.role`, each role by name, `modelData`, and the
+// view's attached `ListView.isCurrentItem` and `ListView.view`.
+function __setRoles(n, json, view) {
+    var flat = JSON.parse(json), roles = {}, model = {}, attached = {};
+    for (var k in flat) {
+        var dot = k.indexOf('.');
+        if (dot < 0) roles[k] = flat[k];
+        else if (k.slice(0, dot) === 'model') model[k.slice(dot + 1)] = flat[k];
+        else { var g = k.slice(0, dot); (attached[g] = attached[g] || {})[k.slice(dot + 1)] = flat[k]; }
+    }
+    if (view !== null) {
+        var index = roles.index;
+        // `model.done = true` writes the row of the ListModel the view shows.
+        roles.model = new Proxy(model, {
+            get: function (t, k) { return t[k]; },
+            set: function (t, k, v) {
+                t[k] = v;
+                var m = __objects[view].model;
+                if (m && m.__type === 'ListModel') m.setProperty(index, k, v);
+                return true;
+            }
+        });
+        var type = __shortType(view);
+        attached[type] = attached[type] || {};
+        for (var a in attached) attached[a].view = __objects[view];
+    }
+    for (var a2 in attached) roles[a2] = attached[a2];
+    __inst[n].roles = roles;
+    // Bindings that read the roles work out again.
+    for (var b = 0; b < __bindings.length; b++) {
+        if (__scopeOf[__bindings[b].i] === n) __bindings[b].deps = null;
+    }
+    __dirty = true;
+}
+function __applyProps(i, json) {
+    var props = JSON.parse(json);
+    for (var k in props) __write(i, k, props[k]);
+}
+
+// Components: `Component { id: card ... }`, `Qt.createComponent(url)` and
+// `Qt.createQmlObject(text, parent)` make objects in a parent.
+function __componentObject(desc) {
+    return {
+        __component: desc,
+        status: 'Ready',
+        url: desc.url || '',
+        progress: 1,
+        errorString: function () { return ''; },
+        createObject: function (parent, props) {
+            var at = __host_create(JSON.stringify(desc), parent && parent.__idx !== undefined ? parent.__idx : 0);
+            if (at < 0) return null;
+            if (props) for (var k in props) __write(at, k, props[k]);
+            __dirty = true;
+            return __objects[at];
+        },
+        incubateObject: function (parent, props) {
+            var o = this.createObject(parent, props);
+            return { status: 'Ready', object: o, onStatusChanged: null };
+        },
+        toString: function () { return 'QQmlComponent(' + (desc.name || desc.url || '') + ')'; }
+    };
+}
+function __componentId(name, inst) {
+    var c = __componentObject({ name: name });
+    if (inst !== null && inst !== undefined) __inst[inst].ids[name] = c;
+    else __ids[name] = c;
+}
+
+// Text fields: selecting and changing their text from code. The host draws the
+// selection from `selectionStart` and `selectionEnd`, with the cursor at
+// `cursorPosition`.
+function __isText(i) {
+    var t = __shortType(i);
+    return t === 'TextField' || t === 'TextInput' || t === 'TextArea' || t === 'TextEdit';
+}
+function __textOf(i) { var t = __peek(i, 'text'); return t === undefined || t === null ? '' : String(t); }
+function __select(i, from, to, at) {
+    var text = __textOf(i), n = text.length;
+    from = Math.max(0, Math.min(n, from)); to = Math.max(0, Math.min(n, to));
+    var a = Math.min(from, to), z = Math.max(from, to);
+    __input(i, 'selectionStart', a);
+    __input(i, 'selectionEnd', z);
+    __input(i, 'selectedText', text.slice(a, z));
+    __input(i, 'cursorPosition', at === undefined ? to : at);
+    __settle();
+}
+function __setText(i, text, at) {
+    __input(i, 'text', text);
+    __input(i, 'length', text.length);
+    __select(i, at, at);
+}
+var __textMethods = {
+    selectAll: function (i) { return function () { __select(i, 0, __textOf(i).length); }; },
+    select: function (i) { return function (a, z) { __select(i, a, z); }; },
+    deselect: function (i) {
+        return function () { var at = __peek(i, 'cursorPosition') || 0; __select(i, at, at); };
+    },
+    selectWord: function (i) {
+        return function () {
+            var text = __textOf(i), at = __peek(i, 'cursorPosition') || 0, a = at, z = at;
+            while (a > 0 && /\w/.test(text[a - 1])) a--;
+            while (z < text.length && /\w/.test(text[z])) z++;
+            __select(i, a, z);
+        };
+    },
+    insert: function (i) {
+        return function (at, t) { var text = __textOf(i); __setText(i, text.slice(0, at) + t + text.slice(at), at + String(t).length); };
+    },
+    remove: function (i) {
+        return function (a, z) { var text = __textOf(i); __setText(i, text.slice(0, Math.min(a, z)) + text.slice(Math.max(a, z)), Math.min(a, z)); };
+    },
+    clear: function (i) { return function () { __setText(i, '', 0); }; },
+    getText: function (i) { return function (a, z) { return __textOf(i).slice(a, z); }; },
+    // There is no clipboard to reach from code here.
+    copy: function (i) { return function () {}; },
+    cut: function (i) { return function () {}; },
+    paste: function (i) { return function () {}; },
+    undo: function (i) { return function () {}; },
+    redo: function (i) { return function () {}; }
+};
+
+// StackViews: a stack of pages, the top one drawn. Each page is described for the host
+// as JSON in `__page`: `{url}`, `{name}` (a Component's id), `{slot: true}` (an inline
+// `initialItem`), with a serial number so each push is a fresh page.
+var __stacks = {};
+var __pageSerial = 0;
+function __pageOf(item, props) {
+    var page = null;
+    if (typeof item === 'string') {
+        if (item.indexOf('qmlcomponent:') === 0) page = JSON.parse(item.slice(13));
+        else page = { url: item };
+    } else if (item && item.__component) page = JSON.parse(JSON.stringify(item.__component));
+    else if (item && item.slot) page = { slot: true };
+    else if (item && item.__idx !== undefined) {
+        console.warn('StackView: pushing an item that is already in the file is not shown yet');
+        page = { item: item.__idx };
+    }
+    if (!page) return null;
+    page.n = ++__pageSerial;
+    if (props) page.props = props;
+    return page;
+}
+function __stackChanged(i) {
+    var s = __stacks[i];
+    __input(i, 'depth', s.length);
+    __input(i, 'empty', s.length === 0);
+    __input(i, '__page', s.length ? JSON.stringify(s[s.length - 1]) : '');
+    if (!s.length) __input(i, 'currentItem', null);
+}
+function __stackSetup(i, slot) {
+    var init = __peek(i, 'initialItem');
+    var first = slot ? __pageOf({ slot: true }) : (init ? __pageOf(init) : null);
+    __stacks[i] = first ? [first] : [];
+    __stackChanged(i);
+}
+var __stackMethods = {
+    push: function (i) {
+        return function (item, props) {
+            var list = Array.isArray(item) ? item : [item];
+            for (var n = 0; n < list.length; n++) {
+                var page = __pageOf(list[n], n === list.length - 1 ? props : undefined);
+                if (page) __stacks[i].push(page);
+            }
+            __stackChanged(i);
+            __settle();
+            return __peek(i, 'currentItem');
+        };
+    },
+    pop: function (i) {
+        return function () {
+            if (__stacks[i].length > 1) __stacks[i].pop();
+            __stackChanged(i);
+            __settle();
+            return null;
+        };
+    },
+    replace: function (i) {
+        return function (target, item, props) {
+            if (item === undefined || (item && typeof item === 'object' && !item.__component && item.__idx === undefined && !Array.isArray(item))) {
+                props = item; item = target;
+            }
+            var page = __pageOf(item, props);
+            if (__stacks[i].length) __stacks[i].pop();
+            if (page) __stacks[i].push(page);
+            __stackChanged(i);
+            __settle();
+            return __peek(i, 'currentItem');
+        };
+    },
+    clear: function (i) { return function () { __stacks[i] = []; __stackChanged(i); __settle(); }; },
+    pushItem: function (i) { return __stackMethods.push(i); },
+    popToIndex: function (i) {
+        return function (n) { __stacks[i].length = Math.max(1, n + 1); __stackChanged(i); __settle(); };
+    },
+    get: function (i) { return function () { return __peek(i, 'currentItem'); }; },
+    find: function (i) { return function () { return null; }; }
+};
+
+function __object(i, type, name, local, inst) {
     __types[i] = type;
     __names[i] = name;
     __members[i] = {};
@@ -520,6 +756,9 @@ function __object(i, type, name, local) {
             if (k === 'forceActiveFocus') return function () { __setFocus(i); };
             if (__types[i] === 'ListModel' && k in __listMethods) return __listMethods[k](i);
             if (__isPopup(i) && k in __popupMethods) return __popupMethods[k](i);
+            if (__shortType(i) === 'StackView' && k in __stackMethods) return __stackMethods[k](i);
+            if (__isText(i) && k in __textMethods) return __textMethods[k](i);
+            if (k === 'destroy') return function () { __host_destroy(i); };
             return __read(i, k);
         },
         set: function (t, k, v) { __write(i, k, v); return true; },
@@ -531,7 +770,10 @@ function __object(i, type, name, local) {
         }
     });
     __objects[i] = p;
-    if (name) __ids[name] = p;
+    if (inst !== undefined && inst !== null) {
+        __scopeOf[i] = inst;
+        if (name) __inst[inst].ids[name] = p;
+    } else if (name) __ids[name] = p;
     return p;
 }
 
@@ -544,6 +786,13 @@ var __idScope = new Proxy({}, {
 // then ids, then the root's members, then type namespaces and globals.
 function __compile(i, source, where) {
     try {
+        var n = __scopeOf[i];
+        if (n !== undefined) {
+            var made = new Function('__self', '__root', '__idScope', '__globals', '__outer', '__iroot', '__iscope',
+                'with (__globals) with (__root) with (__idScope) with (__outer) with (__iroot) with (__iscope) with (__self) { return (' + source + '\n); }');
+            return made(__objects[i], __objects[0], __idScope, __globals, __inst[n].outer,
+                __objects[__inst[n].root], __inst[n].scope);
+        }
         var make = new Function('__self', '__root', '__idScope', '__globals',
             'with (__globals) with (__root) with (__idScope) with (__self) { return (' + source + '\n); }');
         return make(__objects[i], __objects[0], __idScope, __globals);
@@ -590,6 +839,8 @@ function __binding(i, name, source, where) {
 }
 
 function __emitArgs(i, signal, args) {
+    // A project component's root emits for the instance of it in the file, too.
+    if (__forward[i] !== undefined) __emitArgs(__forward[i], signal, args);
     var list = __handlers[i][signal];
     if (!list) return;
     for (var h = 0; h < list.length; h++) {

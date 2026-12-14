@@ -90,6 +90,9 @@ impl Render for ItemPreview {
             hidden: HashSet::new(),
             bare: HashSet::new(),
             force_visible: Some(self.id),
+            instances: None,
+            requests: Vec::new(),
+            current: None,
         };
         let drawing = renderer.render_alone(self.id);
         let caption = doc.scene().item(self.id).map_or(String::new(), |item| {
