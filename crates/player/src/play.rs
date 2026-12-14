@@ -71,6 +71,63 @@ pub struct Play {
     cursor: Option<(ItemId, usize)>,
     /// Wheel movement not yet turned into a Tumbler step.
     wheel_rest: f64,
+    /// Where each character of each text field drawn last frame is, to put the cursor
+    /// where a click or drag is. See [`overlay`].
+    text_layouts: std::collections::HashMap<ItemId, TextLayout>,
+}
+
+/// Where the characters of a text field are, relative to its corner: per line, the
+/// index of its first character, its top, its height and the `x` of each place the
+/// cursor can be on it.
+#[derive(Clone, Debug, Default)]
+pub struct TextLayout {
+    pub lines: Vec<(usize, f64, f64, Vec<f64>)>,
+}
+
+impl TextLayout {
+    /// The place in the text nearest `local`.
+    pub fn index_at(&self, local: (f64, f64)) -> usize {
+        let Some(line) = self
+            .lines
+            .iter()
+            .rev()
+            .find(|(_, top, _, _)| *top <= local.1)
+            .or(self.lines.first())
+        else {
+            return 0;
+        };
+        let (start, _, _, xs) = line;
+        let nearest = xs
+            .iter()
+            .enumerate()
+            .min_by(|a, b| {
+                (a.1 - local.0)
+                    .abs()
+                    .partial_cmp(&(b.1 - local.0).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map_or(0, |(i, _)| i);
+        start + nearest
+    }
+
+    /// Where place `index` is: its `x`, the line's top and height.
+    pub fn place(&self, index: usize) -> Option<(f64, f64, f64)> {
+        let (start, top, height, xs) = self
+            .lines
+            .iter()
+            .rev()
+            .find(|(start, ..)| *start <= index)?;
+        let x = xs.get(index - start).or(xs.last()).copied().unwrap_or(0.);
+        Some((x, *top, *height))
+    }
+}
+
+/// What a running design asks of the clipboard: to hold the text cut or copied, or for
+/// the text to paste (with [`Play::paste`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardRequest {
+    Write(String),
+    Read,
 }
 
 /// A press on a MouseArea with a `drag.target`, which moves that item.
@@ -161,6 +218,7 @@ impl Play {
             open_combo: None,
             cursor: None,
             wheel_rest: 0.,
+            text_layouts: Default::default(),
         }
     }
 
@@ -224,7 +282,7 @@ impl Play {
     /// The topmost item under `point` (in scene units) that takes clicks, and how.
     pub fn target(
         &self,
-        doc: &SceneDocument,
+        _doc: &SceneDocument,
         boxes: &[ItemBox],
         point: (f64, f64),
     ) -> Option<(ItemId, Target)> {
@@ -233,8 +291,7 @@ impl Play {
             .rev()
             .filter(|b| b.contains(point))
             .find_map(|b| {
-                let item = doc.item(b.id)?;
-                let target = match kind(&item.type_name)? {
+                let target = match kind(&self.runtime.type_name(b.id)?)? {
                     Target::Button {
                         checkable,
                         exclusive,
@@ -414,9 +471,12 @@ impl Play {
                 if self.runtime.value(id, "activeFocus") != Value::Bool(true) {
                     self.runtime.focus(id);
                 }
-                let length = self.runtime.value(id, "text").to_text().chars().count();
-                self.cursor = Some((id, length));
-                self.runtime.input(id, "cursorPosition", json!(length));
+                let text = self.runtime.value(id, "text").to_text();
+                let at = self
+                    .text_layouts
+                    .get(&id)
+                    .map_or(text.chars().count(), |layout| layout.index_at(local));
+                self.set_caret(id, &text, at, at);
                 self.runtime.emit(id, "pressed", &[Self::mouse(local)]);
             }
         }
@@ -621,7 +681,7 @@ impl Play {
     /// Every item under `point` that takes hover, topmost first.
     fn hover_targets(
         &self,
-        doc: &SceneDocument,
+        _doc: &SceneDocument,
         boxes: &[ItemBox],
         point: (f64, f64),
     ) -> Vec<(ItemId, Target)> {
@@ -630,7 +690,7 @@ impl Play {
             .rev()
             .filter(|b| b.contains(point))
             .filter_map(|b| {
-                let target = kind(&doc.item(b.id)?.type_name)?;
+                let target = kind(&self.runtime.type_name(b.id)?)?;
                 (self.hovers(b.id, target)
                     && self.runtime.value(b.id, "enabled") != Value::Bool(false))
                 .then_some((b.id, target))
@@ -701,6 +761,14 @@ impl Play {
         if let Some((id, Target::Slider(slide))) = self.pressed {
             self.slide(id, slide, local_of(id), false);
         }
+        // A drag in a text field selects from where it went down.
+        if let Some((id, Target::Text { .. })) = self.pressed {
+            if let Some(at) = self.text_layouts.get(&id).map(|l| l.index_at(local_of(id))) {
+                let text = self.runtime.value(id, "text").to_text();
+                let (anchor, _) = self.caret(id, text.chars().count());
+                self.set_caret(id, &text, anchor, at);
+            }
+        }
         if let (Some((area, _)), Some(drag)) = (self.pressed, self.drag.as_mut()) {
             let (dx, dy) = (point.0 - drag.from.0, point.1 - drag.from.1);
             if !drag.active && dx.hypot(dy) >= DRAG_THRESHOLD {
@@ -742,7 +810,7 @@ impl Play {
     /// content. `extent` gives a list's or grid's content length.
     pub fn wheel(
         &mut self,
-        doc: &SceneDocument,
+        _doc: &SceneDocument,
         boxes: &[ItemBox],
         point: (f64, f64),
         delta: (f64, f64),
@@ -750,8 +818,10 @@ impl Play {
         extent: impl Fn(ItemId) -> Option<f64>,
     ) -> bool {
         for b in boxes.iter().rev().filter(|b| b.contains(point)) {
-            let Some(item) = doc.item(b.id) else { continue };
-            let short = item.type_name.rsplit('.').next().unwrap_or(&item.type_name);
+            let Some(type_name) = self.runtime.type_name(b.id) else {
+                continue;
+            };
+            let short = type_name.rsplit('.').next().unwrap_or(&type_name);
             if short == "MouseArea" && self.runtime.handles(b.id, "wheel") {
                 let local = local_of(b.id);
                 let wheel = json!({
@@ -829,48 +899,183 @@ impl Play {
         command: bool,
         pressed: bool,
     ) {
-        let modifiers = if command { 0x0400_0000 } else { 0 };
-        if self.runtime.key(key, text, modifiers, pressed) || !pressed || command {
-            return;
+        self.key_with_shift(doc, key, text, command, false, pressed);
+    }
+
+    /// [`Play::key`], with Shift held or not: Shift with the arrows, Home and End
+    /// selects. What the key asks of the clipboard, for the caller to do.
+    pub fn key_with_shift(
+        &mut self,
+        _doc: &SceneDocument,
+        key: &str,
+        text: &str,
+        command: bool,
+        shift: bool,
+        pressed: bool,
+    ) -> Option<ClipboardRequest> {
+        let modifiers = if command { 0x0400_0000 } else { 0 } | if shift { 0x0200_0000 } else { 0 };
+        if self.runtime.key(key, text, modifiers, pressed) || !pressed {
+            return None;
+        }
+        if command {
+            let id = self.runtime.focused();
+            let Some(Target::Text { .. }) = self.runtime.type_name(id).and_then(|t| kind(&t))
+            else {
+                return None;
+            };
+            return self.command_key(id, key);
         }
         if key == "Key_Escape" {
             if let Some(&popup) = self.open_popups().last() {
                 if self.closes_on(popup, "CloseOnEscape") {
                     self.runtime.invoke(popup, "close");
-                    return;
+                    return None;
                 }
             }
         }
         let id = self.runtime.focused();
-        let Some(Target::Text { multiline }) = doc.item(id).and_then(|i| kind(&i.type_name)) else {
-            return;
+        let Some(Target::Text { multiline }) = self.runtime.type_name(id).and_then(|t| kind(&t))
+        else {
+            return None;
         };
-        self.edit(id, multiline, key, text);
+        self.edit(id, multiline, key, text, shift);
+        None
     }
 
-    /// Edits the text of field `id` as the key does: types, deletes, moves the cursor, or
-    /// (for a one-line field) accepts.
-    fn edit(&mut self, id: ItemId, multiline: bool, key: &str, typed: &str) {
+    /// Control or Command with a key in a text field: select all, copy, cut, paste.
+    fn command_key(&mut self, id: ItemId, key: &str) -> Option<ClipboardRequest> {
+        let text = self.runtime.value(id, "text").to_text();
+        let length = text.chars().count();
+        let (anchor, at) = self.caret(id, length);
+        let (from, to) = (anchor.min(at), anchor.max(at));
+        let selected: String = text.chars().skip(from).take(to - from).collect();
+        match key {
+            "Key_A" => {
+                self.set_caret(id, &text, 0, length);
+                None
+            }
+            "Key_C" if !selected.is_empty() => Some(ClipboardRequest::Write(selected)),
+            "Key_X" if !selected.is_empty() => {
+                if self.runtime.value(id, "readOnly") != Value::Bool(true) {
+                    self.edit(id, true, "Key_Delete", "", false);
+                }
+                Some(ClipboardRequest::Write(selected))
+            }
+            "Key_V" => Some(ClipboardRequest::Read),
+            _ => None,
+        }
+    }
+
+    /// Pastes `text` into the focused text field, over what is selected.
+    pub fn paste(&mut self, text: &str) {
+        let id = self.runtime.focused();
+        let Some(Target::Text { multiline }) = self.runtime.type_name(id).and_then(|t| kind(&t))
+        else {
+            return;
+        };
+        let text = if multiline {
+            text.to_string()
+        } else {
+            text.replace(['\r', '\n'], " ")
+        };
+        self.edit(id, multiline, "", &text, false);
+    }
+
+    /// Where the selection of field `id` (with `length` characters) starts and where
+    /// the cursor is, which is where it ends: the same place when nothing is selected.
+    /// Code can move both (`select()`, `cursorPosition = 3`).
+    fn caret(&self, id: ItemId, length: usize) -> (usize, usize) {
+        let number = |prop: &str| {
+            self.runtime
+                .value(id, prop)
+                .as_number()
+                .map(|n| (n.max(0.) as usize).min(length))
+        };
+        let at = match self.cursor {
+            Some((field, at)) if field == id => number("cursorPosition").unwrap_or(at),
+            _ if self.runtime.declared(id, "cursorPosition") => {
+                number("cursorPosition").unwrap_or(length)
+            }
+            _ => length,
+        };
+        let at = at.min(length);
+        match (number("selectionStart"), number("selectionEnd")) {
+            (Some(start), Some(end)) if start < end && at == start => (end, at),
+            (Some(start), Some(end)) if start < end && at == end => (start, at),
+            (Some(start), Some(end)) if start < end => (start, end),
+            _ => (at, at),
+        }
+    }
+
+    /// Puts the cursor of field `id`, whose text is `text`, at `at`, selecting from
+    /// `anchor`.
+    fn set_caret(&mut self, id: ItemId, text: &str, anchor: usize, at: usize) {
+        let (from, to) = (anchor.min(at), anchor.max(at));
+        self.cursor = Some((id, at));
+        let selected: String = text.chars().skip(from).take(to - from).collect();
+        self.runtime.input(id, "cursorPosition", json!(at));
+        self.runtime.input(id, "selectionStart", json!(from));
+        self.runtime.input(id, "selectionEnd", json!(to));
+        self.runtime.input(id, "selectedText", json!(selected));
+    }
+
+    /// The selected part of the focused text field, as `(field, from, to)` in
+    /// characters, when something is selected.
+    pub fn selection(&self) -> Option<(ItemId, usize, usize)> {
+        let (id, _) = self.cursor?;
+        let length = self.runtime.value(id, "text").to_text().chars().count();
+        let (anchor, at) = self.caret(id, length);
+        (anchor != at).then(|| (id, anchor.min(at), anchor.max(at)))
+    }
+
+    /// Records where the characters of text field `id` are, from the last frame.
+    pub fn set_text_layout(&mut self, id: ItemId, layout: TextLayout) {
+        self.text_layouts.insert(id, layout);
+    }
+
+    /// Edits the text of field `id` as the key does: types (over what is selected),
+    /// deletes, moves the cursor (selecting, with `shift`), or (for a one-line field)
+    /// accepts.
+    fn edit(&mut self, id: ItemId, multiline: bool, key: &str, typed: &str, shift: bool) {
         let value = self.runtime.value(id, "text").to_text();
         let mut chars: Vec<char> = value.chars().collect();
-        let mut at = match self.cursor {
-            Some((field, at)) if field == id => at.min(chars.len()),
-            _ => chars.len(),
-        };
+        let (mut anchor, mut at) = self.caret(id, chars.len());
+        let (from, to) = (anchor.min(at), anchor.max(at));
+        let selected = from != to;
         let read_only = self.runtime.value(id, "readOnly") == Value::Bool(true);
         let mut changed = false;
+        let take_selection = |chars: &mut Vec<char>, at: &mut usize| {
+            chars.drain(from..to);
+            *at = from;
+        };
         match key {
-            "Key_Left" => at = at.saturating_sub(1),
-            "Key_Right" => at = (at + 1).min(chars.len()),
-            "Key_Home" => at = 0,
-            "Key_End" => at = chars.len(),
+            "Key_Left" | "Key_Right" | "Key_Home" | "Key_End" => {
+                at = match key {
+                    "Key_Left" if selected && !shift => from,
+                    "Key_Right" if selected && !shift => to,
+                    "Key_Left" => at.saturating_sub(1),
+                    "Key_Right" => (at + 1).min(chars.len()),
+                    "Key_Home" => 0,
+                    _ => chars.len(),
+                };
+                if !shift {
+                    anchor = at;
+                }
+            }
+            "Key_Backspace" | "Key_Delete" if !read_only && selected => {
+                take_selection(&mut chars, &mut at);
+                anchor = at;
+                changed = true;
+            }
             "Key_Backspace" if !read_only && at > 0 => {
                 chars.remove(at - 1);
                 at -= 1;
+                anchor = at;
                 changed = true;
             }
             "Key_Delete" if !read_only && at < chars.len() => {
                 chars.remove(at);
+                anchor = at;
                 changed = true;
             }
             "Key_Return" | "Key_Enter" if !multiline => {
@@ -880,48 +1085,50 @@ impl Play {
             }
             _ if read_only => return,
             "Key_Return" | "Key_Enter" => {
+                take_selection(&mut chars, &mut at);
                 chars.insert(at, '\n');
                 at += 1;
+                anchor = at;
                 changed = true;
             }
             _ => {
-                let typed: Vec<char> = typed.chars().filter(|c| !c.is_control()).collect();
+                let typed: Vec<char> = typed
+                    .chars()
+                    .filter(|c| !c.is_control() || (multiline && *c == '\n'))
+                    .collect();
                 let limit = self.number(id, "maximumLength", f64::INFINITY);
-                if typed.is_empty() || (chars.len() + typed.len()) as f64 > limit {
+                if typed.is_empty() || (chars.len() - (to - from) + typed.len()) as f64 > limit {
                     return;
                 }
+                take_selection(&mut chars, &mut at);
                 for c in typed {
                     chars.insert(at, c);
                     at += 1;
                 }
+                anchor = at;
                 changed = true;
             }
         }
-        self.cursor = Some((id, at));
+        let text: String = chars.into_iter().collect();
         if changed {
-            let text: String = chars.into_iter().collect();
             self.runtime.input(id, "text", json!(text));
             self.runtime
                 .input(id, "length", json!(text.chars().count()));
             self.runtime.emit(id, "textEdited", &[]);
         }
-        self.runtime.input(id, "cursorPosition", json!(at));
+        self.set_caret(id, &text, anchor, at);
     }
 
     /// The text field with the keyboard focus and where its cursor is, to draw the cursor.
-    pub fn text_cursor(&mut self, doc: &SceneDocument) -> Option<(ItemId, usize)> {
+    pub fn text_cursor(&mut self, _doc: &SceneDocument) -> Option<(ItemId, usize)> {
         let id = self.runtime.focused();
         matches!(
-            doc.item(id).and_then(|i| kind(&i.type_name)),
+            self.runtime.type_name(id).and_then(|t| kind(&t)),
             Some(Target::Text { .. })
         )
         .then(|| {
             let length = self.runtime.value(id, "text").to_text().chars().count();
-            let at = match self.cursor {
-                Some((field, at)) if field == id => at.min(length),
-                _ => length,
-            };
-            (id, at)
+            (id, self.caret(id, length).1)
         })
     }
 
@@ -1020,11 +1227,32 @@ impl Play {
     }
 
     /// A key from the window, as GPUI gives it.
-    pub fn keystroke(&mut self, doc: &SceneDocument, keystroke: &gpui::Keystroke, pressed: bool) {
+    /// What the key asks of the clipboard, for the caller to do.
+    pub fn keystroke(
+        &mut self,
+        doc: &SceneDocument,
+        keystroke: &gpui::Keystroke,
+        pressed: bool,
+    ) -> Option<ClipboardRequest> {
         let key = qt_key(&keystroke.key);
         let text = keystroke.key_char.clone().unwrap_or_default();
         let command = keystroke.modifiers.control || keystroke.modifiers.platform;
-        self.key(doc, &key, &text, command, pressed);
+        let shift = keystroke.modifiers.shift;
+        self.key_with_shift(doc, &key, &text, command, shift, pressed)
+    }
+
+    /// Does what a key asked of the clipboard (see [`Play::keystroke`]).
+    pub fn use_clipboard(&mut self, request: ClipboardRequest, cx: &mut gpui::App) {
+        match request {
+            ClipboardRequest::Write(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text))
+            }
+            ClipboardRequest::Read => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.paste(&text);
+                }
+            }
+        }
     }
 
     /// The item the pointer is down on, if any.
@@ -1057,49 +1285,101 @@ pub fn overlay(
             .h(px((h * zoom) as f32))
     };
     let mut out = Vec::new();
-    if let Some((id, cursor)) = play.text_cursor(eval.document()) {
-        if let Some(b) = boxes.iter().find(|b| b.id == id) {
-            let text = play.runtime.value(id, "text").to_text();
-            let before: String = text.chars().take(cursor).collect();
-            let line = before.rsplit('\n').next().unwrap_or("");
-            let type_name = eval
-                .document()
-                .item(id)
-                .map(|item| item.type_name.clone())
-                .unwrap_or_default();
-            // Controls draw their text at 14 px, 10 px in, centred in the first line.
-            let control = matches!(type_name.as_str(), "TextField" | "TextArea");
-            let (font, left, top, height) = if control {
-                let font = scene::eval::Font {
-                    family: None,
-                    pixel_size: 14.,
-                    bold: false,
-                    italic: false,
-                };
-                let first = if type_name == "TextField" {
-                    b.rect.size.y
-                } else {
-                    b.rect.size.y.min(24.)
-                };
-                (font, 10., (first - 18.) / 2., 18.)
-            } else {
-                let font = eval.font(id);
-                let height = font.line_height();
-                (font, 0., 0., height)
-            };
-            let width = measure.measure(line, &font, None).x;
-            out.push(
-                at(
-                    b.rect.origin.x + left + width,
-                    b.rect.origin.y + top,
-                    0.,
-                    height,
-                )
-                .w(px(1.5))
-                .bg(crate::render::hsla(p.text))
-                .into_any_element(),
-            );
+    // Where each text field's characters are, for clicks, the cursor and the selection.
+    let mut layouts: Vec<(ItemId, TextLayout)> = Vec::new();
+    for b in boxes {
+        let Some(type_name) = play.runtime.type_name(b.id) else {
+            continue;
+        };
+        if !matches!(kind(&type_name), Some(Target::Text { .. })) {
+            continue;
         }
+        let text = play.runtime.value(b.id, "text").to_text();
+        // Controls draw their text at 14 px, 10 px in, centred in the first line.
+        let short = short(&type_name);
+        let control = matches!(short, "TextField" | "TextArea");
+        let (font, left, top, height) = if control {
+            let font = scene::eval::Font {
+                family: None,
+                pixel_size: 14.,
+                bold: false,
+                italic: false,
+            };
+            let first = if short == "TextField" {
+                b.rect.size.y
+            } else {
+                b.rect.size.y.min(24.)
+            };
+            (font, 10., (first - 18.) / 2., 18.)
+        } else {
+            let font = eval.font(b.id);
+            let height = font.line_height();
+            (font, 0., 0., height)
+        };
+        let mut layout = TextLayout::default();
+        let mut start = 0;
+        for (n, line) in text.split('\n').enumerate() {
+            let mut xs = vec![left];
+            let mut prefix = String::new();
+            for c in line.chars() {
+                prefix.push(c);
+                xs.push(left + measure.measure(&prefix, &font, None).x);
+            }
+            layout
+                .lines
+                .push((start, top + n as f64 * height, height, xs));
+            start += line.chars().count() + 1;
+        }
+        layouts.push((b.id, layout));
+    }
+    let focused = play.text_cursor(eval.document());
+    let selection = play.selection();
+    for (id, layout) in &layouts {
+        let Some(b) = boxes.iter().find(|b| b.id == *id) else {
+            continue;
+        };
+        if let Some((_, from, to)) = selection.filter(|(field, ..)| field == id) {
+            for (start, top, height, xs) in &layout.lines {
+                let end = start + xs.len() - 1;
+                let (a, z) = (from.max(*start), to.min(end));
+                if a >= z && !(from <= *start && to > end) {
+                    continue;
+                }
+                let x0 = xs[a.saturating_sub(*start).min(xs.len() - 1)];
+                // A selection that runs past the end of a line shows a little of it.
+                let x1 = if to > end {
+                    xs[xs.len() - 1] + 4.
+                } else {
+                    xs[(z - start).min(xs.len() - 1)]
+                };
+                out.push(
+                    at(
+                        b.rect.origin.x + x0,
+                        b.rect.origin.y + top,
+                        x1 - x0,
+                        *height,
+                    )
+                    .bg(crate::render::hsla(scene::Rgba {
+                        a: 0.35,
+                        ..p.accent
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        if let Some((_, cursor)) = focused.filter(|(field, _)| field == id) {
+            if let Some((x, top, height)) = layout.place(cursor) {
+                out.push(
+                    at(b.rect.origin.x + x, b.rect.origin.y + top, 0., height)
+                        .w(px(1.5))
+                        .bg(crate::render::hsla(p.text))
+                        .into_any_element(),
+                );
+            }
+        }
+    }
+    for (id, layout) in layouts {
+        play.set_text_layout(id, layout);
     }
     if let Some((id, entries, current)) = play.open_combo() {
         if let Some(b) = boxes.iter().find(|b| b.id == id) {
@@ -1190,20 +1470,20 @@ pub fn qt_key(key: &str) -> String {
 mod tests {
     use super::*;
 
-    fn load(text: &str) -> SceneDocument {
+    pub(super) fn load(text: &str) -> SceneDocument {
         SceneDocument::from_qml(text).unwrap().document
     }
 
-    fn id(doc: &SceneDocument, name: &str) -> ItemId {
+    pub(super) fn id(doc: &SceneDocument, name: &str) -> ItemId {
         doc.find_by_name(name).unwrap().id
     }
 
-    fn quiet(play: &mut Play) {
+    pub(super) fn quiet(play: &mut Play) {
         let lines = play.messages();
         assert!(lines.is_empty(), "{lines:#?}");
     }
 
-    fn click(
+    pub(super) fn click(
         play: &mut Play,
         doc: &SceneDocument,
         item: ItemId,
@@ -1444,6 +1724,7 @@ Rectangle {
 
 #[cfg(test)]
 mod popup_tests {
+    use super::tests::{click, id, load, quiet};
     use super::*;
 
     #[test]
@@ -1523,5 +1804,76 @@ Rectangle {
             play.runtime.value(root, "log"),
             Value::String("opened accepted closed copy ".into())
         );
+    }
+
+    #[test]
+    fn text_is_selected_by_keys_drags_and_code() {
+        let doc = load(
+            r#"import QtQuick
+import QtQuick.Controls
+
+Rectangle {
+    id: root
+    width: 400
+    height: 400
+    property string picked: field.selectedText
+
+    TextField { id: field; text: "hello world" }
+    Button { id: all; onClicked: field.selectAll() }
+}
+"#,
+        );
+        let mut play = Play::new(&doc, None);
+        quiet(&mut play);
+        let (field, all) = (id(&doc, "field"), id(&doc, "all"));
+        let text = |play: &Play| play.runtime.value(field, "text").to_text();
+        click(&mut play, &doc, field, (5., 5.), (200., 40.));
+        // Shift and the arrows select; typing replaces the selection.
+        for _ in 0..5 {
+            play.key_with_shift(&doc, "Key_Left", "", false, true, true);
+        }
+        assert_eq!(play.selection(), Some((field, 6, 11)));
+        assert_eq!(
+            play.runtime.value(doc.root(), "picked"),
+            Value::String("world".into())
+        );
+        play.key(&doc, "Key_T", "t", false, true);
+        assert_eq!(text(&play), "hello t");
+        assert_eq!(play.selection(), None);
+        // Select all, then copy and cut.
+        play.key(&doc, "Key_A", "a", true, true);
+        assert_eq!(
+            play.key_with_shift(&doc, "Key_C", "c", true, false, true),
+            Some(ClipboardRequest::Write("hello t".into()))
+        );
+        assert_eq!(
+            play.key_with_shift(&doc, "Key_X", "x", true, false, true),
+            Some(ClipboardRequest::Write("hello t".into()))
+        );
+        assert_eq!(text(&play), "");
+        play.paste("one two");
+        assert_eq!(text(&play), "one two");
+        // A press puts the cursor where it is, and a drag selects from there.
+        let layout = TextLayout {
+            lines: vec![(0, 0., 18., (0..=7).map(|n| 10. + n as f64 * 8.).collect())],
+        };
+        play.set_text_layout(field, layout);
+        play.press(
+            field,
+            Target::Text { multiline: false },
+            (19., 5.),
+            (200., 40.),
+            (19., 5.),
+        );
+        assert_eq!(play.text_cursor(&doc), Some((field, 1)));
+        play.pointer_moved(&doc, &[], (43., 5.), |_| (43., 5.));
+        assert_eq!(play.selection(), Some((field, 1, 4)));
+        play.release(&doc, true, (43., 5.));
+        play.key(&doc, "Key_Backspace", "", false, true);
+        assert_eq!(text(&play), "otwo");
+        // Code selects too.
+        click(&mut play, &doc, all, (5., 5.), (100., 40.));
+        assert_eq!(play.selection(), Some((field, 0, 4)));
+        quiet(&mut play);
     }
 }

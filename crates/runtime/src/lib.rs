@@ -23,13 +23,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use boa_engine::{Context, JsString, JsValue, NativeFunction, Source};
-use scene::{
-    ConnectionTarget, Evaluator, ItemId, PropKind, PropValue, SceneDocument, StateId, Value,
-};
+use scene::{Evaluator, ItemId, PropKind, PropValue, SceneDocument, StateId, Value};
 use serde_json::{json, Value as Json};
 
 mod animate;
+mod instances;
 mod motion;
+mod setup;
+
+pub use instances::{component_document, InstanceKind, InstanceRequest, InstanceView};
 
 const PRELUDE: &str = include_str!("prelude.js");
 
@@ -97,11 +99,29 @@ struct Host {
     capture: bool,
     /// ListModels' elements as code left them.
     lists: HashMap<ItemId, Vec<scene::list_model::ListElement>>,
+    /// Parts of the design made while it runs; see [`instances`].
+    instances: HashMap<u32, instances::Instance>,
+    by_key: HashMap<String, u32>,
+    /// An instance's item: which instance, and the item in its document.
+    inner: HashMap<ItemId, (u32, ItemId)>,
+    next_instance: u32,
+    /// The next object index no object has.
+    next_index: usize,
+    /// The file's folder, for files code names.
+    dir: Option<PathBuf>,
+    /// Names that send a binding to the engine: the file's functions, script namespaces
+    /// and timers.
+    engine_words: Vec<String>,
+    /// The file's ids, which bindings inside instances read.
+    outer_names: Vec<String>,
+    /// Warnings from making instances, for [`Runtime::take_messages`].
+    warnings: Vec<String>,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         self.eval = None;
+        self.instances.clear();
         // SAFETY: `doc` came from `Box::into_raw` in `Host::new`, and the only borrow of
         // it, the evaluator, is gone.
         drop(unsafe { Box::from_raw(self.doc) });
@@ -124,6 +144,15 @@ impl Host {
             behavior_changes: Vec::new(),
             capture: true,
             lists: HashMap::new(),
+            instances: HashMap::new(),
+            by_key: HashMap::new(),
+            inner: HashMap::new(),
+            next_instance: 0,
+            next_index: 0,
+            dir: None,
+            engine_words: Vec::new(),
+            outer_names: Vec::new(),
+            warnings: Vec::new(),
         };
         let root = host.doc().root();
         let mut items = vec![root];
@@ -174,6 +203,9 @@ impl Host {
 
     fn changed(&mut self) {
         self.eval = None;
+        for instance in self.instances.values_mut() {
+            instance.eval = None;
+        }
     }
 
     fn encode(&self, value: Value) -> Json {
@@ -210,12 +242,12 @@ impl Host {
                 .map_or(String::new(), |s| s.name.clone());
             json!({"v": name})
         } else if prop == "parent" {
-            match doc.item(id).and_then(|item| item.parent) {
+            match self.parent_of(id) {
                 Some(parent) => self.encode(Value::Item(parent)),
                 None => json!({"n": 1}),
             }
         } else {
-            let value = self.eval().value(id, prop);
+            let value = self.value_of(id, prop);
             self.encode(value)
         };
         encoded.to_string()
@@ -225,7 +257,7 @@ impl Host {
         let Some(&id) = self.items.get(i) else {
             return false;
         };
-        let doc = self.doc();
+        let (doc, id) = self.doc_of(id);
         if ITEM_PROPERTIES.contains(&prop) || INPUT_PROPERTIES.contains(&prop) {
             return true;
         }
@@ -244,7 +276,7 @@ impl Host {
     }
 
     fn kind(&self, id: ItemId, prop: &str) -> Option<PropKind> {
-        let doc = self.doc();
+        let (doc, id) = self.doc_of(id);
         if let Some(custom) = doc.custom_property(id, prop) {
             return Some(match custom.type_name.as_str() {
                 "real" | "double" | "number" => PropKind::Number,
@@ -308,12 +340,20 @@ impl Host {
                 _ => None,
             }
         };
+        // An instance's item names its own items by their ids in its document.
+        let prop_value = match (prop_value, self.inner.get(&id)) {
+            (Some(PropValue::ItemRef(target)), Some(&(n, _))) => match self.inner.get(&target) {
+                Some(&(m, inner)) if m == n => Some(PropValue::ItemRef(inner)),
+                _ => Some(PropValue::ItemRef(target)),
+            },
+            (value, _) => value,
+        };
         let old = self.overrides.get(&key).cloned();
         if old == prop_value {
             return;
         }
         if self.capture && self.behaviors.contains(&key) {
-            let shown = self.eval().value(id, prop);
+            let shown = self.value_of(id, prop);
             self.behavior_changes.push((key.clone(), shown));
         }
         match prop_value {
@@ -430,7 +470,7 @@ pub(crate) fn quote(text: &str) -> String {
 
 /// `source` as the body of a function returning its value: a binding is an expression
 /// or a block with `return`.
-fn returning(source: &str) -> String {
+pub(crate) fn returning(source: &str) -> String {
     let source = source.trim();
     if source.starts_with('{') && !looks_like_object_literal(source) {
         source.to_string()
@@ -492,7 +532,7 @@ fn is_function_expression(source: &str) -> bool {
 
 /// `function f(a: int, b): string { ... }` without QML's type annotations, as plain
 /// JavaScript, with its name. `None` if it does not look like a function.
-fn plain_function(text: &str) -> Option<(String, String)> {
+pub(crate) fn plain_function(text: &str) -> Option<(String, String)> {
     let rest = text.trim().strip_prefix("function")?.trim_start();
     let open = rest.find('(')?;
     let name = rest[..open].trim().to_string();
@@ -518,7 +558,7 @@ fn plain_function(text: &str) -> Option<(String, String)> {
 }
 
 /// The name and parameter names of `signal name(type a, b: type)`.
-fn signal_declaration(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn signal_declaration(text: &str) -> Option<(String, Vec<String>)> {
     let rest = text.trim().strip_prefix("signal")?.trim_start();
     let (name, params) = match rest.find('(') {
         Some(open) => {
@@ -544,7 +584,7 @@ fn signal_declaration(text: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// The parameters Qt passes to a built-in signal's handler.
-fn builtin_params(type_name: &str, signal: &str) -> &'static str {
+pub(crate) fn builtin_params(type_name: &str, signal: &str) -> &'static str {
     let short = type_name.rsplit('.').next().unwrap_or(type_name);
     match (short, signal) {
         (
@@ -674,7 +714,31 @@ impl Runtime {
                 Ok(JsValue::undefined())
             })
         };
+        let h = host.clone();
+        let create = unsafe {
+            NativeFunction::from_closure(move |_, args, context| {
+                let desc = text_arg(args, 0, context);
+                let parent = index_arg(args, 1);
+                let made = h.borrow_mut().create(&desc, parent);
+                let Some((root, code)) = made else {
+                    return Ok(JsValue::from(-1));
+                };
+                if let Err(err) = context.eval(Source::from_bytes(code.as_str())) {
+                    h.borrow_mut().warnings.push(format!("error: {err}"));
+                }
+                Ok(JsValue::from(root as f64))
+            })
+        };
+        let h = host.clone();
+        let destroy = unsafe {
+            NativeFunction::from_closure(move |_, args, _| {
+                h.borrow_mut().destroy(index_arg(args, 0));
+                Ok(JsValue::undefined())
+            })
+        };
         for (name, length, function) in [
+            ("__host_create", 2, create),
+            ("__host_destroy", 1, destroy),
             ("__host_get", 2, get),
             ("__host_set", 3, set),
             ("__host_has", 2, has),
@@ -731,44 +795,7 @@ impl Runtime {
             namespaces.push(name);
         }
 
-        // Objects, then their members, so code can name any of them.
-        for (i, id) in items.iter().enumerate() {
-            let item = doc.item(*id).expect("listed");
-            code.push_str(&format!(
-                "__object({i}, {}, {});\n",
-                quote(&item.type_name),
-                quote(&item.name)
-            ));
-        }
-        for (i, id) in items.iter().enumerate() {
-            let item = doc.item(*id).expect("listed");
-            if scene::animation::is_animation(item.type_name.rsplit('.').next().unwrap_or("")) {
-                code.push_str(&format!("__animation({i});\n"));
-            }
-        }
-        let mut params: HashMap<(usize, String), String> = HashMap::new();
         let mut functions: Vec<String> = Vec::new();
-        for (i, script) in scripts.iter().enumerate() {
-            for text in &script.signals {
-                if let Some((name, names)) = signal_declaration(text) {
-                    code.push_str(&format!("__signal({i}, {});\n", quote(&name)));
-                    params.insert((i, name), names.join(", "));
-                }
-            }
-            for text in &script.functions {
-                match plain_function(text) {
-                    Some((name, source)) => {
-                        code.push_str(&format!(
-                            "__function({i}, {}, {});\n",
-                            quote(&name),
-                            quote(&source)
-                        ));
-                        functions.push(name);
-                    }
-                    None => self.setup.push(format!("warning: cannot read {text}")),
-                }
-            }
-        }
         // Timers become objects of their own.
         let mut timer_code = String::new();
         for (owner, script) in scripts.iter().enumerate() {
@@ -815,165 +842,26 @@ impl Runtime {
                 self.timers = true;
             }
         }
-        // Timers' code runs in its own scope; ids of timers are known before handlers.
+
+        let mut words: Vec<String> = namespaces.clone();
+        words.extend(functions.iter().cloned());
+        let mut warnings = Vec::new();
+        let (objects, completed) =
+            setup::objects_code(doc, &items, &index, None, &mut words, &mut warnings);
+        self.setup.extend(warnings);
+        code.push_str(&objects);
+        // Timers' code runs in its own scope, once the objects it may name are made.
         code.push_str(&timer_code);
-
-        let mut completed = String::new();
-        for (i, id) in items.iter().enumerate() {
-            let item = doc.item(*id).expect("listed");
-            let label = if item.name.is_empty() {
-                item.type_name.clone()
-            } else {
-                item.name.clone()
-            };
-            for (name, source) in &scripts[i].handlers {
-                let where_ = format!("{label}.{name}");
-                let body = handler_body(source);
-                if name == "Component.onCompleted" {
-                    completed.push_str(&format!(
-                        "(function () {{ var f = __compile({i}, {}, {}); if (f) try {{ f.call(__objects[{i}]); }} catch (e) {{ __error({}, e); }} }})();\n",
-                        quote(&format!("function () {{{body}\n}}")),
-                        quote(&where_),
-                        quote(&where_)
-                    ));
-                    continue;
-                }
-                let signal = match name.split_once('.') {
-                    Some(("Keys", handler)) => match scene::signal_of(handler) {
-                        Some(s) => format!("keys.{s}"),
-                        None => continue,
-                    },
-                    // A group's own signals and changes: `first.onMoved`,
-                    // `drag.onActiveChanged`.
-                    Some((group, handler))
-                        if group.starts_with(|c: char| c.is_ascii_lowercase()) =>
-                    {
-                        match scene::signal_of(handler) {
-                            Some(s) => format!("{group}.{s}"),
-                            None => continue,
-                        }
-                    }
-                    Some(_) => continue,
-                    None => match scene::signal_of(name) {
-                        Some(s) => s,
-                        None => continue,
-                    },
-                };
-                let given = params
-                    .get(&(i, signal.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| builtin_params(&item.type_name, &signal).to_string());
-                code.push_str(&format!(
-                    "__handler({i}, {}, {}, {}, {});\n",
-                    quote(&signal),
-                    quote(&given),
-                    quote(&body),
-                    quote(&where_)
-                ));
-            }
-            for connection in &item.connections {
-                let target = match &connection.target {
-                    ConnectionTarget::Item(target) => match index.get(target) {
-                        Some(t) => format!("__objects[{t}]"),
-                        None => continue,
-                    },
-                    ConnectionTarget::Expr(source) if source.trim().is_empty() => {
-                        "parent".to_string()
-                    }
-                    ConnectionTarget::Expr(source) => source.clone(),
-                };
-                let target_type = match &connection.target {
-                    ConnectionTarget::Item(t) => doc
-                        .item(*t)
-                        .map(|t| t.type_name.clone())
-                        .unwrap_or_default(),
-                    ConnectionTarget::Expr(_) => String::new(),
-                };
-                for handler in &connection.handlers {
-                    let given = if handler.params.is_empty() {
-                        builtin_params(&target_type, &handler.signal).to_string()
-                    } else {
-                        handler.params.clone()
-                    };
-                    code.push_str(&format!(
-                        "__connection({i}, {}, {}, {}, {}, {});\n",
-                        quote(&target),
-                        quote(&handler.signal),
-                        quote(&given),
-                        quote(&handler_body(&handler.body)),
-                        quote(&format!(
-                            "{label}.Connections.on{}",
-                            capitalized(&handler.signal)
-                        ))
-                    ));
-                }
-            }
-        }
-
-        // Bindings the evaluator cannot work out run here.
-        let eval = Evaluator::new(doc, None);
-        // ListModels change from code (`fruits.get(0).name`), which only the engine sees.
-        let lists: Vec<&str> = doc
-            .items()
-            .filter(|item| item.type_name == scene::list_model::LIST_MODEL && !item.name.is_empty())
-            .map(|item| item.name.as_str())
-            .collect();
-        let needs_engine = |source: &str| {
-            let words: Vec<&str> = source
-                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .filter(|w| !w.is_empty())
+        {
+            let mut host = self.host.borrow_mut();
+            host.next_index = next;
+            host.engine_words = words;
+            host.outer_names = doc
+                .items()
+                .filter(|item| !item.name.is_empty())
+                .map(|item| item.name.clone())
                 .collect();
-            words.iter().any(|w| {
-                functions.iter().any(|f| f == w)
-                    || namespaces.iter().any(|n| n == w)
-                    || lists.contains(w)
-            })
-        };
-        for (i, id) in items.iter().enumerate() {
-            let item = doc.item(*id).expect("listed");
-            let mut bindings: Vec<(String, String)> = Vec::new();
-            // A ScriptAction's `script` is code to run, not a value.
-            let script_action = item.type_name.rsplit('.').next() == Some("ScriptAction");
-            for (prop, value) in &item.props {
-                if script_action && prop == "script" {
-                    continue;
-                }
-                if let PropValue::Binding(expr) = value {
-                    bindings.push((prop.clone(), expr.source.clone()));
-                }
-            }
-            for custom in &item.custom {
-                if let Some(expr) = &custom.value {
-                    bindings.push((custom.name.clone(), expr.source.clone()));
-                }
-            }
-            for (prop, source) in doc.file_bindings(*id) {
-                let last = prop.rsplit('.').next().unwrap_or(&prop);
-                if scene::signal_of(last).is_none()
-                    && doc.custom_property(*id, &prop).is_none()
-                    && !(script_action && prop == "script")
-                {
-                    bindings.push((prop, source));
-                }
-            }
-            for (prop, source) in bindings {
-                if !eval.eval(*id, &source).is_undefined() && !needs_engine(&source) {
-                    continue;
-                }
-                code.push_str(&format!(
-                    "__binding({i}, {}, {}, {});\n",
-                    quote(&prop),
-                    quote(&returning(&source)),
-                    quote(&format!(
-                        "{}.{prop}",
-                        if item.name.is_empty() {
-                            &item.type_name
-                        } else {
-                            &item.name
-                        }
-                    ))
-                ));
-            }
+            host.dir = dir.map(Path::to_path_buf);
         }
         for state in doc.states() {
             if let Some(when) = &state.when {
@@ -1047,7 +935,7 @@ impl Runtime {
     /// than its type's default.
     pub fn declared(&self, id: ItemId, prop: &str) -> bool {
         let mut host = self.host.borrow_mut();
-        host.overrides.contains_key(&(id, prop.to_string())) || host.eval().is_declared(id, prop)
+        host.overrides.contains_key(&(id, prop.to_string())) || host.declared_of(id, prop)
     }
 
     /// The item keyboard input goes to: the one `forceActiveFocus()` was last called on,
@@ -1170,6 +1058,7 @@ impl Runtime {
         let mut out: Vec<_> = host
             .overrides
             .iter()
+            .filter(|((id, _), _)| !host.inner.contains_key(id))
             .map(|((id, prop), value)| (*id, prop.clone(), value.clone()))
             .collect();
         out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -1177,6 +1066,7 @@ impl Runtime {
         let mut animated: Vec<_> = host
             .animated
             .iter()
+            .filter(|((id, _), _)| !host.inner.contains_key(id))
             .map(|((id, prop), value)| (*id, prop.clone(), value.clone()))
             .collect();
         animated.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -1199,12 +1089,13 @@ impl Runtime {
                 .map_or(String::new(), |s| s.name.clone());
             return Value::String(name);
         }
-        host.eval().value(id, prop)
+        host.value_of(id, prop)
     }
 
     /// What `console.log` and errors printed since the last call.
     pub fn take_messages(&mut self) -> Vec<String> {
         let mut out = std::mem::take(&mut self.setup);
+        out.append(&mut self.host.borrow_mut().warnings);
         if let Some(value) = self.call("JSON.stringify(__log.splice(0, __log.length))") {
             if let Some(text) = value.as_string() {
                 if let Ok(list) = serde_json::from_str::<Vec<String>>(&text.to_std_string_escaped())
@@ -1248,7 +1139,7 @@ fn specific_key(key: &str) -> Option<&'static str> {
     })
 }
 
-fn capitalized(name: &str) -> String {
+pub(crate) fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),

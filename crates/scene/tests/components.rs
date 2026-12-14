@@ -691,3 +691,15 @@ fn column_children_may_read_the_column_and_their_place() {
     assert_eq!(rect("later"), (68., 400., 20.));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn component_objects_are_found_by_id() {
+    let text = "import QtQuick\n\nItem {\n    Component {\n        id: card\n        Rectangle { width: 10; color: \"red\" }\n    }\n    Component { id: dot; Rectangle { width: 2 } }\n}\n";
+    let doc = scene::SceneDocument::from_qml(text).unwrap().document;
+    let found = doc.components();
+    assert_eq!(found.len(), 2, "{found:?}");
+    let card = doc.component_document("card").expect("card reads");
+    let root = card.root();
+    assert_eq!(card.item(root).unwrap().type_name, "Rectangle");
+    assert!(doc.component_document("dot").is_some());
+}

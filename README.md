@@ -168,7 +168,10 @@ The window shows a sample scene from the shared document model:
   and uncheck their siblings, and a tab sets its bar's `currentIndex`; a ComboBox opens
   its list and picks (`activated`); a Tumbler turns with the wheel or a click; and text
   fields and areas take focus and typing, with a cursor, Backspace, Delete, the arrows,
-  Home and End, and `accepted` on Return. `ListModel` changes from code (`append`,
+  Home and End, and `accepted` on Return; Shift with the arrows, Home and End, a drag,
+  and Ctrl/Cmd-A select, Ctrl/Cmd-C, X and V copy, cut and paste, and typing replaces
+  the selection (`selectedText`, `selectionStart`, `selectionEnd`, and `selectAll()`,
+  `select()`, `insert()` and `remove()` from code). `ListModel` changes from code (`append`,
   `insert`, `remove`, `set`, `setProperty`, `move`, `clear`) show in the views that use
   it. Popups, Dialogs, Menus and Drawers open and close: `open()`, `close()`,
   `accept()`, `reject()`, `Menu.popup()` (where the pointer was), with `opened`,
@@ -177,8 +180,16 @@ The window shows a sample scene from the shared document model:
   Drawer fills its `edge`. Code can use QML's helpers: `qsTr` and `"%1".arg()`,
   `Qt.formatDate`, `formatTime` and `formatDateTime` with Qt's formats, `Qt.darker`,
   `lighter`, `tint`, `alpha` and `colorEqual`, `Qt.locale()` and the locale forms of
-  `toLocaleString`. Not yet run: handlers inside list delegates, Loader and StackView
-  pages, objects created from code (`Qt.createComponent`), and text selection.
+  `toLocaleString`. The parts of a design made while it runs run too: each row of a
+  ListView, GridView, PathView or Repeater, with `index`, `model`, `modelData`, its
+  roles and `ListView.isCurrentItem` (so `onClicked: list.currentIndex = index` or
+  `fruits.remove(index)` in a delegate works); what a Loader loads (`item`, `loaded`);
+  a StackView's pages (`push`, `pop`, `replace`, `clear`, `depth`, `currentItem`, with
+  a file, a `Component`'s id or the inline `initialItem`); the inside of a project
+  component, whose signals reach the instance's handlers; and objects made from code
+  with `Component.createObject(parent, { ... })`, `Qt.createComponent(url)` and
+  `Qt.createQmlObject(text, parent)`, until `destroy()`. Not yet: a StackView pushing
+  an item already in the file, and transitions between pages.
 - **Live preview** (toolbar, Alt-P): runs the scene in its own window with the Design
   Player (no Qt), and starts it again whenever the design or the code changes. What it
   prints goes to Output. While the Performance view records, it runs in Qt's QML runtime
