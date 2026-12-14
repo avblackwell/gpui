@@ -735,3 +735,46 @@ Rectangle {
     quiet(&mut rt);
     assert_eq!(rt.value(root, "moves"), Value::Number(11.));
 }
+
+#[test]
+fn qt_helpers_that_designs_use() {
+    let doc = load(
+        r##"import QtQuick
+
+Rectangle {
+    id: root
+    width: 200
+    height: 200
+    property string a: ""
+    property string b: ""
+    property string c: ""
+    property string d: ""
+    property string e: ""
+    property string f: ""
+    property bool g: false
+
+    Component.onCompleted: {
+        var when = new Date(2026, 0, 5, 14, 7, 9)
+        a = qsTr("%1 of %2").arg(3).arg(10)
+        b = Qt.formatDate(when, "dddd d MMMM yyyy")
+        c = Qt.formatTime(when, "hh:mm AP")
+        d = Qt.darker("#808080", 2)
+        e = Qt.lighter("#404040")
+        f = (1234.5).toLocaleString(Qt.locale(), 'f', 1)
+        g = Qt.colorEqual("red", "#ffff0000")
+    }
+}
+"##,
+    );
+    let mut rt = Runtime::new(&doc, None);
+    quiet(&mut rt);
+    let root = doc.root();
+    let text = |rt: &Runtime, p: &str| rt.value(root, p).to_text();
+    assert_eq!(text(&rt, "a"), "3 of 10");
+    assert_eq!(text(&rt, "b"), "Monday 5 January 2026");
+    assert_eq!(text(&rt, "c"), "02:07 PM");
+    assert_eq!(text(&rt, "d"), "#404040");
+    assert_eq!(text(&rt, "e"), "#606060");
+    assert_eq!(text(&rt, "f"), "1,234.5");
+    assert_eq!(rt.value(root, "g"), Value::Bool(true));
+}

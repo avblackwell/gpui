@@ -21,6 +21,7 @@ mod effects;
 mod fragment;
 mod merge;
 mod modules;
+mod popups;
 mod read;
 pub(crate) mod syntax;
 mod timeline;

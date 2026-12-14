@@ -67,6 +67,9 @@ const INPUT_PROPERTIES: &[&str] = &[
     "mouseX",
     "mouseY",
     "pressedButtons",
+    "opened",
+    "position",
+    "result",
 ];
 
 /// What the engine asks the document through. The evaluator borrows the document, so the
@@ -1092,6 +1095,21 @@ impl Runtime {
             .is_some_and(|v| v.to_boolean());
         self.after_change();
         accepted
+    }
+
+    /// Calls `method` of `id` with no arguments, as code would: `dialog.open()`.
+    pub fn invoke(&mut self, id: ItemId, method: &str) {
+        let Some(i) = self.index(id) else { return };
+        self.call(&format!(
+            "(function () {{ var o = __objects[{i}]; var f = o && o[{m}]; if (typeof f === 'function') f.call(o); }})(); __settle();",
+            m = quote(method)
+        ));
+        self.after_change();
+    }
+
+    /// Records where the pointer went down, in the root's coordinates, for `Menu.popup()`.
+    pub fn set_pointer(&mut self, point: (f64, f64)) {
+        self.call(&format!("__pointer = [{}, {}];", point.0, point.1));
     }
 
     /// Gives `id` the keyboard focus, as `forceActiveFocus()` does.
